@@ -570,8 +570,10 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                                         : Colors.black)),
                           ],
                         ),
-                        for (final ci in item.comboItems)
+                        for (final ci in item.comboItems) ...[
                           _subLine(ci.name),
+                          for (final cm in ci.modifiers) _nestedSubLine(cm.name),
+                        ],
                         for (final m in item.selectedModifiers)
                           _subLine(m.name),
                       ],
@@ -857,6 +859,15 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
                 color: Colors.black87)),
+      );
+
+  Widget _nestedSubLine(String name) => Padding(
+        padding: const EdgeInsets.only(left: 54),
+        child: Text('• $name',
+            style: GoogleFonts.robotoMono(
+                fontSize: 10.0,
+                fontWeight: FontWeight.w500,
+                color: Colors.black54)),
       );
 
   List<Widget> _buildCouponTotalsRows(

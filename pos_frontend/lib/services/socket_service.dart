@@ -506,6 +506,20 @@ class SocketService {
       unawaited(ProductCatalog.instance.syncPendingUpdates());
     });
 
+    for (final evt in const [
+      'modifier.created',
+      'modifier.updated',
+      'modifier.deleted',
+      'modifier_set.created',
+      'modifier_set.updated',
+      'modifier_set.deleted',
+    ]) {
+      socket.on(evt, (data) {
+        if (data is Map && isOwnTerminalEcho(data)) return;
+        unawaited(ProductCatalog.instance.syncPendingUpdates());
+      });
+    }
+
     _socket = socket;
 
     // ── FloorPlanState subscriptions ──────────────────

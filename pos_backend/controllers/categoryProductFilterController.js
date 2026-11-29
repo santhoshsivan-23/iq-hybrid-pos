@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { formatProductServingSchedule } = require('../utils/servingScheduleHelper');
+const { attachModifierSetsToFormattedProducts } = require('../utils/modifierHelper');
 
 // ─────────────────────────────────────────
 // HELPER FUNCTIONS FOR MODIFIERS & COMBOS
@@ -43,6 +44,7 @@ async function getComboItemsForProduct(comboId) {
       } else {
         formatted.modifiers = [];
       }
+      formatted.modifier_sets = [];
       formattedItems.push(formatted);
     }
     return formattedItems;
@@ -69,7 +71,7 @@ function normalizeImageUrl(value) {
   return trimmed;
 }
 
-async function formatProduct(p) {
+async function formatProduct(p, options = {}) {
   if (!p) return null;
   const product = { ...p, ...formatProductServingSchedule(p) };
   product.price = parseFloat(product.price) || 0.0;
@@ -87,6 +89,11 @@ async function formatProduct(p) {
     product.combo_items = await getComboItemsForProduct(product.id);
   } else {
     product.combo_items = [];
+  }
+
+  product.modifier_sets = [];
+  if (!options.skipModifierSets) {
+    await attachModifierSetsToFormattedProducts(db, product.business_id, [product]);
   }
 
   return product;
@@ -205,7 +212,10 @@ async function getProductsByCategory(req, res) {
     const total = countResult[0]?.total || 0;
 
     const [rows] = await db.execute(dataSql, queryParams);
-    const formattedProducts = await Promise.all(rows.map((row) => formatProduct(row)));
+    const formattedProducts = await Promise.all(
+      rows.map((row) => formatProduct(row, { skipModifierSets: true }))
+    );
+    await attachModifierSetsToFormattedProducts(db, businessId, formattedProducts);
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     // Fetch all categories with product counts for client category pickers

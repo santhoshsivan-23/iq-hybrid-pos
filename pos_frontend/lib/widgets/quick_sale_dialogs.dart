@@ -47,6 +47,7 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
   String? _errorMessage;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
   @override
@@ -63,7 +64,10 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
     });
 
     try {
-      final success = await ProductCatalog.instance.syncUpdatedProducts(_pendingProductIds);
+      final success = await ProductCatalog.instance.syncUpdatedProducts(
+        _pendingProductIds,
+        syncModifiersToo: _hasModifierChanges,
+      );
       if (!mounted) return;
       if (success) {
         setState(() {
@@ -110,6 +114,7 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });
     } catch (err) {
@@ -495,6 +500,7 @@ class _QuickSalePendingOrderDialogState
   double? _savedTotal;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
   @override
@@ -511,7 +517,10 @@ class _QuickSalePendingOrderDialogState
     });
 
     try {
-      final success = await ProductCatalog.instance.syncUpdatedProducts(_pendingProductIds);
+      final success = await ProductCatalog.instance.syncUpdatedProducts(
+        _pendingProductIds,
+        syncModifiersToo: _hasModifierChanges,
+      );
       if (!mounted) return;
       if (success) {
         setState(() {
@@ -588,6 +597,7 @@ class _QuickSalePendingOrderDialogState
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });
     } catch (err) {

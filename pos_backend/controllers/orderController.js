@@ -17,6 +17,11 @@ const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
 const { computeRoundOff, getBusinessRoundOffSettings, resolveOrderRoundOffSettings } = require('../utils/roundOffCalculator');
 const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
 const {
+  resolveOrderItemsWithModifiers,
+  persistOrderItemModifiers,
+  attachOrderItemModifiersAndCombos,
+} = require('../utils/modifierHelper');
+const {
   getDefaultBusinessId,
   resolveBusinessIdFromReq,
   validateBusinessId,
@@ -1642,6 +1647,8 @@ async function createOrder(req, res) {
           terminal_id: syncCheckTermId,
           pending_count: syncStatus.pending_count,
           pending_product_ids: syncStatus.pending_product_ids,
+          pending_modifier_ids: syncStatus.pending_modifier_ids || [],
+          pending_modifier_set_ids: syncStatus.pending_modifier_set_ids || [],
           message:
             'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
         });
@@ -1686,6 +1693,32 @@ async function createOrder(req, res) {
 
     conn = await db.getConnection();
     await conn.beginTransaction();
+
+    // Validate & resolve modifier sets, modifier quantities, and combo selections
+    // server-side inside the transaction, preserving any open Dine-In table snapshots.
+    let peekExistingOrderId = null;
+    if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
+      const [peekRows] = await conn.execute(
+        `SELECT id FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1`,
+        [tId]
+      );
+      if (peekRows.length > 0) peekExistingOrderId = peekRows[0].id;
+    }
+    const modifierResolution = await resolveOrderItemsWithModifiers(
+      conn,
+      businessId,
+      items,
+      normalizedItems,
+      { existingOrderId: peekExistingOrderId, isSmartOrder: isSmartOrderRequest }
+    );
+    if (!modifierResolution.ok) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: modifierResolution.message,
+      });
+    }
+    serverSubtotal = modifierResolution.serverSubtotal;
 
     const resolvedCustomer = await resolveCustomerRecord(conn, {
       customerId: customer_id,
@@ -1931,15 +1964,18 @@ async function createOrder(req, res) {
       orderId = insertId;
     }
 
-    // Insert order items
+    // Insert order items & immutable modifier snapshots
     for (let idx = 0; idx < normalizedItems.length; idx++) {
       const item = normalizedItems[idx];
       const itemSnap = itemTaxBreakdowns[idx] || null;
       const itemTaxJson = itemSnap ? JSON.stringify(itemSnap) : null;
       item.tax_breakdown = itemSnap;
-      await conn.execute(
-        `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total, tax_breakdown)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      const resolvedMods = Array.isArray(item.resolved_modifiers) ? item.resolved_modifiers : [];
+      const [insItem] = await conn.execute(
+        `INSERT INTO order_items
+           (order_id, product_id, product_name, quantity, price, total, tax_breakdown,
+            product_type, base_price, modifiers_total, combo_items_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           item.product_id,
@@ -1948,8 +1984,29 @@ async function createOrder(req, res) {
           item.price,
           item.total,
           itemTaxJson,
+          item.product_type || 'normal',
+          item.base_price != null ? item.base_price : item.price,
+          item.modifiers_total != null ? item.modifiers_total : 0,
+          item.combo_items_json || null,
         ]
       );
+      const insertedItemId = insItem.insertId;
+      item.id = insertedItemId;
+      await persistOrderItemModifiers(
+        conn,
+        orderId,
+        insertedItemId,
+        businessId,
+        item.quantity,
+        resolvedMods
+      );
+      item.modifiers = resolvedMods.map((m) => ({
+        ...m,
+        total_quantity: m.quantity * item.quantity,
+        total_price: round2(m.unit_price * m.quantity * item.quantity),
+      }));
+      delete item.resolved_modifiers;
+      delete item.combo_items_json;
     }
 
     // Record itemized payment breakdown in order_payments if order is Completed
@@ -2470,6 +2527,7 @@ async function getOrders(req, res) {
     await attachKitchenSentItems(orders);
     await attachKitchenVoidItems(orders);
     await attachCouponDetails(orders);
+    await attachOrderItemModifiersAndCombos(db, orders);
     const listBizId = resolvedBizId && resolvedBizId !== 'all' ? resolvedBizId : (orders[0]?.business_id || null);
     const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId) : null;
     attachRefundSummaries(orders, listRoSettings);
@@ -2858,6 +2916,8 @@ async function updateOrderStatus(req, res) {
           terminal_id: actingTermOnUpdate?.id ?? reqTermIdParsed,
           pending_count: syncStatus.pending_count,
           pending_product_ids: syncStatus.pending_product_ids,
+          pending_modifier_ids: syncStatus.pending_modifier_ids || [],
+          pending_modifier_set_ids: syncStatus.pending_modifier_set_ids || [],
           message:
             'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
         });
@@ -3731,9 +3791,17 @@ async function claimKitchenPrint(req, res) {
     /** What the table has ordered right now, collapsed by kitchen identity. */
     async function readCurrentKitchenLines(runner, orderId) {
       const [rows] = await runner.execute(
-        'SELECT oi.product_id, oi.product_name, oi.quantity, oi.price, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+        `SELECT oi.id, oi.product_id, oi.product_name, oi.quantity, oi.price,
+                oi.product_type, oi.base_price, oi.modifiers_total, oi.combo_items_json,
+                p.category_id
+           FROM order_items oi
+           LEFT JOIN products p ON p.id = oi.product_id
+          WHERE oi.order_id = ?
+          ORDER BY oi.id ASC`,
         [orderId]
       );
+
+      await attachOrderItemModifiersAndCombos(runner, rows);
 
       const lines = new Map();
       for (const row of rows) {
@@ -3749,6 +3817,11 @@ async function claimKitchenPrint(req, res) {
           category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
           product_name: row.product_name,
           price: Number(row.price) || 0,
+          base_price: row.base_price != null ? Number(row.base_price) : Number(row.price) || 0,
+          modifiers_total: Number(row.modifiers_total) || 0,
+          product_type: row.product_type || 'normal',
+          combo_items: Array.isArray(row.combo_items) ? row.combo_items : [],
+          modifiers: Array.isArray(row.modifiers) ? row.modifiers : [],
           quantity: parseInt(row.quantity, 10) || 0,
         });
       }
@@ -4193,6 +4266,7 @@ async function claimKitchenPrint(req, res) {
         await attachKitchenSentItems([order]);
         await attachKitchenVoidItems([order]);
         await attachCouponDetails([order]);
+        await attachOrderItemModifiersAndCombos(db, [order]);
         const orderRoSettings = await getBusinessRoundOffSettings(db, businessId);
         attachRefundSummaries([order], orderRoSettings);
         await attachOrderPointsDetails([order], db);
@@ -4292,6 +4366,7 @@ async function claimKitchenPrint(req, res) {
         await attachKitchenVoidItems([order]);
         await attachCouponDetails([order]);
         await attachOrderPointsDetails([order], db);
+        await attachOrderItemModifiersAndCombos(db, [order]);
 
         return res.status(200).json({
           success: true,
@@ -4454,16 +4529,53 @@ async function claimKitchenPrint(req, res) {
           [orderId]
         );
 
-        // Merge new items into existing items
-        for (const newItem of items) {
+        const bId = (req.user && req.user.business_id)
+          ? String(req.user.business_id).trim()
+          : (order.business_id
+            ? String(order.business_id).trim()
+            : (validatedBiz || (await getDefaultBusinessId())));
+
+        const normalizedAppendItems = items.map((newItem) => {
           const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
           const prodName = String(newItem.product_name || 'Product').trim();
           const qty = parseInt(newItem.quantity, 10) || 1;
-          const price = parseFloat(newItem.price) || 0;
-          const itemTotal = round2(price * qty);
+          const price = round2(parseFloat(newItem.price) || 0);
+          return {
+            product_id: prodId && !isNaN(prodId) ? prodId : null,
+            product_name: prodName,
+            quantity: qty,
+            price,
+            total: round2(price * qty),
+          };
+        });
+
+        const appendModRes = await resolveOrderItemsWithModifiers(
+          db,
+          bId,
+          items,
+          normalizedAppendItems,
+          { isSmartOrder: false }
+        );
+        if (!appendModRes.ok) {
+          return res.status(400).json({
+            success: false,
+            message: appendModRes.message,
+          });
+        }
+
+        // Merge new items into existing items (matching price so modified variants do not collide)
+        for (const newItem of normalizedAppendItems) {
+          const prodId = newItem.product_id;
+          const prodName = newItem.product_name;
+          const qty = newItem.quantity;
+          const price = newItem.price;
+          const itemTotal = newItem.total;
 
           const matchIndex = existingItems.findIndex(
-            (ei) => (ei.product_id === prodId || (ei.product_id == null && prodId == null)) && ei.product_name === prodName
+            (ei) =>
+              (ei.product_id === prodId || (ei.product_id == null && prodId == null)) &&
+              ei.product_name === prodName &&
+              Math.abs((parseFloat(ei.price) || 0) - price) < 0.005
           );
 
           if (matchIndex !== -1) {
@@ -4474,13 +4586,41 @@ async function claimKitchenPrint(req, res) {
               'UPDATE order_items SET quantity = ?, total = ? WHERE id = ?',
               [newQty, newTotal, matched.id]
             );
+            await db.execute(
+              `UPDATE order_item_modifiers
+                  SET total_quantity = quantity * ?,
+                      total_price = ROUND(unit_price * quantity * ?, 2)
+                WHERE order_item_id = ?`,
+              [newQty, newQty, matched.id]
+            );
             existingItems[matchIndex].quantity = newQty;
             existingItems[matchIndex].total = newTotal;
           } else {
             const [insertRes] = await db.execute(
-              `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, total)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-              [orderId, prodId, prodName, qty, price, itemTotal]
+              `INSERT INTO order_items
+                 (order_id, product_id, product_name, quantity, price, total,
+                  product_type, base_price, modifiers_total, combo_items_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                orderId,
+                prodId,
+                prodName,
+                qty,
+                price,
+                itemTotal,
+                newItem.product_type || 'normal',
+                newItem.base_price != null ? newItem.base_price : price,
+                newItem.modifiers_total != null ? newItem.modifiers_total : 0,
+                newItem.combo_items_json || null,
+              ]
+            );
+            await persistOrderItemModifiers(
+              db,
+              orderId,
+              insertRes.insertId,
+              bId,
+              qty,
+              newItem.resolved_modifiers || []
             );
             existingItems.push({
               id: insertRes.insertId,
@@ -4493,13 +4633,6 @@ async function claimKitchenPrint(req, res) {
             });
           }
         }
-
-        // Resolve tenant before revalidating any staged coupon
-        const bId = (req.user && req.user.business_id)
-          ? String(req.user.business_id).trim()
-          : (order.business_id
-            ? String(order.business_id).trim()
-            : (validatedBiz || (await getDefaultBusinessId())));
 
         const calcAppendItems = existingItems.map((it) => ({
           id: it.id,
@@ -5093,9 +5226,19 @@ async function claimKitchenPrint(req, res) {
 
         // 2. Lock item rows
         const [dbItems] = await conn.execute(
-          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ? FOR UPDATE',
+          `SELECT id, order_id, product_id, product_name, quantity,
+                  COALESCE(refunded_quantity, 0) AS refunded_quantity,
+                  price, total, tax_breakdown,
+                  COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount,
+                  refunded_tax_breakdown,
+                  product_type, base_price, modifiers_total, combo_items_json
+             FROM order_items
+            WHERE order_id = ?
+            FOR UPDATE`,
           [orderId]
         );
+
+        await attachOrderItemModifiersAndCombos(conn, dbItems);
 
         if (dbItems.length === 0) {
           await conn.rollback();
@@ -5358,6 +5501,11 @@ async function claimKitchenPrint(req, res) {
             order_item_id: orderItem.id,
             product_id: orderItem.product_id,
             product_name: orderItem.product_name,
+            product_type: orderItem.product_type || 'normal',
+            base_price: orderItem.base_price != null ? Number(orderItem.base_price) : price,
+            modifiers_total: Number(orderItem.modifiers_total || 0),
+            combo_items: Array.isArray(orderItem.combo_items) ? orderItem.combo_items : [],
+            modifiers: Array.isArray(orderItem.modifiers) ? orderItem.modifiers : [],
             original_quantity: parseInt(orderItem.quantity, 10),
             refund_quantity: refund_quantity,
             unit_price: price,

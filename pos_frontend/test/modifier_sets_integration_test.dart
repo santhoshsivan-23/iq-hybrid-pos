@@ -1,0 +1,483 @@
+@TestOn('vm')
+library;
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_cache_sqlite.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/category_model.dart';
+import 'package:flutter_frontend/models/modifier_model.dart';
+import 'package:flutter_frontend/models/product_model.dart';
+import 'package:flutter_frontend/models/receipt_model.dart';
+import 'package:flutter_frontend/printing/esc_pos.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/utils/cart_signature.dart';
+import 'package:flutter_frontend/utils/currency.dart';
+import 'package:flutter_frontend/widgets/modifier_selection_dialogs.dart';
+
+ProductModel _normalProduct(int id, String name, double price) {
+  return ProductModel(
+    id: id,
+    name: name,
+    sku: 'SKU-$id',
+    price: price,
+    categoryId: 1,
+    categoryName: 'Mains',
+    productType: 'normal',
+    status: 'Active',
+  );
+}
+
+void main() {
+  late Directory dbDir;
+
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    dbDir = Directory.systemTemp.createTempSync('modset_integ_test_');
+    SqliteProductCache.directoryOverride = dbDir.path;
+  });
+
+  tearDown(() {
+    SqliteProductCache.directoryOverride = null;
+    try {
+      dbDir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+
+  test('SQLite v7 persists modifiers, modifier sets & mappings and handles delta upserts', () async {
+    const biz = '100';
+    final cache = SqliteProductCache();
+    await cache.open();
+
+    final burger = _normalProduct(10, 'Classic Burger', 10.0);
+    final fries = _normalProduct(11, 'Regular Fries', 4.0);
+    final combo = ProductModel(
+      id: 12,
+      name: 'Burger Combo',
+      sku: 'CMB-12',
+      price: 13.0,
+      categoryId: 1,
+      categoryName: 'Mains',
+      productType: 'combo',
+      comboItems: [burger, fries],
+    );
+
+    const mCheese = ModifierModel(id: 101, businessId: biz, name: 'Extra Cheese', price: 2.0, status: 'Active');
+    const mPatty = ModifierModel(id: 102, businessId: biz, name: 'Extra Patty', price: 3.0, status: 'Active');
+    const mBacon = ModifierModel(id: 103, businessId: biz, name: 'Smoked Bacon', price: 2.5, status: 'Inactive');
+
+    const set1 = ModifierSetModel(
+      id: 201,
+      businessId: biz,
+      name: 'Burger Add-ons',
+      minSelection: 1,
+      maxSelection: 3,
+      status: 'Active',
+      displayOrder: 0,
+      productIds: [10],
+      modifierIds: [101, 102, 103],
+    );
+
+    await cache.replaceCatalog(
+      businessId: biz,
+      products: [burger, fries, combo],
+      categories: [CategoryModel(id: 1, name: 'Mains')],
+      modifiers: [mCheese, mPatty, mBacon],
+      modifierSets: [set1],
+      syncedAt: DateTime.utc(2026, 11, 29, 10, 0),
+    );
+
+    final readBack = await cache.read(biz);
+    expect(readBack.products.length, 3);
+    expect(readBack.modifiers.length, 3);
+    expect(readBack.modifierSets.length, 1);
+
+    final readSet = readBack.modifierSets.first;
+    expect(readSet.name, 'Burger Add-ons');
+    expect(readSet.minSelection, 1);
+    expect(readSet.maxSelection, 3);
+    expect(readSet.productIds, [10]);
+    expect(readSet.modifierIds, [101, 102, 103]);
+
+    // Delta upsert: link fries (11) as well and rename modifier 101
+    await cache.upsertModifiers(biz, [
+      const ModifierModel(id: 101, businessId: biz, name: 'Aged Cheddar', price: 2.5, status: 'Active'),
+    ]);
+    await cache.upsertModifierSets(biz, [
+      const ModifierSetModel(
+        id: 201,
+        businessId: biz,
+        name: 'Updated Add-ons',
+        minSelection: 0,
+        maxSelection: 4,
+        status: 'Active',
+        productIds: [10, 11],
+        modifierIds: [101, 102],
+      ),
+    ]);
+
+    final afterDelta = await cache.read(biz);
+    expect(afterDelta.modifiers.firstWhere((m) => m.id == 101).name, 'Aged Cheddar');
+    expect(afterDelta.modifierSets.first.productIds, [10, 11]);
+    expect(afterDelta.modifierSets.first.maxSelection, 4);
+
+    // Delete modifier set and confirm clean removal
+    await cache.removeModifierSets(biz, [201]);
+    final afterRemove = await cache.read(biz);
+    expect(afterRemove.modifierSets, isEmpty);
+  });
+
+  test('ProductCatalog filters inactive sets/modifiers and cartSignatureV2 distinguishes modifier qty', () {
+    final p1 = _normalProduct(10, 'Classic Burger', 10.0);
+    final setActive = ModifierSetModel(
+      id: 1,
+      name: 'Burger Add-ons',
+      minSelection: 1,
+      maxSelection: 3,
+      status: 'Active',
+      productIds: const [10],
+      modifierIds: const [101, 102, 103],
+      inlineModifiers: const [
+        ModifierModel(id: 101, name: 'Extra Cheese', price: 2.0, status: 'Active'),
+        ModifierModel(id: 102, name: 'Extra Patty', price: 3.0, status: 'Active'),
+        ModifierModel(id: 103, name: 'Off-season Herb', price: 1.0, status: 'Inactive'),
+      ],
+    );
+    final setInactive = ModifierSetModel(
+      id: 2,
+      name: 'Inactive Set',
+      minSelection: 0,
+      maxSelection: 2,
+      status: 'Inactive',
+      productIds: const [10],
+      modifierIds: const [101],
+      inlineModifiers: const [
+        ModifierModel(id: 101, name: 'Extra Cheese', price: 2.0, status: 'Active'),
+      ],
+    );
+
+    final pWithInline = p1.copyWith(modifierSets: [setActive, setInactive]);
+    // Ensure fresh catalog fallback works even without repository sync
+    ProductRepository.instance.cache = InMemoryProductCache();
+    ProductCatalog.instance.endSession();
+
+    final resolved = ProductCatalog.instance.getModifierSetsForProduct(pWithInline);
+    expect(resolved.length, 1);
+    expect(resolved.first.name, 'Burger Add-ons');
+    expect(resolved.first.modifiers.map((m) => m.name).toList(), ['Extra Cheese', 'Extra Patty']);
+    expect(ProductCatalog.instance.hasCustomizationsForProduct(pWithInline), isTrue);
+
+    final sigQty2 = cartSignatureV2(
+      product: p1,
+      unitPrice: 14.0,
+      modifierEntries: const [
+        SelectedModifierEntry(modifierSetId: 1, modifierId: 101, modifierName: 'Extra Cheese', unitPrice: 2.0, quantity: 2),
+      ],
+    );
+    final sigQty3 = cartSignatureV2(
+      product: p1,
+      unitPrice: 16.0,
+      modifierEntries: const [
+        SelectedModifierEntry(modifierSetId: 1, modifierId: 101, modifierName: 'Extra Cheese', unitPrice: 2.0, quantity: 3),
+      ],
+    );
+    final sigSame = cartSignatureV2(
+      product: p1,
+      unitPrice: 14.0,
+      modifierEntries: const [
+        SelectedModifierEntry(modifierSetId: 1, modifierId: 101, modifierName: 'Extra Cheese', unitPrice: 2.0, quantity: 2),
+      ],
+    );
+
+    expect(sigQty2, isNot(equals(sigQty3)));
+    expect(sigQty2, equals(sigSame));
+  });
+
+  testWidgets('ProductModifierSelectionDialog enforces min/max and allows same modifier up to maxSelection=3', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final burger = _normalProduct(10, 'Classic Burger', 10.0);
+    const modSet = ResolvedModifierSet(
+      modifierSet: ModifierSetModel(
+        id: 1,
+        name: 'Burger Add-ons',
+        minSelection: 1,
+        maxSelection: 3,
+        productIds: [10],
+        modifierIds: [101, 102],
+      ),
+      modifiers: [
+        ModifierModel(id: 101, name: 'Extra Cheese', price: 2.0),
+        ModifierModel(id: 102, name: 'Extra Patty', price: 3.0),
+      ],
+    );
+
+    List<SelectedModifierEntry>? dialogResult;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  dialogResult = await ProductModifierSelectionDialog.show(
+                    context,
+                    product: burger,
+                    modifierSets: const [modSet],
+                    formatCurrency: formatCurrency,
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    // Tapping Add to Cart before meeting minSelection = 1 shows validation error and keeps dialog open
+    await tester.tap(find.text('Add to Cart'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Select at least 1 option(s)'), findsOneWidget);
+
+    // Select Extra Cheese 3 times (same modifier qty = 3 up to maxSelection = 3)
+    final addButtons = find.byIcon(Icons.add);
+    await tester.tap(addButtons.first);
+    await tester.pump();
+    await tester.tap(addButtons.first);
+    await tester.pump();
+    await tester.tap(addButtons.first);
+    await tester.pump();
+    // 4th tap must be ignored once total hits maxSelection = 3
+    await tester.tap(addButtons.first);
+    await tester.pumpAndSettle();
+
+    // Base ₹10.00 + 3 x ₹2.00 = ₹16.00
+    expect(find.text('₹16.00'), findsOneWidget);
+    expect(find.textContaining('(3/3)'), findsOneWidget);
+
+    await tester.tap(find.text('Add to Cart'));
+    await tester.pumpAndSettle();
+
+    expect(dialogResult, isNotNull);
+    expect(dialogResult!.length, 1);
+    expect(dialogResult!.first.modifierName, 'Extra Cheese');
+    expect(dialogResult!.first.quantity, 3);
+    expect(dialogResult!.first.totalPerParentUnit, 6.0);
+  });
+
+  testWidgets('ComboModifierSelectionDialog customizes included item independently and adds price to combo', (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final burger = _normalProduct(10, 'Classic Burger', 10.0);
+    final fries = _normalProduct(11, 'Regular Fries', 4.0);
+    final combo = ProductModel(
+      id: 12,
+      name: 'Family Burger Combo',
+      sku: 'CMB-12',
+      price: 15.0,
+      categoryId: 1,
+      productType: 'combo',
+      comboItems: [burger, fries],
+    );
+
+    const modSet = ResolvedModifierSet(
+      modifierSet: ModifierSetModel(
+        id: 1,
+        name: 'Burger Add-ons',
+        minSelection: 1,
+        maxSelection: 3,
+        productIds: [10],
+        modifierIds: [101],
+      ),
+      modifiers: [
+        ModifierModel(id: 101, name: 'Extra Cheese', price: 2.0),
+      ],
+    );
+
+    ComboSelectionResult? comboResult;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  comboResult = await ComboModifierSelectionDialog.show(
+                    context,
+                    comboProduct: combo,
+                    resolveSetsForItem: (item) =>
+                        item.id == burger.id ? const [modSet] : const [],
+                    formatCurrency: formatCurrency,
+                  );
+                },
+                child: const Text('Open Combo'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Combo'));
+    await tester.pumpAndSettle();
+
+    // Blocking when included Classic Burger hasn't satisfied min = 1
+    await tester.tap(find.text('Add to Cart'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Select at least 1 option(s)'), findsOneWidget);
+
+    // Add Extra Cheese x2 on Classic Burger (+₹4.00) -> Combo total ₹19.00
+    final firstPlus = find.byIcon(Icons.add).first;
+    await tester.tap(firstPlus);
+    await tester.pump();
+    await tester.tap(firstPlus);
+    await tester.pumpAndSettle();
+
+    expect(find.text('₹19.00'), findsOneWidget);
+
+    await tester.tap(find.text('Add to Cart'));
+    await tester.pumpAndSettle();
+
+    expect(comboResult, isNotNull);
+    expect(comboResult!.configs.length, 2);
+    expect(comboResult!.configs[0].includedProduct.id, burger.id);
+    expect(comboResult!.configs[0].selectedModifiers.first.quantity, 2);
+    expect(comboResult!.configs[0].modifiersTotal, 4.0);
+    expect(comboResult!.configs[1].includedProduct.id, fries.id);
+    expect(comboResult!.configs[1].selectedModifiers, isEmpty);
+  });
+
+  test('ReceiptItem.fromOrderItem hydrates nested combo item modifiers from API & multiline fallback', () {
+    final structuredItem = ReceiptItem.fromOrderItem({
+      'id': 1,
+      'product_id': 12,
+      'product_name': 'Burger Combo',
+      'quantity': 1,
+      'price': 19.0,
+      'line_total': 19.0,
+      'combo_items': [
+        {
+          'included_product_id': 10,
+          'included_product_name': 'Classic Burger',
+        },
+        {
+          'included_product_id': 11,
+          'included_product_name': 'Regular Fries',
+        },
+      ],
+      'modifiers': [
+        {
+          'included_product_id': 10,
+          'modifier_name': 'Extra Cheese',
+          'unit_price': 2.0,
+          'quantity': 2,
+        },
+      ],
+    }, 0);
+
+    expect(structuredItem.comboItems.length, 2);
+    expect(structuredItem.comboItems[0].name, 'Classic Burger');
+    expect(structuredItem.comboItems[0].modifiers.length, 1);
+    expect(structuredItem.comboItems[0].modifiers.first.name, 'Extra Cheese (x2) (+₹4.00)');
+    expect(structuredItem.comboItems[1].modifiers, isEmpty);
+    expect(structuredItem.rawSubLines, [
+      '> Classic Burger',
+      '  • Extra Cheese (x2) (+₹4.00)',
+      '> Regular Fries',
+    ]);
+  });
+
+  test('buildShiftZReportLines renders product_modifier_breakdown ONLY on Today Report, not Shift Z-Report', () {
+    final summary = {
+      'shift_number': 'TODAY-2026-11-29',
+      'terminal_name': 'All Terminals',
+      'is_todays_report': true,
+      'product_modifier_breakdown': {
+        'normal_products': [
+          {
+            'product_name': 'Classic Burger',
+            'net_qty': 3,
+            'line_net_total': 44.0,
+            'modifiers': [
+              {
+                'modifier_set_name': 'Burger Add-ons',
+                'modifier_name': 'Extra Cheese',
+                'qty': 5,
+                'total': 10.0,
+              },
+            ],
+          },
+        ],
+        'combo_products': [
+          {
+            'combo_name': 'Burger Combo Meal',
+            'net_qty': 1,
+            'line_net_total': 20.0,
+            'included_items': [
+              {
+                'included_product_name': 'Classic Burger',
+                'qty': 1,
+                'modifiers_net_total': 5.0,
+                'modifiers': [
+                  {'modifier_name': 'Extra Cheese', 'qty': 1, 'total': 2.0},
+                  {'modifier_name': 'Extra Patty', 'qty': 1, 'total': 3.0},
+                ],
+              },
+            ],
+          },
+        ],
+        'totals': {
+          'base_products_total': 45.0,
+          'modifiers_total': 15.0,
+          'gross_items_subtotal': 60.0,
+        },
+      },
+    };
+
+    final todayLines = buildShiftZReportLines(
+      businessName: 'Test Grill',
+      summary: summary,
+      isTodaysReport: true,
+    ).map((l) => l.text).join('\n');
+
+    expect(todayLines, contains('PRODUCT & MODIFIER BREAKDOWN'));
+    expect(todayLines, contains('3x Classic Burger'));
+    expect(todayLines, contains('5x Extra Cheese (Burger Add-ons)'));
+    expect(todayLines, contains('COMBO PRODUCTS:'));
+    expect(todayLines, contains('1x Burger Combo Meal'));
+    expect(todayLines, contains('Base Products:'));
+
+    final shiftSummary = {
+      ...summary,
+      'shift_number': 'SHIFT-001',
+      'is_todays_report': false,
+    };
+    final shiftLines = buildShiftZReportLines(
+      businessName: 'Test Grill',
+      summary: shiftSummary,
+      isTodaysReport: false,
+    ).map((l) => l.text).join('\n');
+
+    expect(shiftLines.contains('PRODUCT & MODIFIER BREAKDOWN'), isFalse);
+  });
+}

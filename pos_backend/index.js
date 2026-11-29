@@ -58,6 +58,7 @@ const {
   ensureMultiTaxSchema,
   ensureCustomerPointsSchema,
   ensureTransactionsSchema,
+  ensureModifierSetsSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -175,6 +176,11 @@ app.use('/api/printer-groups', requireBusinessId, printerGroupRoutes);
 const taxRoutes = require('./routes/taxRoutes');
 app.use('/api/taxes', requireBusinessId, taxRoutes);
 
+const modifierRoutes = require('./routes/modifierRoutes');
+const modifierSetRoutes = require('./routes/modifierSetRoutes');
+app.use('/api/modifiers', requireBusinessId, modifierRoutes);
+app.use('/api/modifier-sets', requireBusinessId, modifierSetRoutes);
+
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
   storage: multer.memoryStorage(),
@@ -261,6 +267,7 @@ server.listen(PORT, async () => {
   await ensureMultiTaxSchema();
   await ensureCustomerPointsSchema();
   await ensureTransactionsSchema();
+  await ensureModifierSetsSchema();
 });
 
 

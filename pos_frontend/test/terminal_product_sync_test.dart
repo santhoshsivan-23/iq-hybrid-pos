@@ -15,6 +15,7 @@ import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_cache_sqlite.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/category_model.dart';
+import 'package:flutter_frontend/models/modifier_model.dart';
 import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/screens/inventory_screen.dart';
@@ -33,6 +34,8 @@ class _FailingWriteCache extends InMemoryProductCache {
     required String businessId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
+    List<ModifierModel> modifiers = const [],
+    List<ModifierSetModel> modifierSets = const [],
     required DateTime syncedAt,
   }) async {
     throw StateError('Simulated SQLite write failure');

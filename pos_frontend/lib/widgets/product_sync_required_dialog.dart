@@ -31,11 +31,13 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
   int? pendingCount,
   String? message,
   List<int>? pendingProductIds,
+  bool hasModifierChanges = false,
   bool forcePrompt = false,
 }) async {
   int count = pendingCount ?? 0;
   String? promptMessage = message;
   List<int>? pIds = pendingProductIds;
+  bool modChanges = hasModifierChanges;
 
   if (!forcePrompt) {
     final status = await ProductService.instance.checkSyncStatus();
@@ -80,6 +82,7 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
       count = status.pendingCount;
       promptMessage = status.message;
       pIds = status.pendingProductIds;
+      modChanges = modChanges || status.hasModifierUpdates;
 
       if (!context.mounted) return ProductSyncGateResult.cancelled;
 
@@ -91,6 +94,7 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
           pendingCount: count,
           message: promptMessage,
           pendingProductIds: pIds,
+          hasModifierChanges: modChanges,
         ),
       );
 
@@ -126,6 +130,7 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
       pendingCount: count,
       message: promptMessage,
       pendingProductIds: pIds,
+      hasModifierChanges: modChanges,
     ),
   );
 
@@ -260,6 +265,7 @@ class ProductSyncRequiredDialog extends StatefulWidget {
   final int pendingCount;
   final String? message;
   final List<int>? pendingProductIds;
+  final bool hasModifierChanges;
 
   const ProductSyncRequiredDialog({
     super.key,
@@ -267,6 +273,7 @@ class ProductSyncRequiredDialog extends StatefulWidget {
     this.pendingCount = 0,
     this.message,
     this.pendingProductIds,
+    this.hasModifierChanges = false,
   });
 
   @override
@@ -285,8 +292,10 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
       _error = null;
     });
 
-    // Incremental synchronization: fetches only newly added/updated products and images
-    final ok = widget.pendingProductIds != null && widget.pendingProductIds!.isNotEmpty
+    // Incremental synchronization: fetches only newly added/updated products, modifiers, and sets
+    final ok = !widget.hasModifierChanges &&
+            widget.pendingProductIds != null &&
+            widget.pendingProductIds!.isNotEmpty
         ? await ProductCatalog.instance.syncUpdatedProducts(widget.pendingProductIds!)
         : await ProductCatalog.instance.syncPendingUpdates();
     if (!mounted) return;

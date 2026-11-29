@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { computeZReportRevenueFromOrders } = require('./cashFloatController');
 const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
+const { buildTodaysProductModifierBreakdown } = require('../utils/modifierHelper');
 
 const round2 = (num) =>
   Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
@@ -414,6 +415,14 @@ async function getTodaysReport(req, res) {
     };
     delete zReportRevenue.total_shift_revenue;
 
+    const productModifierBreakdown = await buildTodaysProductModifierBreakdown(
+      db,
+      businessId,
+      startDt,
+      endDt,
+      zReportRevenue
+    );
+
     return res.status(200).json({
       success: true,
       date: label,
@@ -470,6 +479,7 @@ async function getTodaysReport(req, res) {
         round_down: zReportRevenue.round_down,
         total_collection: zReportRevenue.total_collection,
         z_report_revenue: zReportRevenue,
+        product_modifier_breakdown: productModifierBreakdown,
         expected_cash: expectedCash,
         actual_cash: actualCash,
         discrepancy,

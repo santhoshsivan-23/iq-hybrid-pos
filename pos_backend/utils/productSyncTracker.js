@@ -72,39 +72,65 @@ async function resolveBusinessIdForTerminal(terminalId, explicitBusinessId, runn
  * Primary POS), that terminal's ID is NOT inserted into `product_sync_tracking`
  * while all other active terminals (Sub-Terminals) are marked pending.
  */
-async function markProductUpdatedForAllTerminals(
-  productId,
+function normalizeEntityType(raw) {
+  const s = String(raw || 'product').trim().toLowerCase();
+  if (s === 'modifier') return 'modifier';
+  if (s === 'modifier_set') return 'modifier_set';
+  return 'product';
+}
+
+/**
+ * Mark one or more catalog entities (products, modifiers, modifier_sets) as
+ * pending sync across all Active terminals of `businessId` (excluding
+ * `excludeTerminalId` if specified).
+ */
+async function markEntitiesUpdatedForAllTerminals(
+  entities = [],
   businessId = null,
-  changeType = 'updated',
   { excludeTerminalId = null } = {}
 ) {
-  const pid = parseInt(productId, 10);
-  if (!Number.isFinite(pid) || pid <= 0) return { terminalIds: [], businessId: null };
+  const cleanEntities = [];
+  const seen = new Set();
+  for (const item of Array.isArray(entities) ? entities : []) {
+    const entityType = normalizeEntityType(item?.entityType ?? item?.entity_type);
+    const entityId = parseInt(item?.entityId ?? item?.entity_id ?? item?.id, 10);
+    if (!Number.isFinite(entityId) || entityId <= 0) continue;
+    const changeType = normalizeChangeType(item?.changeType ?? item?.change_type);
+    const key = `${entityType}:${entityId}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleanEntities.push({ entityType, entityId, changeType });
+    }
+  }
+  if (cleanEntities.length === 0) return { terminalIds: [], businessId: null };
 
   const explicitBizId =
     businessId !== undefined && businessId !== null && String(businessId).trim() !== ''
       ? String(businessId).trim()
       : null;
-  const cType = normalizeChangeType(changeType);
   const excludeTid = parseTerminalId(excludeTerminalId);
   let conn;
   try {
     conn = await db.getConnection();
     await conn.beginTransaction();
 
-    // Resolve the authoritative business_id:
-    // 1. Explicit business_id (from JWT / caller) if provided.
-    // 2. Product's own business_id from `products` table if product exists.
-    // 3. Originating terminal's business_id from `terminals` (Primary POS edits).
+    // Resolve authoritative business_id from explicit param -> entity table -> terminal
     let bId = explicitBizId;
-    if (!bId && pid) {
+    if (!bId) {
+      const first = cleanEntities[0];
+      const table =
+        first.entityType === 'modifier'
+          ? 'modifiers'
+          : first.entityType === 'modifier_set'
+            ? 'modifier_sets'
+            : 'products';
       try {
-        const [prodRows] = await conn.execute(
-          'SELECT business_id FROM products WHERE id = ? LIMIT 1',
-          [pid]
+        const [entRows] = await conn.execute(
+          `SELECT business_id FROM \`${table}\` WHERE id = ? LIMIT 1`,
+          [first.entityId]
         );
-        if (prodRows.length > 0 && prodRows[0].business_id) {
-          bId = String(prodRows[0].business_id).trim();
+        if (entRows.length > 0 && entRows[0].business_id) {
+          bId = String(entRows[0].business_id).trim();
         }
       } catch (_) {}
     }
@@ -131,8 +157,6 @@ async function markProductUpdatedForAllTerminals(
 
     let terminals = bId ? await fetchActiveTerminals(bId) : [];
 
-    // If no explicit business_id and no originating terminal were supplied,
-    // fall back to the single active business present in `terminals`.
     if (terminals.length === 0 && !explicitBizId && !excludeTid) {
       const [bizRows] = await conn.execute(
         `SELECT DISTINCT business_id
@@ -152,21 +176,40 @@ async function markProductUpdatedForAllTerminals(
       .filter((id) => Number.isFinite(id) && id > 0);
 
     if (terminalIds.length > 0 && bId) {
-      const placeholders = terminalIds.map(() => '(?, ?, ?, ?, ?)').join(', ');
+      const rowSql = [];
       const values = [];
-      for (const tid of terminalIds) {
-        values.push(bId, pid, tid, cType, 'pending');
+      for (const ent of cleanEntities) {
+        for (const tid of terminalIds) {
+          rowSql.push('(?, ?, ?, ?, ?, ?, ?)');
+          values.push(
+            bId,
+            ent.entityType,
+            ent.entityId,
+            ent.entityType === 'product' ? ent.entityId : null,
+            tid,
+            ent.changeType,
+            'pending'
+          );
+        }
       }
 
-      await conn.execute(
-        `INSERT INTO product_sync_tracking (business_id, product_id, terminal_id, change_type, sync_status)
-         VALUES ${placeholders}
-         ON DUPLICATE KEY UPDATE
-           change_type = VALUES(change_type),
-           sync_status = 'pending',
-           updated_at  = CURRENT_TIMESTAMP`,
-        values
-      );
+      // Batch in chunks to avoid hitting max placeholders on large product lists
+      const maxRowsPerBatch = 400;
+      for (let i = 0; i < rowSql.length; i += maxRowsPerBatch) {
+        const chunkSql = rowSql.slice(i, i + maxRowsPerBatch);
+        const chunkVals = values.slice(i * 7, (i + maxRowsPerBatch) * 7);
+        await conn.execute(
+          `INSERT INTO product_sync_tracking
+             (business_id, entity_type, entity_id, product_id, terminal_id, change_type, sync_status)
+           VALUES ${chunkSql.join(', ')}
+           ON DUPLICATE KEY UPDATE
+             product_id  = VALUES(product_id),
+             change_type = VALUES(change_type),
+             sync_status = 'pending',
+             updated_at  = CURRENT_TIMESTAMP`,
+          chunkVals
+        );
+      }
     }
 
     await conn.commit();
@@ -174,7 +217,8 @@ async function markProductUpdatedForAllTerminals(
       terminalIds,
       excludedTerminalId: excludeTid,
       businessId: bId,
-      changeType: cType,
+      changeType: cleanEntities[0].changeType,
+      entitiesCount: cleanEntities.length,
     };
   } catch (error) {
     if (conn) {
@@ -182,15 +226,29 @@ async function markProductUpdatedForAllTerminals(
         await conn.rollback();
       } catch (_) {}
     }
-    console.error('⚠️  markProductUpdatedForAllTerminals failed:', error.message);
+    console.error('⚠️  markEntitiesUpdatedForAllTerminals failed:', error.message);
     return { terminalIds: [], businessId: explicitBizId || null, error: error.message };
   } finally {
     if (conn) conn.release();
   }
 }
 
+async function markProductUpdatedForAllTerminals(
+  productId,
+  businessId = null,
+  changeType = 'updated',
+  { excludeTerminalId = null } = {}
+) {
+  return markEntitiesUpdatedForAllTerminals(
+    [{ entityType: 'product', entityId: productId, changeType }],
+    businessId,
+    { excludeTerminalId }
+  );
+}
+
 /**
- * Check whether a specific terminal or business has any pending product updates.
+ * Check whether a specific terminal or business has any pending updates across
+ * products, modifiers, and modifier sets.
  */
 async function getPendingSyncForTerminal(terminalId, businessId = null, runner = db) {
   const tid = parseTerminalId(terminalId);
@@ -202,6 +260,8 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
       sync_required: false,
       pending_count: 0,
       pending_product_ids: [],
+      pending_modifier_ids: [],
+      pending_modifier_set_ids: [],
     };
   }
 
@@ -209,37 +269,58 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
     let rows;
     if (tid) {
       const [r] = await runner.execute(
-        `SELECT product_id, change_type
+        `SELECT COALESCE(entity_type, 'product') AS entity_type,
+                COALESCE(NULLIF(entity_id, 0), product_id) AS entity_id,
+                change_type
            FROM product_sync_tracking
           WHERE business_id = ?
             AND terminal_id = ?
             AND sync_status = 'pending'
-          ORDER BY updated_at DESC, product_id ASC`,
+          ORDER BY updated_at DESC, entity_id ASC`,
         [bId, tid]
       );
       rows = r;
     } else {
       const [r] = await runner.execute(
-        `SELECT DISTINCT product_id, change_type
+        `SELECT COALESCE(entity_type, 'product') AS entity_type,
+                COALESCE(NULLIF(entity_id, 0), product_id) AS entity_id,
+                change_type
            FROM product_sync_tracking
           WHERE business_id = ?
             AND sync_status = 'pending'
-          ORDER BY updated_at DESC, product_id ASC`,
+          ORDER BY updated_at DESC, entity_id ASC`,
         [bId]
       );
       rows = r;
     }
 
-    const productIds = rows
-      .map((r) => parseInt(r.product_id, 10))
-      .filter((id) => Number.isFinite(id) && id > 0);
+    const productIdSet = new Set();
+    const modifierIdSet = new Set();
+    const modifierSetIdSet = new Set();
+
+    for (const r of rows) {
+      const id = parseInt(r.entity_id, 10);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      const type = normalizeEntityType(r.entity_type);
+      if (type === 'modifier') modifierIdSet.add(id);
+      else if (type === 'modifier_set') modifierSetIdSet.add(id);
+      else productIdSet.add(id);
+    }
+
+    const pendingProductIds = Array.from(productIdSet);
+    const pendingModifierIds = Array.from(modifierIdSet);
+    const pendingModifierSetIds = Array.from(modifierSetIdSet);
+    const totalPending =
+      pendingProductIds.length + pendingModifierIds.length + pendingModifierSetIds.length;
 
     return {
       terminal_id: tid,
       business_id: bId,
-      sync_required: productIds.length > 0,
-      pending_count: productIds.length,
-      pending_product_ids: productIds,
+      sync_required: totalPending > 0,
+      pending_count: totalPending,
+      pending_product_ids: pendingProductIds,
+      pending_modifier_ids: pendingModifierIds,
+      pending_modifier_set_ids: pendingModifierSetIds,
     };
   } catch (error) {
     console.error('⚠️  getPendingSyncForTerminal failed:', error.message);
@@ -249,13 +330,15 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
       sync_required: false,
       pending_count: 0,
       pending_product_ids: [],
+      pending_modifier_ids: [],
+      pending_modifier_set_ids: [],
     };
   }
 }
 
 /**
  * Return the pending incremental delta (upsert IDs vs deleted IDs + server
- * snapshot timestamp) for one terminal or business.
+ * snapshot timestamp) across products, modifiers, and modifier sets.
  */
 async function getPendingDeltaForTerminal(terminalId, businessId = null, runner = db) {
   const tid = parseTerminalId(terminalId);
@@ -268,6 +351,12 @@ async function getPendingDeltaForTerminal(terminalId, businessId = null, runner 
       upsert_product_ids: [],
       deleted_product_ids: [],
       all_product_ids: [],
+      upsert_modifier_ids: [],
+      deleted_modifier_ids: [],
+      all_modifier_ids: [],
+      upsert_modifier_set_ids: [],
+      deleted_modifier_set_ids: [],
+      all_modifier_set_ids: [],
     };
   }
 
@@ -279,39 +368,68 @@ async function getPendingDeltaForTerminal(terminalId, businessId = null, runner 
   let rows;
   if (tid) {
     const [r] = await runner.execute(
-      `SELECT product_id, change_type
+      `SELECT COALESCE(entity_type, 'product') AS entity_type,
+              COALESCE(NULLIF(entity_id, 0), product_id) AS entity_id,
+              change_type
          FROM product_sync_tracking
         WHERE business_id = ?
           AND terminal_id = ?
           AND sync_status = 'pending'
-        ORDER BY updated_at ASC, product_id ASC`,
+        ORDER BY updated_at ASC, entity_id ASC`,
       [bId, tid]
     );
     rows = r;
   } else {
     const [r] = await runner.execute(
-      `SELECT DISTINCT product_id, change_type
+      `SELECT COALESCE(entity_type, 'product') AS entity_type,
+              COALESCE(NULLIF(entity_id, 0), product_id) AS entity_id,
+              change_type
          FROM product_sync_tracking
         WHERE business_id = ?
           AND sync_status = 'pending'
-        ORDER BY updated_at ASC, product_id ASC`,
+        ORDER BY updated_at ASC, entity_id ASC`,
       [bId]
     );
     rows = r;
   }
 
-  const upsertIds = [];
-  const deletedIds = [];
-  const allIds = [];
-
+  // Deduplicate keeping the latest change_type per (entity_type, entity_id)
+  const latestByKey = new Map();
   for (const row of rows) {
-    const pid = parseInt(row.product_id, 10);
-    if (!Number.isFinite(pid) || pid <= 0) continue;
-    allIds.push(pid);
-    if (row.change_type === 'deleted') {
-      deletedIds.push(pid);
+    const entityId = parseInt(row.entity_id, 10);
+    if (!Number.isFinite(entityId) || entityId <= 0) continue;
+    const entityType = normalizeEntityType(row.entity_type);
+    latestByKey.set(`${entityType}:${entityId}`, {
+      entityType,
+      entityId,
+      changeType: row.change_type,
+    });
+  }
+
+  const upsertProductIds = [];
+  const deletedProductIds = [];
+  const allProductIds = [];
+  const upsertModifierIds = [];
+  const deletedModifierIds = [];
+  const allModifierIds = [];
+  const upsertModifierSetIds = [];
+  const deletedModifierSetIds = [];
+  const allModifierSetIds = [];
+
+  for (const entry of latestByKey.values()) {
+    const isDel = entry.changeType === 'deleted';
+    if (entry.entityType === 'modifier') {
+      allModifierIds.push(entry.entityId);
+      if (isDel) deletedModifierIds.push(entry.entityId);
+      else upsertModifierIds.push(entry.entityId);
+    } else if (entry.entityType === 'modifier_set') {
+      allModifierSetIds.push(entry.entityId);
+      if (isDel) deletedModifierSetIds.push(entry.entityId);
+      else upsertModifierSetIds.push(entry.entityId);
     } else {
-      upsertIds.push(pid);
+      allProductIds.push(entry.entityId);
+      if (isDel) deletedProductIds.push(entry.entityId);
+      else upsertProductIds.push(entry.entityId);
     }
   }
 
@@ -319,22 +437,26 @@ async function getPendingDeltaForTerminal(terminalId, businessId = null, runner 
     terminal_id: tid,
     business_id: bId,
     server_time: serverTime,
-    upsert_product_ids: upsertIds,
-    deleted_product_ids: deletedIds,
-    all_product_ids: allIds,
+    upsert_product_ids: upsertProductIds,
+    deleted_product_ids: deletedProductIds,
+    all_product_ids: allProductIds,
+    upsert_modifier_ids: upsertModifierIds,
+    deleted_modifier_ids: deletedModifierIds,
+    all_modifier_ids: allModifierIds,
+    upsert_modifier_set_ids: upsertModifierSetIds,
+    deleted_modifier_set_ids: deletedModifierSetIds,
+    all_modifier_set_ids: allModifierSetIds,
   };
 }
 
 /**
  * Remove pending rows from `product_sync_tracking` after
- * the client confirms both the Product API fetch AND its local SQLite update
- * succeeded. Other terminals' pending rows (and any newer updates arriving
- * after `syncedBefore`) remain untouched.
+ * the client confirms both API fetch AND local SQLite update succeeded.
  */
 async function acknowledgeTerminalSync(
   terminalId,
   businessId = null,
-  { productIds = null, syncedBefore = null } = {}
+  { productIds = null, modifierIds = null, modifierSetIds = null, syncedBefore = null } = {}
 ) {
   const tid = parseTerminalId(terminalId);
 
@@ -356,16 +478,33 @@ async function acknowledgeTerminalSync(
       params.push(tid);
     }
 
-    if (Array.isArray(productIds) && productIds.length > 0) {
-      const cleanIds = productIds
-        .map((id) => parseInt(id, 10))
-        .filter((id) => Number.isFinite(id) && id > 0);
-      if (cleanIds.length === 0) {
+    const hasExplicitFilter =
+      Array.isArray(productIds) || Array.isArray(modifierIds) || Array.isArray(modifierSetIds);
+
+    if (hasExplicitFilter) {
+      const entityClauses = [];
+      const addEntityFilter = (type, arr) => {
+        if (!Array.isArray(arr) || arr.length === 0) return;
+        const cleanIds = arr
+          .map((id) => parseInt(id, 10))
+          .filter((id) => Number.isFinite(id) && id > 0);
+        if (cleanIds.length === 0) return;
+        entityClauses.push(
+          `(entity_type = ? AND entity_id IN (${cleanIds.map(() => '?').join(', ')}))`
+        );
+        params.push(type, ...cleanIds);
+      };
+
+      addEntityFilter('product', productIds);
+      addEntityFilter('modifier', modifierIds);
+      addEntityFilter('modifier_set', modifierSetIds);
+
+      if (entityClauses.length === 0) {
         await conn.commit();
         return { success: true, terminal_id: tid, business_id: bId, cleared_count: 0 };
       }
-      clauses.push(`product_id IN (${cleanIds.map(() => '?').join(', ')})`);
-      params.push(...cleanIds);
+
+      clauses.push(`(${entityClauses.join(' OR ')})`);
     }
 
     if (syncedBefore && String(syncedBefore).trim() !== '') {
@@ -423,6 +562,7 @@ module.exports = {
   parseTerminalId,
   resolveBusinessIdForTerminal,
   markProductUpdatedForAllTerminals,
+  markEntitiesUpdatedForAllTerminals,
   getPendingSyncForTerminal,
   getPendingDeltaForTerminal,
   acknowledgeTerminalSync,

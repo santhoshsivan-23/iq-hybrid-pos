@@ -33,6 +33,8 @@ import CustomerCreditsPage from './pages/CustomerCreditsPage';
 import CouponsPage from './pages/CouponsPage';
 import CategoriesPage from './pages/CategoriesPage';
 import ProductsPage from './pages/ProductsPage';
+import ModifiersPage from './pages/ModifiersPage';
+import ModifierSetsPage from './pages/ModifierSetsPage';
 import PrintersPage from './pages/PrintersPage';
 import PrinterGroupsPage from './pages/PrinterGroupsPage';
 import TerminalsPage from './pages/TerminalsPage';
@@ -230,6 +232,10 @@ export default function AdminPortalApp() {
         return <CategoriesPage user={user} businessId={effectiveBizId} />;
       case 'products':
         return <ProductsPage user={user} businessId={effectiveBizId} />;
+      case 'modifiers':
+        return <ModifiersPage user={user} businessId={effectiveBizId} />;
+      case 'modifier-sets':
+        return <ModifierSetsPage user={user} businessId={effectiveBizId} />;
       case 'printers':
         return <PrintersPage user={user} businessId={effectiveBizId} />;
       case 'printer-groups':

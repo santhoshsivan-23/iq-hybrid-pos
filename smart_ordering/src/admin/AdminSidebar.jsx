@@ -83,6 +83,14 @@ function SidebarIcon({ id }) {
           <circle cx="10" cy="18" r="2" />
         </svg>
       );
+    case 'layers':
+      return (
+        <svg viewBox="0 0 24 24" style={{ width: '15px', height: '15px', stroke: 'currentColor', fill: 'none', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }}>
+          <polygon points="12 2 2 7 12 12 22 7 12 2" />
+          <polyline points="2 12 12 17 22 12" />
+          <polyline points="2 17 12 22 22 17" />
+        </svg>
+      );
     case 'customers':
       return (
         <svg viewBox="0 0 24 24">
@@ -206,6 +214,8 @@ const SIDEBAR_ITEMS = [
   { key: 'coupons', label: 'Coupon Management', icon: 'coupon', color: 'icon-orange' },
   { key: 'categories', label: 'Category Management', icon: 'folder', color: 'icon-orange' },
   { key: 'products', label: 'Product Inventory', icon: 'box', color: 'icon-orange' },
+  { key: 'modifiers', label: 'Modifiers', icon: 'sliders', color: 'icon-orange' },
+  { key: 'modifier-sets', label: 'Modifier Sets', icon: 'layers', color: 'icon-orange' },
   { key: 'printers', label: 'Printers', icon: 'printer', color: 'icon-pink' },
   { key: 'printer-groups', label: 'Printer Groups', icon: 'printer-group', color: 'icon-pink' },
   { key: 'terminals', label: 'Terminal Management', icon: 'terminal', color: 'icon-blue' },

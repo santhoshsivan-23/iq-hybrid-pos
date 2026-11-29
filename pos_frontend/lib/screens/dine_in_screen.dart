@@ -42,8 +42,10 @@ import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/smart_order_qr_dialog.dart';
 import '../widgets/tax_breakdown_dialog.dart';
 
+import '../models/modifier_model.dart';
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
+import '../widgets/modifier_selection_dialogs.dart';
 import '../widgets/table_pax_selection_dialog.dart';
 
 // ══════════════════════════════════════════════════════
@@ -55,46 +57,81 @@ class _DineInCartItem {
   int quantity;
   double customPrice;
   List<ProductModifierModel> selectedModifiers;
+  final List<SelectedModifierEntry> modifierEntries;
+  final List<SelectedComboItemConfig> comboSelections;
+  final bool isHistoricalSnapshot;
+  final String? historicalFormattedName;
+  final double? explicitBasePrice;
 
   _DineInCartItem({
     required this.product,
     int quantity = 1,
     double? customPrice,
     List<ProductModifierModel>? selectedModifiers,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+    this.isHistoricalSnapshot = false,
+    this.historicalFormattedName,
+    this.explicitBasePrice,
   }) : quantity = quantity,
        selectedModifiers =
            selectedModifiers ??
-           (product.isModifier ? List.from(product.modifiers) : []),
+           ((modifierEntries == null && product.isModifier)
+               ? List.from(product.modifiers)
+               : []),
+       modifierEntries = modifierEntries ?? const [],
+       comboSelections = comboSelections ?? const [],
        customPrice =
            customPrice ??
            (product.price +
-               (selectedModifiers ??
-                       (product.isModifier ? product.modifiers : []))
-                   .fold(0.0, (s, m) => s + m.price));
+               ((modifierEntries != null && modifierEntries.isNotEmpty)
+                   ? modifierEntries.fold(
+                       0.0,
+                       (s, m) => s + m.totalPerParentUnit,
+                     )
+                   : (comboSelections != null && comboSelections.isNotEmpty)
+                       ? comboSelections.fold(
+                           0.0,
+                           (s, c) => s + c.modifiersTotal,
+                         )
+                       : (selectedModifiers ??
+                               (product.isModifier ? product.modifiers : []))
+                           .fold(0.0, (s, m) => s + m.price)));
 
   double get unitPrice => customPrice;
   double get total => unitPrice * quantity;
+  double get basePrice => explicitBasePrice ?? product.price;
 
-  /// Identity used to decide whether adding a product tops up an existing line
-  /// or starts a new one.
-  ///
-  /// Product alone is not enough: the same dish with different extras is two
-  /// different things to the kitchen. Price is in the key too, so a line whose
-  /// total was manually overridden is never silently merged back into one at
-  /// the standard price. A combo's contents come from the product, so its id
-  /// already covers them.
-  String get signature => cartSignature(product, selectedModifiers, unitPrice);
+  String get signature {
+    final baseSig = cartSignatureV2(
+      product: product,
+      unitPrice: unitPrice,
+      legacyModifiers: selectedModifiers,
+      modifierEntries: modifierEntries,
+      comboSelections: comboSelections,
+    );
+    if (isHistoricalSnapshot && historicalFormattedName != null) {
+      return '$baseSig|H:$historicalFormattedName';
+    }
+    return baseSig;
+  }
 
-  /// The line's name exactly as the backend stores it and the kitchen prints
-  /// it: the dish, then its combo components as `> name` lines or its chosen
-  /// extras as `• name` lines.
-  ///
-  /// Was built inline at each call site, which is how the two of them came to
-  /// disagree in the first place. It is the identity the kitchen state is keyed
-  /// on, so one definition is not tidiness — a name built one way when the
-  /// order is saved and another way when the delta is computed makes every line
-  /// look brand new.
+  /// The line's name exactly as the backend stores it and the kitchen prints it.
   String get formattedName {
+    if (historicalFormattedName != null &&
+        historicalFormattedName!.isNotEmpty) {
+      return historicalFormattedName!;
+    }
+
+    if (modifierEntries.isNotEmpty || comboSelections.isNotEmpty) {
+      return formatOrderItemDisplayName(
+        product: product,
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
+        formatPrice: formatCurrency,
+      );
+    }
+
     if (product.isCombo && product.comboItems.isNotEmpty) {
       return '${product.name}\n'
           '${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
@@ -113,19 +150,28 @@ class _DineInCartItem {
   }
 
   /// Shape the orders API expects for this line.
-  Map<String, dynamic> toOrderItem() => {
-        'product_id': product.id,
-        'product_name': formattedName,
-        'quantity': quantity,
-        'price': unitPrice,
-      };
+  Map<String, dynamic> toOrderItem() {
+    final modifiersPayload = buildOrderItemModifiersPayload(
+      isCombo: product.isCombo,
+      modifierEntries: modifierEntries,
+      selectedModifiers: selectedModifiers,
+    );
+
+    return {
+      'product_id': product.id,
+      'product_name': formattedName,
+      'product_type': product.productType,
+      'base_price': basePrice,
+      'quantity': quantity,
+      'price': unitPrice,
+      if (isHistoricalSnapshot) 'preserve_snapshot': true,
+      if (modifiersPayload != null) 'modifiers': modifiersPayload,
+      if (product.isCombo && comboSelections.isNotEmpty)
+        'combo_selections': comboSelections.map((c) => c.toOrderJson()).toList(),
+    };
+  }
 
   /// Identity the kitchen tracks this line by — see [kitchenItemKey].
-  ///
-  /// Distinct from [signature] on purpose. That one groups taps in the cart and
-  /// is built from the live modifier objects; this one has to survive a round
-  /// trip through the database, where the extras exist only as the sub-lines
-  /// inside [formattedName].
   String get kitchenKey => kitchenItemKey(product.id, formattedName, unitPrice);
 }
 
@@ -1076,22 +1122,153 @@ class _DineInScreenState extends State<DineInScreen>
     final rawPrice = AppConstants.parseDouble(oi['price']);
     final rawTotal = oi['total'] != null ? AppConstants.parseDouble(oi['total']) : 0.0;
     final price = (rawPrice > 0 || rawTotal <= 0) ? rawPrice : (rawTotal / qty);
+    final explicitBase =
+        oi['base_price'] != null ? AppConstants.parseDouble(oi['base_price']) : null;
 
-    // Find matching product, or create a stub. The catalogue answers this
-    // from an id map rather than by walking 5,000 products per order line.
+    final rawModList = (oi['modifiers'] is List) ? oi['modifiers'] as List : const [];
+    final structuredMods = rawModList
+        .whereType<Map>()
+        .map((m) => SelectedModifierEntry.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    final rawComboList =
+        (oi['combo_items'] is List) ? oi['combo_items'] as List : const [];
+    final storedProductType = oi['product_type']?.toString();
+
     final match =
         (productId == null || productId <= 0) ? null : _catalog.productById(productId);
+
+    // Structured historical snapshot (normal w/ modifiers or combo w/ per-item modifiers)
+    if (structuredMods.isNotEmpty ||
+        rawComboList.isNotEmpty ||
+        storedProductType == 'combo') {
+      final normalizedFirstLine = productName
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\r', '\n')
+          .split('\n')
+          .first
+          .trim();
+      final isComboOrder = storedProductType == 'combo' ||
+          rawComboList.isNotEmpty ||
+          structuredMods.any(
+            (m) => m.includedProductId != null || m.includedProductName != null,
+          );
+
+      if (isComboOrder) {
+        final comboConfigs = <SelectedComboItemConfig>[];
+        if (rawComboList.isNotEmpty) {
+          for (final rawCi in rawComboList) {
+            if (rawCi is! Map) continue;
+            final ciId = AppConstants.parseInt(rawCi['product_id'] ?? rawCi['id']);
+            final ciName = (rawCi['name'] ?? 'Item').toString();
+            final ciPrice = AppConstants.parseDouble(rawCi['base_price'] ?? rawCi['price']);
+            final ciMods = structuredMods
+                .where(
+                  (m) =>
+                      (ciId > 0 && m.includedProductId == ciId) ||
+                      (m.includedProductName == ciName),
+                )
+                .toList();
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ProductModel(
+                  id: ciId,
+                  name: ciName,
+                  price: ciPrice,
+                  categoryName: '',
+                ),
+                selectedModifiers: ciMods,
+              ),
+            );
+          }
+        } else if (match != null && match.comboItems.isNotEmpty) {
+          for (final ci in match.comboItems) {
+            final ciMods = structuredMods
+                .where(
+                  (m) =>
+                      m.includedProductId == ci.id ||
+                      m.includedProductName == ci.name,
+                )
+                .toList();
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ci,
+                selectedModifiers: ciMods,
+              ),
+            );
+          }
+        } else {
+          // Group mods by included_product
+          final grouped = <String, List<SelectedModifierEntry>>{};
+          final idsByKey = <String, int>{};
+          final pricesByKey = <String, double>{};
+          for (final m in structuredMods) {
+            final incName = m.includedProductName ?? 'Combo Item';
+            final key = '${m.includedProductId ?? 0}|$incName';
+            grouped.putIfAbsent(key, () => []).add(m);
+            idsByKey[key] = m.includedProductId ?? 0;
+            pricesByKey[key] = m.includedProductPrice ?? 0.0;
+          }
+          grouped.forEach((key, mods) {
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ProductModel(
+                  id: idsByKey[key] ?? 0,
+                  name: key.split('|').skip(1).join('|'),
+                  price: pricesByKey[key] ?? 0.0,
+                  categoryName: '',
+                ),
+                selectedModifiers: mods,
+              ),
+            );
+          });
+        }
+
+        final targetProduct = match ??
+            ProductModel(
+              id: productId ?? 0,
+              name: normalizedFirstLine.isNotEmpty ? normalizedFirstLine : productName,
+              price: explicitBase ?? price,
+              categoryName: '',
+              productType: 'combo',
+              comboItems: comboConfigs.map((c) => c.includedProduct).toList(),
+            );
+
+        return _DineInCartItem(
+          product: targetProduct.isCombo
+              ? targetProduct
+              : targetProduct.copyWith(productType: 'combo'),
+          quantity: qty,
+          customPrice: price,
+          comboSelections: comboConfigs,
+          isHistoricalSnapshot: true,
+          historicalFormattedName: productName,
+          explicitBasePrice: explicitBase,
+        );
+      }
+
+      final targetProduct = match ??
+          ProductModel(
+            id: productId ?? 0,
+            name: normalizedFirstLine.isNotEmpty ? normalizedFirstLine : productName,
+            price: explicitBase ?? price,
+            categoryName: '',
+          );
+      return _DineInCartItem(
+        product: targetProduct,
+        quantity: qty,
+        customPrice: price,
+        modifierEntries: structuredMods,
+        isHistoricalSnapshot: true,
+        historicalFormattedName: productName,
+        explicitBasePrice: explicitBase,
+      );
+    }
 
     if (match != null) {
       return _DineInCartItem(
         product: match,
         quantity: qty,
         customPrice: price,
-        // Read back out of the stored name rather than left to default.
-        // The default for a modifier product is *every* extra it offers,
-        // so reopening a table used to silently add extras the customer
-        // never asked for — and change the line's kitchen identity with
-        // them, which would make the next Kitchen In reprint the dish.
         selectedModifiers: _modifiersFromStoredName(match, productName),
       );
     }
@@ -1335,13 +1512,30 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   void _onProductCardTapped(ProductModel product) {
-    if (product.isModifier) {
-      _openModifierCustomizationPopup(product);
-    } else if (product.isCombo) {
+    final modifierSets = _catalog.getModifierSetsForProduct(product);
+    if (product.isCombo) {
       _openComboPopup(product);
+    } else if (modifierSets.isNotEmpty) {
+      _openModifierSetsPopup(product, modifierSets);
+    } else if (product.isModifier && product.modifiers.isNotEmpty) {
+      _openModifierCustomizationPopup(product);
     } else {
       _addToCart(product);
     }
+  }
+
+  Future<void> _openModifierSetsPopup(
+    ProductModel product,
+    List<ResolvedModifierSet> sets,
+  ) async {
+    final chosen = await ProductModifierSelectionDialog.show(
+      context,
+      product: product,
+      modifierSets: sets,
+      formatCurrency: formatCurrency,
+    );
+    if (chosen == null || !mounted) return;
+    _addLineToCart(product, modifierEntries: chosen);
   }
 
   void _addToCart(
@@ -1349,10 +1543,21 @@ class _DineInScreenState extends State<DineInScreen>
     List<ProductModifierModel>? chosenModifiers,
     int quantity = 1,
   ]) {
+    _addLineToCart(
+      product,
+      chosenModifiers: chosenModifiers,
+      quantity: quantity,
+    );
+  }
+
+  void _addLineToCart(
+    ProductModel product, {
+    List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+  }) {
     if (_cartTable == null) return;
-    // The overlay already blocks the tap; this is the guarantee. Quantity
-    // steppers on a cart line and the modifier popup both land here too, so a
-    // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
     if (product.trackStock) {
       final currentInCart = _getQty(product.id);
@@ -1371,17 +1576,16 @@ class _DineInScreenState extends State<DineInScreen>
       state.hasLocalEdits = true;
       final items = state.items;
 
-      // Build the line this tap would create, then look for one that already
-      // matches it. Comparing signatures rather than product ids is what keeps
-      // a second "Combo A + Extra cheese" from becoming its own row: the old
-      // check only topped up `isNormal` products, so every combo and every
-      // modifier product appended a fresh line of quantity 1.
       final incoming = _DineInCartItem(
         product: product,
         quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
-            (product.isModifier ? List.from(product.modifiers) : []),
+            ((modifierEntries == null && product.isModifier)
+                ? List.from(product.modifiers)
+                : []),
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
       );
 
       final idx = items.indexWhere((c) => c.signature == incoming.signature);
@@ -1670,346 +1874,18 @@ class _DineInScreenState extends State<DineInScreen>
     );
   }
 
-  void _openComboPopup(ProductModel product) {
-    int comboQuantity = 1;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setPopupState) {
-          final double totalPrice = product.price * comboQuantity;
-
-          return AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-            ),
-            contentPadding: const EdgeInsets.all(24),
-            title: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
-                  ),
-                  child: const Icon(
-                    Icons.fastfood_rounded,
-                    color: Color(0xFFD97706),
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        product.name,
-                        style: GoogleFonts.inter(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
-                        ),
-                      ),
-                      Text(
-                        'Combo Package (${product.comboItems.length} items included)',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: const Color(0xFFB45309),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'COMBO PRICE PER UNIT',
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                      Text(
-                        formatCurrency(product.price),
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'INCLUDED PRODUCTS (VIEW ONLY)',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: AppConstants.posTextMedium,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    constraints: const BoxConstraints(maxHeight: 220),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF9FAFB),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFE5E7EB)),
-                    ),
-                    child: product.comboItems.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Center(
-                              child: Text(
-                                'No specific sub-items listed for this combo bundle.',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  color: AppConstants.posTextMedium,
-                                ),
-                              ),
-                            ),
-                          )
-                        : ListView.separated(
-                            shrinkWrap: true,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            itemCount: product.comboItems.length,
-                            separatorBuilder: (_, __) => const Divider(
-                              height: 1,
-                              color: Color(0xFFE5E7EB),
-                            ),
-                            itemBuilder: (context, idx) {
-                              final item = product.comboItems[idx];
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 24,
-                                      height: 24,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFFEF3C7),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        '${idx + 1}',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: const Color(0xFFB45309),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        item.name,
-                                        style: GoogleFonts.inter(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppConstants.posTextDark,
-                                        ),
-                                      ),
-                                    ),
-                                    if (item.price > 0)
-                                      Text(
-                                        formatCurrency(item.price),
-                                        style: GoogleFonts.inter(
-                                          fontSize: 12,
-                                          color: AppConstants.posTextMedium,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                  const SizedBox(height: 16),
-                  // Entire Combo Quantity Stepper
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFFBEB),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: const Color(0xFFFDE68A),
-                        width: 1.2,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Combo Quantity',
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: const Color(0xFF92400E),
-                                ),
-                              ),
-                              Text(
-                                'Increase/decrease the whole combo package',
-                                style: GoogleFonts.inter(
-                                  fontSize: 10.5,
-                                  color: const Color(0xFFB45309),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        InkWell(
-                          onTap: comboQuantity > 1
-                              ? () => setPopupState(() => comboQuantity--)
-                              : null,
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: comboQuantity > 1
-                                  ? Colors.white
-                                  : const Color(0xFFF3F4F6),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: comboQuantity > 1
-                                    ? const Color(0xFFF59E0B)
-                                    : const Color(0xFFE5E7EB),
-                              ),
-                            ),
-                            child: Icon(
-                              Icons.remove,
-                              size: 16,
-                              color: comboQuantity > 1
-                                  ? const Color(0xFFD97706)
-                                  : AppConstants.posTextLight,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          width: 44,
-                          alignment: Alignment.center,
-                          child: Text(
-                            '$comboQuantity',
-                            style: GoogleFonts.inter(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: const Color(0xFF92400E),
-                            ),
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () => setPopupState(() => comboQuantity++),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Icon(
-                              Icons.add,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 24, color: Color(0xFFF0F0F0)),
-                  Row(
-                    children: [
-                      Text(
-                        'Total Combo Price:',
-                        style: GoogleFonts.inter(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: AppConstants.posTextDark,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        formatCurrency(totalPrice),
-                        style: GoogleFonts.inter(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posGreen,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(
-                  'Cancel',
-                  style: GoogleFonts.inter(color: AppConstants.posTextMedium),
-                ),
-              ),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _addToCart(product, null, comboQuantity);
-                },
-                icon: const Icon(
-                  Icons.add_shopping_cart_rounded,
-                  size: 18,
-                  color: Colors.white,
-                ),
-                label: Text(
-                  'Add $comboQuantity Combo to Order',
-                  style: GoogleFonts.inter(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFF59E0B),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
+  Future<void> _openComboPopup(ProductModel product) async {
+    final result = await ComboModifierSelectionDialog.show(
+      context,
+      comboProduct: product,
+      resolveSetsForItem: _catalog.getModifierSetsForProduct,
+      formatCurrency: formatCurrency,
+    );
+    if (result == null || !mounted) return;
+    _addLineToCart(
+      product,
+      quantity: result.quantity,
+      comboSelections: result.configs,
     );
   }
 
@@ -2179,6 +2055,8 @@ class _DineInScreenState extends State<DineInScreen>
                 ? syncStatus.message!
                 : 'Some products have been updated in the Admin Panel. Please update the product before sending to kitchen.',
             pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
             pendingCount: syncStatus.pendingCount,
           );
         }
@@ -2201,8 +2079,15 @@ class _DineInScreenState extends State<DineInScreen>
                   productName: prevItem.product.name,
                   price: prevItem.unitPrice,
                   quantity: diff,
-                  modifierNames: prevItem.selectedModifiers.map((m) => m.name).toList(),
-                  comboItemNames: prevItem.product.comboItems.map((c) => c.name).toList(),
+                  modifierNames: prevItem.modifierEntries.isNotEmpty
+                      ? prevItem.modifierEntries.map((m) => m.formattedLabel).toList()
+                      : prevItem.selectedModifiers.map((m) => m.name).toList(),
+                  comboItemNames: prevItem.comboSelections.isNotEmpty
+                      ? prevItem.comboSelections.expand((c) => [
+                          c.includedProduct.name,
+                          ...c.selectedModifiers.map((m) => '  • ${m.formattedLabel}'),
+                        ]).toList()
+                      : prevItem.product.comboItems.map((c) => c.name).toList(),
                 ),
               );
             } else {
@@ -2274,7 +2159,7 @@ class _DineInScreenState extends State<DineInScreen>
             );
 
             // Accumulate voided items in cartState.voidedItems
-            final voidToAdd = (printResult != null && printResult.voidItems.isNotEmpty)
+            final voidToAdd = printResult.voidItems.isNotEmpty
                 ? printResult.voidItems.map((vl) => _DineInVoidItem(
                       productId: vl.productId,
                       productName: vl.productName,
@@ -2371,9 +2256,39 @@ class _DineInScreenState extends State<DineInScreen>
       final combos = <ReceiptSubItem>[];
       final mods = <ReceiptSubItem>[];
 
-      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-        for (var c = 0; c < i.product.comboItems.length; c++) {
-          combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+      if (i.product.isCombo &&
+          (i.comboSelections.isNotEmpty || i.product.comboItems.isNotEmpty)) {
+        if (i.comboSelections.isNotEmpty) {
+          for (var c = 0; c < i.comboSelections.length; c++) {
+            final sel = i.comboSelections[c];
+            final nestedMods = <ReceiptSubItem>[];
+            for (var k = 0; k < sel.selectedModifiers.length; k++) {
+              final m = sel.selectedModifiers[k];
+              final label = m.quantity > 1
+                  ? '${m.modifierName} x${m.quantity}'
+                  : m.modifierName;
+              nestedMods.add(ReceiptSubItem(id: k, name: label));
+            }
+            combos.add(
+              ReceiptSubItem(
+                id: c,
+                name: sel.includedProduct.name,
+                modifiers: nestedMods,
+              ),
+            );
+          }
+        } else {
+          for (var c = 0; c < i.product.comboItems.length; c++) {
+            combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+          }
+        }
+      } else if (i.modifierEntries.isNotEmpty) {
+        for (var k = 0; k < i.modifierEntries.length; k++) {
+          final m = i.modifierEntries[k];
+          final label = m.quantity > 1
+              ? '${m.modifierName} (x${m.quantity})'
+              : m.modifierName;
+          mods.add(ReceiptSubItem(id: k, name: label));
         }
       } else if (i.selectedModifiers.isNotEmpty) {
         final counts = <String, int>{};
@@ -2445,6 +2360,8 @@ class _DineInScreenState extends State<DineInScreen>
                 ? syncStatus.message!
                 : 'Some products have been updated in the Admin Panel. Please update the product before proceeding with payment.',
             pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
             pendingCount: syncStatus.pendingCount,
           );
         }
@@ -4036,11 +3953,15 @@ class _DineInScreenState extends State<DineInScreen>
     final qty = _getQty(product.id);
     final inCart = qty > 0;
 
+    final bool hasModifierSets =
+        _catalog.getModifierSetsForProduct(product).isNotEmpty ||
+        (product.isModifier && product.modifiers.isNotEmpty);
+
     final Color cardBg = inCart
         ? Colors.white
         : product.isCombo
             ? const Color(0xFFFFFBEB)
-            : product.isModifier
+            : hasModifierSets
                 ? const Color(0xFFFAF5FF)
                 : Colors.white;
 
@@ -4048,11 +3969,11 @@ class _DineInScreenState extends State<DineInScreen>
         ? AppConstants.posGreen
         : product.isCombo
             ? const Color(0xFFF59E0B)
-            : product.isModifier
+            : hasModifierSets
                 ? const Color(0xFF8B5CF6)
                 : const Color(0xFFE5E7EB);
 
-    final double borderWidth = (inCart || product.isCombo || product.isModifier) ? 2.0 : 1.0;
+    final double borderWidth = (inCart || product.isCombo || hasModifierSets) ? 2.0 : 1.0;
 
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
@@ -4073,7 +3994,7 @@ class _DineInScreenState extends State<DineInScreen>
                     ? AppConstants.posGreen.withValues(alpha: 0.15)
                     : product.isCombo
                         ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
-                        : product.isModifier
+                        : hasModifierSets
                             ? const Color(0xFF8B5CF6).withValues(alpha: 0.08)
                             : Colors.black.withValues(alpha: 0.04),
                 blurRadius: inCart ? 8 : 4,
@@ -4117,20 +4038,23 @@ class _DineInScreenState extends State<DineInScreen>
                       )
                     : _emojiFallback(product.name),
               ),
-              if (product.isModifier || product.isCombo)
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
                 Positioned(
                   top: 5,
                   left: 5,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
-                      color: product.isModifier
-                          ? const Color(0xFF8B5CF6)
-                          : const Color(0xFFF59E0B),
+                      color: product.isCombo
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF8B5CF6),
                       borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
-                      product.isModifier ? 'Modifier' : 'Combo',
+                      product.isCombo ? 'Combo' : 'Modifiers',
                       style: GoogleFonts.inter(
                         fontSize: 8,
                         fontWeight: FontWeight.w800,
@@ -4237,23 +4161,26 @@ class _DineInScreenState extends State<DineInScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (product.isModifier || product.isCombo)
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
                   decoration: BoxDecoration(
-                    color: product.isModifier
-                        ? const Color(0xFF8B5CF6).withValues(alpha: 0.15)
-                        : const Color(0xFFF59E0B).withValues(alpha: 0.15),
+                    color: product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.15)
+                        : const Color(0xFF8B5CF6).withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(5),
                   ),
                   child: Text(
-                    product.isModifier ? 'Modifier' : 'Combo',
+                    product.isCombo ? 'Combo' : 'Modifiers',
                     style: GoogleFonts.inter(
                       fontSize: 8.5,
                       fontWeight: FontWeight.w800,
-                      color: product.isModifier
-                          ? const Color(0xFF8B5CF6)
-                          : const Color(0xFFD97706),
+                      color: product.isCombo
+                          ? const Color(0xFFD97706)
+                          : const Color(0xFF8B5CF6),
                     ),
                   ),
                 )
@@ -5048,60 +4975,13 @@ class _DineInScreenState extends State<DineInScreen>
             ],
           ),
 
-          // Render Combo Included Items with '>' symbol
-          if (item.product.isCombo && item.product.comboItems.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, left: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: item.product.comboItems.map((c) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      '> ${c.name}',
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFFD97706),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-
-          // Render Selected Modifiers with '•' symbol (grouped by quantity)
-          if (item.selectedModifiers.isNotEmpty)
-            Builder(
-              builder: (_) {
-                Map<String, int> modCounts = {};
-                for (var m in item.selectedModifiers) {
-                  modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: modCounts.entries.map((entry) {
-                      final label = entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})'
-                          : '• ${entry.key}';
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          label,
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.black,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                );
-              },
-            ),
+          CartCustomizationLinesView(
+            product: item.product,
+            modifierEntries: item.modifierEntries,
+            comboSelections: item.comboSelections,
+            legacyModifiers: item.selectedModifiers,
+            formatCurrency: formatCurrency,
+          ),
         ],
       ),
     );

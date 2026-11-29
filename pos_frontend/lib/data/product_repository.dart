@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/category_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
 import '../services/image_sync_service.dart';
@@ -41,6 +42,8 @@ class SyncResult {
   final String? message;
   final List<ProductModel> products;
   final List<CategoryModel> categories;
+  final List<ModifierModel> modifiers;
+  final List<ModifierSetModel> modifierSets;
   final DateTime? syncedAt;
 
   const SyncResult._({
@@ -48,6 +51,8 @@ class SyncResult {
     this.message,
     this.products = const [],
     this.categories = const [],
+    this.modifiers = const [],
+    this.modifierSets = const [],
     this.syncedAt,
   });
 
@@ -55,10 +60,14 @@ class SyncResult {
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
+    List<ModifierModel> modifiers = const [],
+    List<ModifierSetModel> modifierSets = const [],
   }) : this._(
          success: true,
          products: products,
          categories: categories,
+         modifiers: modifiers,
+         modifierSets: modifierSets,
          syncedAt: syncedAt,
        );
 
@@ -270,9 +279,13 @@ class ProductRepository {
   /// server responds cleanly with both categories and products, so an offline
   /// or failed refresh never wipes a working till.
   Future<SyncResult> sync({required String businessId, DateTime? since}) async {
-    final categoryResult = await CategoryService.instance.getCategories(
+    final categoryFuture = CategoryService.instance.getCategories(
       all: true,
     );
+    final modifierBundleFuture =
+        ProductService.instance.getModifierSyncBundle(businessId: businessId);
+
+    final categoryResult = await categoryFuture;
     if (categoryResult['success'] != true) {
       return SyncResult.failure(
         categoryResult['message']?.toString() ?? 'Could not load categories.',
@@ -286,6 +299,10 @@ class ProductRepository {
     final download = await _downloadProducts(businessId: businessId);
     if (download.error != null) return SyncResult.failure(download.error!);
 
+    final modifierBundle = await modifierBundleFuture;
+    final modifiers = modifierBundle?.modifiers ?? const <ModifierModel>[];
+    final modifierSets = modifierBundle?.modifierSets ?? const <ModifierSetModel>[];
+
     // Deduplicate by product id (preserving latest entry) so malformed
     // pagination can never create duplicate SQLite rows or duplicate images.
     final uniqueById = <int, ProductModel>{};
@@ -297,12 +314,6 @@ class ProductRepository {
     final syncedAt = DateTime.now();
 
     // Complete image synchronization:
-    // Downloads all newly fetched product images into staging (avoiding broken
-    // images while syncing), deletes ALL previously stored product images from
-    // Android local storage, and moves the newly downloaded images into local
-    // storage with freshly generated localImagePath values.
-    // Deliberately NOT wrapped in SQLite's short `_cacheBudget` timeout so all
-    // product images finish downloading reliably on mobile networks.
     List<ProductModel> enriched;
     try {
       enriched = await ImageSyncService.instance.replaceAllImages(uniqueProducts);
@@ -312,22 +323,19 @@ class ProductRepository {
     }
 
     // Complete SQLite synchronization:
-    // Clears all previously cached products & categories for this business and
-    // inserts all newly fetched products (including their local_image_path) in
-    // one atomic transaction.
     final wrote = await _guard(() async {
       await cache.replaceCatalog(
         businessId: businessId,
         products: enriched,
         categories: categories,
+        modifiers: modifiers,
+        modifierSets: modifierSets,
         syncedAt: syncedAt,
       );
       return true;
     }, 'write');
 
-    // Confirm synchronization to the backend ONLY after both the Product API
-    // download AND the local SQLite cache update succeeded. If either failed,
-    // this terminal's ID stays pending in `product_sync_tracking`.
+    // Confirm synchronization to the backend ONLY after both API downloads AND SQLite succeed.
     if (wrote == true) {
       await ProductService.instance.acknowledgeSync(businessId: businessId);
     }
@@ -335,6 +343,8 @@ class ProductRepository {
     return SyncResult.success(
       products: enriched,
       categories: categories,
+      modifiers: modifiers,
+      modifierSets: modifierSets,
       syncedAt: syncedAt,
     );
   }
@@ -372,6 +382,8 @@ class ProductRepository {
       return SyncResult.success(
         products: existing.products,
         categories: existing.categories,
+        modifiers: existing.modifiers,
+        modifierSets: existing.modifierSets,
         syncedAt: syncedAt,
       );
     }
@@ -415,6 +427,18 @@ class ProductRepository {
       if (delta.categories.isNotEmpty) {
         await cache.upsertCategories(businessId, delta.categories);
       }
+      if (delta.upsertedModifiers.isNotEmpty) {
+        await cache.upsertModifiers(businessId, delta.upsertedModifiers);
+      }
+      if (delta.deletedModifierIds.isNotEmpty) {
+        await cache.removeModifiers(businessId, delta.deletedModifierIds);
+      }
+      if (delta.upsertedModifierSets.isNotEmpty) {
+        await cache.upsertModifierSets(businessId, delta.upsertedModifierSets);
+      }
+      if (delta.deletedModifierSetIds.isNotEmpty) {
+        await cache.removeModifierSets(businessId, delta.deletedModifierSetIds);
+      }
       return cache.read(businessId);
     }, 'delta write');
 
@@ -424,10 +448,12 @@ class ProductRepository {
       );
     }
 
-    // Confirm ONLY the synced product IDs (at or before server snapshot time)
+    // Confirm ONLY the synced entity IDs (at or before server snapshot time)
     // for THIS terminal once SQLite update has succeeded.
     await ProductService.instance.acknowledgeSync(
       productIds: delta.syncedProductIds,
+      modifierIds: delta.syncedModifierIds,
+      modifierSetIds: delta.syncedModifierSetIds,
       syncedBefore: delta.serverTime,
       businessId: businessId,
     );
@@ -437,6 +463,8 @@ class ProductRepository {
       categories: merged.categories.isNotEmpty
           ? merged.categories
           : (delta.categories.isNotEmpty ? delta.categories : existing.categories),
+      modifiers: merged.modifiers,
+      modifierSets: merged.modifierSets,
       syncedAt: syncedAt,
     );
   }

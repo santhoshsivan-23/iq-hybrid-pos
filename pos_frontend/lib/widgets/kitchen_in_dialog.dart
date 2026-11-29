@@ -70,6 +70,7 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
   double? _savedTotal;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
   @override
@@ -86,7 +87,10 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
     });
 
     try {
-      final success = await ProductCatalog.instance.syncUpdatedProducts(_pendingProductIds);
+      final success = await ProductCatalog.instance.syncUpdatedProducts(
+        _pendingProductIds,
+        syncModifiersToo: _hasModifierChanges,
+      );
       if (!mounted) return;
       if (success) {
         setState(() {
@@ -153,6 +157,7 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });
     } catch (err) {

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../constants/app_constants.dart';
 import '../models/tax_model.dart';
 import '../state/product_catalog.dart';
+import '../utils/currency.dart';
 import '../utils/refund_calculator.dart';
 
 // ══════════════════════════════════════════════════════
@@ -26,8 +27,13 @@ enum PrintDocument { receipt, kitchenTicket, voidTicket }
 class ReceiptSubItem {
   final int id;
   final String name;
+  final List<ReceiptSubItem> modifiers;
 
-  const ReceiptSubItem({required this.id, required this.name});
+  const ReceiptSubItem({
+    required this.id,
+    required this.name,
+    this.modifiers = const [],
+  });
 }
 
 /// One printed line item. `lineTotal` is the extended price (unit × qty),
@@ -93,8 +99,157 @@ class ReceiptItem {
   /// `product_name` as extra lines prefixed with `>` (combo) or `•`
   /// (modifier). They are split back out here so the printed receipt renders
   /// them as separate `  > name` rows just like the JavaScript version.
-  factory ReceiptItem.fromOrderItem(Map<String, dynamic> raw, int index) {
+  static String _formatOrderModifierLabel(Map<dynamic, dynamic> rawMod) {
+    final name =
+        (rawMod['modifier_name'] ?? rawMod['name'] ?? '').toString().trim();
+    final qty = AppConstants.parseInt(rawMod['quantity'], 1);
+    final unitPrice = AppConstants.parseDouble(
+      rawMod['unit_price'] ?? rawMod['price'],
+    );
+    final total = unitPrice * qty;
+    final qtySuffix = qty > 1 ? ' (x$qty)' : '';
+    final priceSuffix = total > 0 ? ' (+${formatCurrency(total)})' : '';
+    return '$name$qtySuffix$priceSuffix';
+  }
+
+  static ({
+    String mainName,
+    List<ReceiptSubItem> combos,
+    List<ReceiptSubItem> modifiers,
+    List<String> subLines,
+  }) _parseOrderItemCustomizationLines(Map<String, dynamic> raw) {
     final rawName = raw['product_name'] as String? ?? 'Product';
+    final lines = rawName.split('\n');
+    final mainName = lines.isEmpty ? rawName : lines.first.trim();
+
+    final combos = <ReceiptSubItem>[];
+    final comboModBuffers = <List<ReceiptSubItem>>[];
+    final modifiers = <ReceiptSubItem>[];
+    final subLines = <String>[];
+
+    final rawComboItems = raw['combo_items'];
+    final hasStructuredCombos =
+        rawComboItems is List && rawComboItems.isNotEmpty;
+    if (hasStructuredCombos) {
+      for (final entry in rawComboItems) {
+        if (entry is! Map) continue;
+        final comboName = (entry['included_product_name'] ??
+                entry['name'] ??
+                entry['product_name'] ??
+                'Item')
+            .toString()
+            .trim();
+        final entryProductId = AppConstants.parseInt(
+          entry['included_product_id'] ?? entry['product_id'],
+          0,
+        );
+        final ciMods = <ReceiptSubItem>[];
+        var rawCiMods = entry['modifiers'];
+        if ((rawCiMods is! List || rawCiMods.isEmpty) &&
+            entryProductId > 0 &&
+            raw['modifiers'] is List) {
+          rawCiMods = (raw['modifiers'] as List)
+              .where((m) =>
+                  m is Map &&
+                  AppConstants.parseInt(m['included_product_id'], 0) ==
+                      entryProductId)
+              .toList(growable: false);
+        }
+        if (rawCiMods is List) {
+          for (final m in rawCiMods) {
+            if (m is! Map) continue;
+            final label = _formatOrderModifierLabel(m);
+            if (label.isNotEmpty) {
+              ciMods.add(ReceiptSubItem(id: ciMods.length, name: label));
+            }
+          }
+        }
+        combos.add(ReceiptSubItem(
+          id: combos.length,
+          name: comboName,
+          modifiers: ciMods,
+        ));
+      }
+    }
+
+    for (var i = 1; i < lines.length; i++) {
+      final preserved = lines[i].trimRight();
+      final trimmed = preserved.trim();
+      if (trimmed.isEmpty) continue;
+      subLines.add(preserved);
+
+      if (hasStructuredCombos) continue;
+
+      if (trimmed.startsWith('>')) {
+        combos.add(ReceiptSubItem(
+          id: combos.length,
+          name: trimmed.substring(1).trim(),
+        ));
+        comboModBuffers.add(<ReceiptSubItem>[]);
+      } else {
+        final cleaned = (trimmed.startsWith('•') || trimmed.startsWith('*'))
+            ? trimmed.substring(1).trim()
+            : trimmed;
+        if (preserved.startsWith('  ') && comboModBuffers.isNotEmpty) {
+          final target = comboModBuffers.last;
+          target.add(ReceiptSubItem(id: target.length, name: cleaned));
+        } else {
+          modifiers.add(ReceiptSubItem(id: modifiers.length, name: cleaned));
+        }
+      }
+    }
+
+    if (!hasStructuredCombos && comboModBuffers.isNotEmpty) {
+      for (var i = 0; i < combos.length && i < comboModBuffers.length; i++) {
+        if (comboModBuffers[i].isNotEmpty) {
+          combos[i] = ReceiptSubItem(
+            id: combos[i].id,
+            name: combos[i].name,
+            modifiers: comboModBuffers[i],
+          );
+        }
+      }
+    }
+
+    final rawMods = raw['modifiers'];
+    if (combos.isEmpty && modifiers.isEmpty && rawMods is List) {
+      for (final m in rawMods) {
+        if (m is! Map) continue;
+        if (m['included_product_id'] != null) continue;
+        final label = _formatOrderModifierLabel(m);
+        if (label.isNotEmpty) {
+          modifiers.add(ReceiptSubItem(id: modifiers.length, name: label));
+        }
+      }
+    }
+
+    if (subLines.isEmpty) {
+      for (final ci in combos) {
+        subLines.add('> ${ci.name}');
+        for (final m in ci.modifiers) {
+          subLines.add('  • ${m.name}');
+        }
+      }
+      for (final m in modifiers) {
+        subLines.add('• ${m.name}');
+      }
+    }
+
+    return (
+      mainName: mainName,
+      combos: combos,
+      modifiers: modifiers,
+      subLines: subLines,
+    );
+  }
+
+  /// Extracts display sub-lines (combo components and modifiers) from a raw
+  /// order/ticket item map, preserving indentation and synthesizing lines from
+  /// structured `combo_items` / `modifiers` when `product_name` is single-line.
+  static List<String> buildOrderItemSubLines(Map<String, dynamic> raw) =>
+      _parseOrderItemCustomizationLines(raw).subLines;
+
+  factory ReceiptItem.fromOrderItem(Map<String, dynamic> raw, int index) {
     final quantity = AppConstants.parseInt(raw['quantity'], 1);
     final rawRefunded = AppConstants.parseInt(raw['refunded_quantity'], 0);
     final refundedQty = rawRefunded.clamp(0, quantity < 0 ? 0 : quantity);
@@ -106,30 +261,7 @@ class ReceiptItem {
         ? AppConstants.parseDouble(raw['line_total'])
         : unitPrice * quantity;
 
-    final lines = rawName.split('\n');
-    final mainName = lines.isEmpty ? rawName : lines.first.trim();
-
-    final combos = <ReceiptSubItem>[];
-    final modifiers = <ReceiptSubItem>[];
-    final subLines = <String>[];
-    for (var i = 1; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-      subLines.add(line);
-      if (line.startsWith('>')) {
-        combos.add(ReceiptSubItem(
-          id: combos.length,
-          name: line.substring(1).trim(),
-        ));
-      } else if (line.startsWith('•')) {
-        modifiers.add(ReceiptSubItem(
-          id: modifiers.length,
-          name: line.substring(1).trim(),
-        ));
-      } else {
-        modifiers.add(ReceiptSubItem(id: modifiers.length, name: line));
-      }
-    }
+    final parsed = _parseOrderItemCustomizationLines(raw);
 
     final pId = raw['product_id'] != null ? AppConstants.parseInt(raw['product_id'], 0) : null;
     final productId = (pId != null && pId > 0) ? pId : null;
@@ -142,13 +274,13 @@ class ReceiptItem {
       cartItemId: AppConstants.parseInt(raw['id'], index),
       productId: productId,
       categoryId: categoryId,
-      name: mainName,
+      name: parsed.mainName,
       quantity: quantity,
       lineTotal: lineTotal,
       refundedQuantity: refundedQty,
-      comboItems: combos,
-      selectedModifiers: modifiers,
-      rawSubLines: subLines,
+      comboItems: parsed.combos,
+      selectedModifiers: parsed.modifiers,
+      rawSubLines: parsed.subLines,
     );
   }
 }

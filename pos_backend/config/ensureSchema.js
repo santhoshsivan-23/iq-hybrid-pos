@@ -61,6 +61,24 @@ async function ensureIndex(table, indexName, columns) {
   return true;
 }
 
+/** Add a unique index only when it is missing. */
+async function ensureUniqueIndex(table, indexName, columns) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND INDEX_NAME   = ?`,
+    [table, indexName]
+  );
+
+  if ((rows[0] && rows[0].cnt) > 0) return false;
+
+  await db.query(`CREATE UNIQUE INDEX \`${indexName}\` ON \`${table}\` (${columns})`);
+  console.log(`🛠️  Added unique index ${table}.${indexName}`);
+  return true;
+}
+
 /** True when the table already exists in the current database. */
 async function tableExists(table) {
   const [rows] = await db.execute(
@@ -1719,14 +1737,17 @@ async function ensureProductSyncTrackingSchema() {
         CREATE TABLE product_sync_tracking (
           id          BIGINT AUTO_INCREMENT PRIMARY KEY,
           business_id VARCHAR(50) NOT NULL DEFAULT '100',
-          product_id  INT NOT NULL,
+          entity_type ENUM('product', 'modifier', 'modifier_set') NOT NULL DEFAULT 'product',
+          entity_id   INT NOT NULL DEFAULT 0,
+          product_id  INT NULL DEFAULT NULL,
           terminal_id INT NOT NULL,
           change_type ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated',
           sync_status ENUM('pending') NOT NULL DEFAULT 'pending',
           created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          UNIQUE KEY uq_product_sync_prod_term (business_id, product_id, terminal_id),
+          UNIQUE KEY uq_sync_biz_entity_term (business_id, entity_type, entity_id, terminal_id),
           KEY idx_product_sync_biz_term (business_id, terminal_id, sync_status),
+          KEY idx_product_sync_entity (entity_type, entity_id),
           KEY idx_product_sync_prod (product_id),
           KEY idx_product_sync_terminal (terminal_id),
           CONSTRAINT fk_product_sync_terminal
@@ -1736,11 +1757,50 @@ async function ensureProductSyncTrackingSchema() {
       console.log('🛠️  Created table product_sync_tracking');
     } else {
       await ensureColumn('product_sync_tracking', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
-      await ensureColumn('product_sync_tracking', 'product_id', 'INT NOT NULL');
+      await ensureColumn('product_sync_tracking', 'entity_type', "ENUM('product', 'modifier', 'modifier_set') NOT NULL DEFAULT 'product'");
+      await ensureColumn('product_sync_tracking', 'entity_id', 'INT NOT NULL DEFAULT 0');
+      await ensureNullable('product_sync_tracking', 'product_id', 'INT');
       await ensureColumn('product_sync_tracking', 'terminal_id', 'INT NOT NULL');
       await ensureColumn('product_sync_tracking', 'change_type', "ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated'");
       await ensureColumn('product_sync_tracking', 'sync_status', "ENUM('pending') NOT NULL DEFAULT 'pending'");
+
+      // Backfill legacy rows keyed by product_id.
+      await db.query(
+        `UPDATE product_sync_tracking
+            SET entity_type = 'product',
+                entity_id   = product_id
+          WHERE entity_id = 0 AND product_id IS NOT NULL`
+      );
+
+      // Migrate unique key from (business_id, product_id, terminal_id)
+      // to (business_id, entity_type, entity_id, terminal_id).
+      const [uqRows] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'product_sync_tracking'
+            AND INDEX_NAME   = 'uq_sync_biz_entity_term'`
+      );
+      if (!uqRows[0] || Number(uqRows[0].cnt) === 0) {
+        await dropIndex('product_sync_tracking', 'uq_product_sync_prod_term');
+        await db.query(
+          `DELETE p1 FROM product_sync_tracking p1
+            INNER JOIN product_sync_tracking p2
+               ON p1.business_id = p2.business_id
+              AND p1.entity_type = p2.entity_type
+              AND p1.entity_id   = p2.entity_id
+              AND p1.terminal_id = p2.terminal_id
+              AND p1.id < p2.id`
+        );
+        await ensureUniqueIndex(
+          'product_sync_tracking',
+          'uq_sync_biz_entity_term',
+          'business_id, entity_type, entity_id, terminal_id'
+        );
+      }
+
       await ensureIndex('product_sync_tracking', 'idx_product_sync_biz_term', 'business_id, terminal_id, sync_status');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_entity', 'entity_type, entity_id');
       await ensureIndex('product_sync_tracking', 'idx_product_sync_prod', 'product_id');
       await ensureIndex('product_sync_tracking', 'idx_product_sync_terminal', 'terminal_id');
 
@@ -2596,6 +2656,174 @@ async function ensureTransactionsSchema() {
   }
 }
 
+/**
+ * Centralized Modifiers, Modifier Sets & Immutable Order Modifier Snapshots:
+ * - modifiers: independent modifier master items (Reusable across sets)
+ * - modifier_sets: min/max rules + active status
+ * - modifier_set_products: many-to-many product <-> modifier_set links
+ * - modifier_set_modifiers: many-to-many modifier_set <-> modifier links
+ * - order_items + order_item_modifiers: immutable order-time snapshots
+ *   (order_item_modifiers intentionally holds no FK onto orders(id) so active
+ *   `transactions` and settled `orders` transfers remain atomic and lossless).
+ */
+async function ensureModifierSetsSchema() {
+  try {
+    if (!(await tableExists('modifiers'))) {
+      await db.query(`
+        CREATE TABLE modifiers (
+          id          INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL,
+          name        VARCHAR(150) NOT NULL,
+          price       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          status      ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          is_deleted  TINYINT(1) NOT NULL DEFAULT 0,
+          created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_modifiers_biz_status (business_id, is_deleted, status),
+          KEY idx_modifiers_biz_name (business_id, name)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifiers');
+    } else {
+      await ensureColumn('modifiers', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('modifiers', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('modifiers', 'price', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('modifiers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureColumn('modifiers', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('modifiers', 'idx_modifiers_biz_status', 'business_id, is_deleted, status');
+      await ensureIndex('modifiers', 'idx_modifiers_biz_name', 'business_id, name');
+    }
+
+    if (!(await tableExists('modifier_sets'))) {
+      await db.query(`
+        CREATE TABLE modifier_sets (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   VARCHAR(50) NOT NULL,
+          name          VARCHAR(150) NOT NULL,
+          min_selection INT NOT NULL DEFAULT 0,
+          max_selection INT NOT NULL DEFAULT 1,
+          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          is_deleted    TINYINT(1) NOT NULL DEFAULT 0,
+          created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_mod_sets_biz_status (business_id, is_deleted, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_sets');
+    } else {
+      await ensureColumn('modifier_sets', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('modifier_sets', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('modifier_sets', 'min_selection', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('modifier_sets', 'max_selection', 'INT NOT NULL DEFAULT 1');
+      await ensureColumn('modifier_sets', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureColumn('modifier_sets', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('modifier_sets', 'idx_mod_sets_biz_status', 'business_id, is_deleted, status');
+    }
+
+    if (!(await tableExists('modifier_set_products'))) {
+      await db.query(`
+        CREATE TABLE modifier_set_products (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL,
+          modifier_set_id INT NOT NULL,
+          product_id      INT NOT NULL,
+          display_order   INT NOT NULL DEFAULT 0,
+          created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_msp_set_product (modifier_set_id, product_id),
+          KEY idx_msp_biz_product (business_id, product_id),
+          KEY idx_msp_biz_set (business_id, modifier_set_id),
+          CONSTRAINT fk_msp_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE CASCADE,
+          CONSTRAINT fk_msp_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_set_products');
+    } else {
+      await ensureColumn('modifier_set_products', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureUniqueIndex('modifier_set_products', 'uq_msp_set_product', 'modifier_set_id, product_id');
+      await ensureIndex('modifier_set_products', 'idx_msp_biz_product', 'business_id, product_id');
+      await ensureIndex('modifier_set_products', 'idx_msp_biz_set', 'business_id, modifier_set_id');
+    }
+
+    if (!(await tableExists('modifier_set_modifiers'))) {
+      await db.query(`
+        CREATE TABLE modifier_set_modifiers (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL,
+          modifier_set_id INT NOT NULL,
+          modifier_id     INT NOT NULL,
+          display_order   INT NOT NULL DEFAULT 0,
+          created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_msm_set_modifier (modifier_set_id, modifier_id),
+          KEY idx_msm_biz_set (business_id, modifier_set_id),
+          KEY idx_msm_modifier (modifier_id),
+          CONSTRAINT fk_msm_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE CASCADE,
+          CONSTRAINT fk_msm_modifier FOREIGN KEY (modifier_id) REFERENCES modifiers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_set_modifiers');
+    } else {
+      await ensureColumn('modifier_set_modifiers', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureUniqueIndex('modifier_set_modifiers', 'uq_msm_set_modifier', 'modifier_set_id, modifier_id');
+      await ensureIndex('modifier_set_modifiers', 'idx_msm_biz_set', 'business_id, modifier_set_id');
+      await ensureIndex('modifier_set_modifiers', 'idx_msm_modifier', 'modifier_id');
+    }
+
+    if (await tableExists('order_items')) {
+      await ensureColumnLength('order_items', 'product_name', 'TEXT NOT NULL', 5000);
+      await ensureColumn('order_items', 'product_type', "ENUM('normal', 'modifier', 'combo') NULL DEFAULT 'normal'");
+      await ensureColumn('order_items', 'base_price', 'DECIMAL(10,2) NULL DEFAULT NULL');
+      await ensureColumn('order_items', 'modifiers_total', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_items', 'combo_items_json', 'LONGTEXT NULL');
+    }
+
+    if (!(await tableExists('order_item_modifiers'))) {
+      await db.query(`
+        CREATE TABLE order_item_modifiers (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          order_id               INT NOT NULL,
+          order_item_id          INT NOT NULL,
+          business_id            VARCHAR(50) NOT NULL,
+          parent_product_id      INT NULL,
+          included_product_id    INT NULL,
+          included_product_name  VARCHAR(150) NULL,
+          included_product_price DECIMAL(10,2) NULL,
+          modifier_set_id        INT NULL,
+          modifier_set_name      VARCHAR(150) NULL,
+          modifier_id            INT NULL,
+          modifier_name          VARCHAR(150) NOT NULL,
+          unit_price             DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          quantity               INT NOT NULL DEFAULT 1,
+          total_quantity         INT NOT NULL DEFAULT 1,
+          total_price            DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          created_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_oim_order (order_id),
+          KEY idx_oim_order_item (order_item_id),
+          KEY idx_oim_biz_order (business_id, order_id),
+          CONSTRAINT fk_oim_order_item FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE CASCADE,
+          CONSTRAINT fk_oim_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE SET NULL,
+          CONSTRAINT fk_oim_modifier FOREIGN KEY (modifier_id) REFERENCES modifiers(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table order_item_modifiers');
+    } else {
+      await ensureColumn('order_item_modifiers', 'parent_product_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_name', 'VARCHAR(150) NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_price', 'DECIMAL(10,2) NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_set_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_set_name', 'VARCHAR(150) NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'total_quantity', 'INT NOT NULL DEFAULT 1');
+      await ensureColumn('order_item_modifiers', 'total_price', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureIndex('order_item_modifiers', 'idx_oim_order', 'order_id');
+      await ensureIndex('order_item_modifiers', 'idx_oim_order_item', 'order_item_id');
+      await ensureIndex('order_item_modifiers', 'idx_oim_biz_order', 'business_id, order_id');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureModifierSetsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2629,6 +2857,7 @@ module.exports = {
   ensureCustomerPointsSchema,
   ensureProductServingScheduleSchema,
   ensureTransactionsSchema,
+  ensureModifierSetsSchema,
 };
 
 

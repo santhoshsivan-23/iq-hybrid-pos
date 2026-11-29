@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../data/product_cache.dart';
 import '../data/product_repository.dart';
 import '../models/category_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
 import '../services/auth_service.dart';
 import '../services/image_sync_service.dart';
@@ -93,6 +94,11 @@ class ProductCatalog extends ChangeNotifier {
   List<ProductModel> _products = const [];
   List<ProductModel> _menu = const [];
   List<CategoryModel> _categories = const [];
+  List<ModifierModel> _modifiers = const [];
+  List<ModifierSetModel> _modifierSets = const [];
+  Map<int, ModifierModel> _modifiersById = const {};
+  Map<int, List<ResolvedModifierSet>> _modifierSetsByProductId = const {};
+  bool _hasModifierCatalogData = false;
   Map<String, int> _categoryCounts = const {};
   Map<int, ProductModel> _byId = const {};
   bool _hasScheduledProducts = false;
@@ -165,6 +171,39 @@ class ProductCatalog extends ChangeNotifier {
 
   ProductModel? productById(int id) => _byId[id];
   ProductModel? findById(int id) => _byId[id];
+
+  List<ModifierModel> get modifiers => _modifiers;
+  List<ModifierSetModel> get modifierSets => _modifierSets;
+
+  /// Active ordered Modifier Sets + their active Modifiers for [product].
+  /// Reads first from locally synchronized `modifiers` + `modifier_sets` tables,
+  /// and falls back to `product.modifierSets` when only standalone `ProductModel`
+  /// payloads exist (e.g. unit tests).
+  List<ResolvedModifierSet> getModifierSetsForProduct(ProductModel product) {
+    if (_hasModifierCatalogData) {
+      return _modifierSetsByProductId[product.id] ?? const [];
+    }
+    final fromMap = _modifierSetsByProductId[product.id];
+    if (fromMap != null && fromMap.isNotEmpty) {
+      return fromMap;
+    }
+    if (product.modifierSets.isEmpty) return const [];
+    return product.modifierSets
+        .where((s) => s.isActive)
+        .map((s) {
+          final activeMods = s.inlineModifiers.where((m) => m.isActive).toList();
+          return ResolvedModifierSet(modifierSet: s, modifiers: activeMods);
+        })
+        .where((r) => r.modifiers.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// True when tapping [product] requires opening a customization dialog.
+  bool hasCustomizationsForProduct(ProductModel product) {
+    if (product.isCombo) return true;
+    if (getModifierSetsForProduct(product).isNotEmpty) return true;
+    return product.isModifier && product.modifiers.isNotEmpty;
+  }
 
   /// The business whose catalogue is loaded. Empty before the first load.
   String get businessId => _businessId;
@@ -250,6 +289,8 @@ class ProductCatalog extends ChangeNotifier {
         _publish(
           products: reconciled,
           categories: cached.categories,
+          modifiers: cached.modifiers,
+          modifierSets: cached.modifierSets,
           syncedAt: cached.syncedAt,
         );
         _status = ProductCatalogStatus.ready;
@@ -293,11 +334,14 @@ class ProductCatalog extends ChangeNotifier {
   /// Synchronizes ONLY the specified updated product(s) and their images from the
   /// Admin Panel without triggering a complete product catalogue sync,
   /// preserving existing locally stored products and SQLite data.
-  Future<bool> syncUpdatedProducts([List<int>? productIds]) async {
+  Future<bool> syncUpdatedProducts(
+    List<int>? productIds, {
+    bool syncModifiersToo = false,
+  }) async {
     _businessId = await resolveBusinessId();
     final bizId = _businessId;
 
-    if (productIds != null && productIds.isNotEmpty) {
+    if (!syncModifiersToo && productIds != null && productIds.isNotEmpty) {
       try {
         final List<ProductModel> updatedProducts = [];
         for (final id in productIds) {
@@ -330,6 +374,8 @@ class ProductCatalog extends ChangeNotifier {
             _publish(
               products: cached.products,
               categories: cached.categories,
+              modifiers: cached.modifiers,
+              modifierSets: cached.modifierSets,
               syncedAt: DateTime.now(),
             );
           }
@@ -400,6 +446,8 @@ class ProductCatalog extends ChangeNotifier {
       _publish(
         products: result.products,
         categories: result.categories,
+        modifiers: result.modifiers,
+        modifierSets: result.modifierSets,
         syncedAt: result.syncedAt,
       );
       _lastError = null;
@@ -729,6 +777,11 @@ class ProductCatalog extends ChangeNotifier {
     _products = const [];
     _menu = const [];
     _categories = const [];
+    _modifiers = const [];
+    _modifierSets = const [];
+    _modifiersById = const {};
+    _modifierSetsByProductId = const {};
+    _hasModifierCatalogData = false;
     _categoryCounts = const {};
     _byId = const {};
     _haystacks = const [];
@@ -751,10 +804,52 @@ class ProductCatalog extends ChangeNotifier {
   void _publish({
     required List<ProductModel> products,
     required List<CategoryModel> categories,
+    List<ModifierModel>? modifiers,
+    List<ModifierSetModel>? modifierSets,
     DateTime? syncedAt,
   }) {
     _products = List.unmodifiable(products);
     _categories = List.unmodifiable(categories);
+    if (modifiers != null) {
+      _modifiers = List.unmodifiable(modifiers);
+    }
+    if (modifierSets != null) {
+      _modifierSets = List.unmodifiable(modifierSets);
+    }
+    if (modifiers != null || modifierSets != null) {
+      _hasModifierCatalogData = _modifiers.isNotEmpty || _modifierSets.isNotEmpty;
+    }
+
+    _modifiersById = Map.unmodifiable({for (final m in _modifiers) m.id: m});
+    final byProd = <int, List<ResolvedModifierSet>>{};
+    for (final ms in _modifierSets) {
+      if (!ms.isActive) continue;
+      final resolvedMods = <ModifierModel>[];
+      if (_modifiersById.isNotEmpty) {
+        for (final mid in ms.modifierIds) {
+          final m = _modifiersById[mid];
+          if (m != null && m.isActive) {
+            resolvedMods.add(m);
+          }
+        }
+      }
+      if (resolvedMods.isEmpty && ms.inlineModifiers.isNotEmpty) {
+        resolvedMods.addAll(ms.inlineModifiers.where((m) => m.isActive));
+      }
+      if (resolvedMods.isEmpty) continue;
+
+      final resolvedSet = ResolvedModifierSet(
+        modifierSet: ms,
+        modifiers: List.unmodifiable(resolvedMods),
+      );
+      for (final pid in ms.productIds) {
+        byProd.putIfAbsent(pid, () => <ResolvedModifierSet>[]).add(resolvedSet);
+      }
+    }
+    _modifierSetsByProductId = Map.unmodifiable(
+      byProd.map((k, v) => MapEntry(k, List.unmodifiable(v))),
+    );
+
     _lastSyncedAt = syncedAt ?? _lastSyncedAt;
 
     final menu = ServingScheduleHelper.sortByServingSequence(

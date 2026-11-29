@@ -3,6 +3,7 @@ const { emitToBusiness } = require('../socket');
 const {
   parseTerminalId,
   markProductUpdatedForAllTerminals,
+  markEntitiesUpdatedForAllTerminals,
   getPendingSyncForTerminal,
   getPendingDeltaForTerminal,
   acknowledgeTerminalSync,
@@ -11,6 +12,12 @@ const {
   parseServingScheduleInput,
   formatProductServingSchedule,
 } = require('../utils/servingScheduleHelper');
+const {
+  fetchModifiersForBusiness,
+  fetchModifierSetsForBusiness,
+  attachModifierSetsToFormattedProducts,
+  getParentComboProductIdsForChildIds,
+} = require('../utils/modifierHelper');
 
 /**
  * Extracts the originating POS terminal ID from request headers/body/query.
@@ -238,6 +245,7 @@ async function getComboItemsForProduct(comboId) {
     } else {
       formatted.modifiers = [];
     }
+    formatted.modifier_sets = [];
     formattedItems.push(formatted);
   }
   return formattedItems;
@@ -346,6 +354,11 @@ async function formatProduct(p, options = {}) {
     product.combo_items = await getComboItemsForProduct(product.id);
   } else {
     product.combo_items = [];
+  }
+
+  product.modifier_sets = [];
+  if (!options.skipModifierSets) {
+    await attachModifierSetsToFormattedProducts(db, product.business_id, [product]);
   }
 
   return product;
@@ -676,6 +689,7 @@ async function getProducts(req, res) {
     if (all === 'true') {
       const [rows] = await db.execute(`
         SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
+               p.product_type, p.image_url,
                p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
                p.serving_days, p.serving_sequence,
                c.name AS category_name
@@ -756,7 +770,10 @@ async function getProducts(req, res) {
 
     const [rows] = await db.execute(dataSql, queryParams);
 
-    const formattedProducts = await Promise.all(rows.map((row) => formatProduct(row)));
+    const formattedProducts = await Promise.all(
+      rows.map((row) => formatProduct(row, { skipModifierSets: true }))
+    );
+    await attachModifierSetsToFormattedProducts(db, businessId, formattedProducts);
 
     const totalPages = Math.ceil(total / limitNum) || 1;
 
@@ -1137,10 +1154,23 @@ async function updateProduct(req, res) {
 
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when updated from Primary POS).
-    const syncTrack = await markProductUpdatedForAllTerminals(
-      id,
+    let parentComboIds = [];
+    try {
+      parentComboIds = await getParentComboProductIdsForChildIds(
+        db,
+        effectiveBizId,
+        [parseInt(id, 10)]
+      );
+    } catch (_) {}
+    const syncEntities = [{ entityType: 'product', entityId: id, changeType: 'updated' }];
+    for (const cid of parentComboIds) {
+      if (cid !== parseInt(id, 10)) {
+        syncEntities.push({ entityType: 'product', entityId: cid, changeType: 'updated' });
+      }
+    }
+    const syncTrack = await markEntitiesUpdatedForAllTerminals(
+      syncEntities,
       effectiveBizId,
-      'updated',
       { excludeTerminalId: originTerminalId }
     );
     const emitBizId = syncTrack.businessId || effectiveBizId;
@@ -1201,15 +1231,38 @@ async function deleteProduct(req, res) {
     }
     const effectiveBizId = existing[0].business_id ? String(existing[0].business_id).trim() : explicitBizId;
 
+    let affectedSetIds = [];
+    let parentComboIds = [];
+    try {
+      const [mspRows] = await db.execute(
+        'SELECT DISTINCT modifier_set_id FROM modifier_set_products WHERE product_id = ?',
+        [id]
+      );
+      affectedSetIds = mspRows.map((r) => Number(r.modifier_set_id));
+      parentComboIds = await getParentComboProductIdsForChildIds(
+        db,
+        effectiveBizId,
+        [parseInt(id, 10)]
+      );
+    } catch (_) {}
+
     await db.execute('DELETE FROM products WHERE id = ?', [id]);
 
     const originTerminalId = resolveOriginTerminalId(req);
+    const delEntities = [{ entityType: 'product', entityId: id, changeType: 'deleted' }];
+    for (const sid of affectedSetIds) {
+      delEntities.push({ entityType: 'modifier_set', entityId: sid, changeType: 'updated' });
+    }
+    for (const cid of parentComboIds) {
+      if (cid !== parseInt(id, 10)) {
+        delEntities.push({ entityType: 'product', entityId: cid, changeType: 'updated' });
+      }
+    }
     // Record pending synchronization for all other active terminals
     // (excludes Primary POS terminal ID when deleted from Primary POS).
-    const syncTrack = await markProductUpdatedForAllTerminals(
-      id,
+    const syncTrack = await markEntitiesUpdatedForAllTerminals(
+      delEntities,
       effectiveBizId,
-      'deleted',
       { excludeTerminalId: originTerminalId }
     );
     const bId = syncTrack.businessId || effectiveBizId;
@@ -1555,6 +1608,8 @@ async function getProductSyncStatus(req, res) {
       sync_required: status.sync_required,
       pending_count: status.pending_count,
       pending_product_ids: status.pending_product_ids,
+      pending_modifier_ids: status.pending_modifier_ids || [],
+      pending_modifier_set_ids: status.pending_modifier_set_ids || [],
       message: status.sync_required
         ? 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding.'
         : 'Products are up to date.',
@@ -1563,6 +1618,8 @@ async function getProductSyncStatus(req, res) {
         sync_required: status.sync_required,
         pending_count: status.pending_count,
         pending_product_ids: status.pending_product_ids,
+        pending_modifier_ids: status.pending_modifier_ids || [],
+        pending_modifier_set_ids: status.pending_modifier_set_ids || [],
       },
       cashRegister: cashRegister,
       cash_register: cashRegister,
@@ -1575,7 +1632,7 @@ async function getProductSyncStatus(req, res) {
 
 // ─────────────────────────────────────────
 // GET /api/products/sync-delta?terminal_id=5
-// Fetch ONLY newly added, updated, and deleted products pending for this terminal
+// Fetch ONLY newly added, updated, and deleted products/modifiers/sets pending for this terminal
 // ─────────────────────────────────────────
 async function getProductSyncDelta(req, res) {
   try {
@@ -1591,6 +1648,7 @@ async function getProductSyncDelta(req, res) {
     }
 
     const delta = await getPendingDeltaForTerminal(tid, explicitBizId);
+    const bizIdToFilter = explicitBizId || delta.business_id;
 
     const upsertedProducts = [];
     const deletedSet = new Set(delta.deleted_product_ids);
@@ -1602,7 +1660,6 @@ async function getProductSyncDelta(req, res) {
            LEFT JOIN categories c ON p.category_id = c.id
           WHERE p.id IN (${placeholders})`;
       const selectParams = [...delta.upsert_product_ids];
-      const bizIdToFilter = explicitBizId || delta.business_id;
       if (bizIdToFilter) {
         selectSql += ' AND p.business_id = ?';
         selectParams.push(bizIdToFilter);
@@ -1611,9 +1668,13 @@ async function getProductSyncDelta(req, res) {
 
       const [rows] = await db.execute(selectSql, selectParams);
 
+      const formattedBatch = await Promise.all(
+        rows.map((row) => formatProduct(row, { skipModifierSets: true }))
+      );
+      await attachModifierSetsToFormattedProducts(db, bizIdToFilter, formattedBatch);
+
       const foundIds = new Set();
-      for (const row of rows) {
-        const formatted = await formatProduct(row);
+      for (const formatted of formattedBatch) {
         upsertedProducts.push(formatted);
         foundIds.add(parseInt(formatted.id, 10));
       }
@@ -1627,14 +1688,53 @@ async function getProductSyncDelta(req, res) {
       }
     }
 
+    // Fetch upserted modifiers
+    let upsertedModifiers = [];
+    const deletedModSet = new Set(delta.deleted_modifier_ids || []);
+    if ((delta.upsert_modifier_ids || []).length > 0 && bizIdToFilter) {
+      upsertedModifiers = await fetchModifiersForBusiness(db, bizIdToFilter, {
+        ids: delta.upsert_modifier_ids,
+      });
+      const foundModIds = new Set(upsertedModifiers.map((m) => m.id));
+      for (const mid of delta.upsert_modifier_ids) {
+        if (!foundModIds.has(mid)) {
+          deletedModSet.add(mid);
+        }
+      }
+    }
+
+    // Fetch upserted modifier sets (with product_ids & modifier_ids mappings)
+    let upsertedModifierSets = [];
+    const deletedSetIds = new Set(delta.deleted_modifier_set_ids || []);
+    if ((delta.upsert_modifier_set_ids || []).length > 0 && bizIdToFilter) {
+      upsertedModifierSets = await fetchModifierSetsForBusiness(db, bizIdToFilter, {
+        ids: delta.upsert_modifier_set_ids,
+      });
+      const foundSetIds = new Set(upsertedModifierSets.map((s) => s.id));
+      for (const sid of delta.upsert_modifier_set_ids) {
+        if (!foundSetIds.has(sid)) {
+          deletedSetIds.add(sid);
+        }
+      }
+    }
+
     const deletedProductIds = Array.from(deletedSet);
+    const deletedModifierIds = Array.from(deletedModSet);
+    const deletedModifierSetIds = Array.from(deletedSetIds);
+
     const hasChanges =
       upsertedProducts.length > 0 ||
       deletedProductIds.length > 0 ||
-      delta.all_product_ids.length > 0;
+      delta.all_product_ids.length > 0 ||
+      upsertedModifiers.length > 0 ||
+      deletedModifierIds.length > 0 ||
+      (delta.all_modifier_ids || []).length > 0 ||
+      upsertedModifierSets.length > 0 ||
+      deletedModifierSetIds.length > 0 ||
+      (delta.all_modifier_set_ids || []).length > 0;
 
     let categories = [];
-    if (hasChanges) {
+    if (upsertedProducts.length > 0 || deletedProductIds.length > 0 || delta.all_product_ids.length > 0) {
       const [catRows] = await db.execute(
         'SELECT * FROM categories ORDER BY id ASC'
       );
@@ -1649,6 +1749,12 @@ async function getProductSyncDelta(req, res) {
       upserted_products: upsertedProducts,
       deleted_product_ids: deletedProductIds,
       synced_product_ids: delta.all_product_ids,
+      upserted_modifiers: upsertedModifiers,
+      deleted_modifier_ids: deletedModifierIds,
+      synced_modifier_ids: delta.all_modifier_ids || [],
+      upserted_modifier_sets: upsertedModifierSets,
+      deleted_modifier_set_ids: deletedModifierSetIds,
+      synced_modifier_set_ids: delta.all_modifier_set_ids || [],
       categories,
     });
   } catch (error) {
@@ -1659,7 +1765,7 @@ async function getProductSyncDelta(req, res) {
 
 // ─────────────────────────────────────────
 // POST /api/products/sync-ack
-// Confirm that a terminal fetched the Product API AND updated local SQLite;
+// Confirm that a terminal fetched the Product/Modifier API AND updated local SQLite;
 // removes ONLY this terminal's ID from product_sync_tracking.
 // ─────────────────────────────────────────
 async function acknowledgeProductSync(req, res) {
@@ -1676,10 +1782,14 @@ async function acknowledgeProductSync(req, res) {
     }
 
     const productIds = Array.isArray(req.body?.product_ids) ? req.body.product_ids : null;
+    const modifierIds = Array.isArray(req.body?.modifier_ids) ? req.body.modifier_ids : null;
+    const modifierSetIds = Array.isArray(req.body?.modifier_set_ids) ? req.body.modifier_set_ids : null;
     const syncedBefore = req.body?.synced_before || null;
 
     const result = await acknowledgeTerminalSync(tid, explicitBizId, {
       productIds,
+      modifierIds,
+      modifierSetIds,
       syncedBefore,
     });
     if (!result.success) {

@@ -1,5 +1,6 @@
 import '../constants/app_constants.dart';
 import '../utils/serving_schedule_helper.dart';
+import 'modifier_model.dart';
 import 'product_modifier_model.dart';
 
 class ProductModel {
@@ -52,6 +53,7 @@ class ProductModel {
 
   final String productType; // 'normal' | 'modifier' | 'combo'
   final List<ProductModifierModel> modifiers;
+  final List<ModifierSetModel> modifierSets;
   final List<ProductModel> comboItems;
   final String? createdAt;
   final String? updatedAt;
@@ -80,6 +82,7 @@ class ProductModel {
     this.localImagePath,
     this.productType = 'normal',
     this.modifiers = const [],
+    this.modifierSets = const [],
     this.comboItems = const [],
     this.createdAt,
     this.updatedAt,
@@ -134,6 +137,12 @@ class ProductModel {
               .map((m) => ProductModifierModel.fromJson(m as Map<String, dynamic>))
               .toList()
           : [],
+      modifierSets: json['modifier_sets'] != null && json['modifier_sets'] is List
+          ? (json['modifier_sets'] as List)
+              .whereType<Map>()
+              .map((s) => ModifierSetModel.fromJson(Map<String, dynamic>.from(s)))
+              .toList()
+          : [],
       comboItems: json['combo_items'] != null && json['combo_items'] is List
           ? (json['combo_items'] as List)
               .map((c) => ProductModel.fromJson(c as Map<String, dynamic>))
@@ -169,6 +178,7 @@ class ProductModel {
       'local_image_path': localImagePath,
       'product_type': productType,
       'modifiers': modifiers.map((m) => m.toJson()).toList(),
+      'modifier_sets': modifierSets.map((s) => s.toJson()).toList(),
       'combo_items': comboItems.map((c) => c.toJson()).toList(),
       'created_at': createdAt,
       'updated_at': updatedAt,
@@ -199,6 +209,7 @@ class ProductModel {
     String? localImagePath,
     String? productType,
     List<ProductModifierModel>? modifiers,
+    List<ModifierSetModel>? modifierSets,
     List<ProductModel>? comboItems,
     String? createdAt,
     String? updatedAt,
@@ -228,6 +239,7 @@ class ProductModel {
       localImagePath: localImagePath ?? this.localImagePath,
       productType: productType ?? this.productType,
       modifiers: modifiers ?? this.modifiers,
+      modifierSets: modifierSets ?? this.modifierSets,
       comboItems: comboItems ?? this.comboItems,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,

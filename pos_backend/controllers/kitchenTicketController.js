@@ -12,6 +12,7 @@
 
 const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
+const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -63,11 +64,20 @@ async function createTicketForOrder({
     if (orderId) {
       try {
         const [orderItemRows] = await db.execute(
-          'SELECT id, product_id, product_name, quantity, price, total FROM order_items WHERE order_id = ? ORDER BY id ASC',
+          `SELECT id, product_id, product_name, quantity, price, total,
+                  product_type, base_price, modifiers_total, combo_items_json
+             FROM order_items
+            WHERE order_id = ?
+            ORDER BY id ASC`,
           [orderId]
         );
         if (orderItemRows && orderItemRows.length > 0) {
-          fullItems = orderItemRows;
+          await attachOrderItemModifiersAndCombos(db, orderItemRows);
+          fullItems = orderItemRows.map((row) => {
+            const copy = { ...row };
+            delete copy.combo_items_json;
+            return copy;
+          });
         } else if (orderItemRows && orderItemRows.length === 0 && (!items || items.length === 0)) {
           fullItems = [];
         }
@@ -280,10 +290,13 @@ async function getKitchenTickets(req, res) {
       }
       if (!Array.isArray(itemsList) || itemsList.length === 0) {
         const [orderItems] = await db.execute(
-          'SELECT * FROM order_items WHERE order_id = ?',
+          'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
           [ticket.order_id]
         );
         itemsList = orderItems;
+      }
+      if (Array.isArray(itemsList) && itemsList.length > 0) {
+        await attachOrderItemModifiersAndCombos(db, itemsList);
       }
       ticket.items = itemsList;
     }

@@ -2345,7 +2345,7 @@ class _PendingOrderActionsDialogState extends State<_PendingOrderActionsDialog> 
 
                   final nameLines = rawName.split('\n');
                   final mainName = nameLines.first;
-                  final subLines = nameLines.skip(1).toList();
+                  final subLines = ReceiptItem.buildOrderItemSubLines(it);
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),

@@ -37,9 +37,8 @@ import {
 import './ProductsPage.css';
 
 const PRODUCT_TYPES = [
-  { value: 'normal', label: 'Normal Product', hint: 'A single item with one price.' },
+  { value: 'normal', label: 'Product', hint: 'A single item with one price.' },
   { value: 'combo', label: 'Combo Product', hint: 'A bundle sold at its own price.' },
-  { value: 'modifier', label: 'Modifier Product', hint: 'An item with customizable extras.' },
 ];
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -186,8 +185,7 @@ function emptyProduct(productType = 'normal') {
     status: 'Active',
     stock_status: 'InStock',
     image_url: '',
-    product_type: productType,
-    modifiers: [],
+    product_type: productType === 'combo' ? 'combo' : 'normal',
     combo_item_ids: [],
     _combo_items: [],
     serving_start_date: '',
@@ -221,11 +219,7 @@ function fromApiProduct(row) {
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
     stock_status: row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
     image_url: normalizeImageUrl(row.image_url || ''),
-    product_type: row.product_type || 'normal',
-    modifiers: (row.modifiers || []).map((m) => ({
-      name: m.name || '',
-      price: m.price === null || m.price === undefined ? '' : String(m.price),
-    })),
+    product_type: row.product_type === 'combo' ? 'combo' : 'normal',
     combo_item_ids: comboItems.map((c) => c.id),
     _combo_items: comboItems,
     serving_start_date: toYmdValue(row.serving_start_date),
@@ -257,13 +251,6 @@ function validateProductDraft(d) {
     }
   }
   if ((d._uploading || 0) > 0) errors.push('Image is still uploading — please wait a moment.');
-  if (d.product_type === 'modifier') {
-    const named = (d.modifiers || []).filter((m) => String(m.name || '').trim() !== '');
-    if (!named.length) errors.push('Add at least one modifier with a valid name.');
-    if (named.some((m) => String(m.price ?? '').trim() !== '' && Number.isNaN(parseFloat(m.price)))) {
-      errors.push('Every modifier price must be a number.');
-    }
-  }
   if (d.product_type === 'combo' && !(d.combo_item_ids || []).length) {
     errors.push('Select at least one product for the combo.');
   }
@@ -294,7 +281,7 @@ function toProductPayload(d) {
     status: d.status === 'Inactive' ? 'Inactive' : 'Active',
     stock_status: d.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
     image_url: String(d.image_url || '').trim() || null,
-    product_type: ['normal', 'modifier', 'combo'].includes(d.product_type) ? d.product_type : 'normal',
+    product_type: d.product_type === 'combo' ? 'combo' : 'normal',
     serving_start_date: String(d.serving_start_date || '').trim() || null,
     serving_end_date: String(d.serving_end_date || '').trim() || null,
     serving_start_time: String(d.serving_start_time || '').trim() || null,
@@ -302,11 +289,6 @@ function toProductPayload(d) {
     serving_days: normalizeDaysCsv(d.serving_days),
     serving_sequence: seqStr === '' ? null : parseInt(seqStr, 10),
   };
-  if (body.product_type === 'modifier') {
-    body.modifiers = (d.modifiers || [])
-      .filter((m) => String(m.name || '').trim() !== '')
-      .map((m) => ({ name: String(m.name).trim(), price: parseFloat(m.price) || 0 }));
-  }
   if (body.product_type === 'combo') {
     body.combo_item_ids = (d.combo_item_ids || []).map((id) => parseInt(id, 10)).filter((id) => !Number.isNaN(id));
   }
@@ -342,7 +324,7 @@ export default function ProductsPage() {
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [loading, setLoading] = useState(true);
-  const [counts, setCounts] = useState({ total: 0, normal: '…', combo: '…', modifier: '…' });
+  const [counts, setCounts] = useState({ total: 0, normal: '…', combo: '…' });
   const limit = 20;
 
   // Single modal
@@ -385,14 +367,12 @@ export default function ProductsPage() {
       Promise.all([
         AdminApi.get('/api/products?page=1&limit=1&product_type=normal'),
         AdminApi.get('/api/products?page=1&limit=1&product_type=combo'),
-        AdminApi.get('/api/products?page=1&limit=1&product_type=modifier'),
       ])
-        .then(([nRes, cRes, mRes]) => {
+        .then(([nRes, cRes]) => {
           setCounts((prev) => ({
             ...prev,
             normal: nRes.pagination ? nRes.pagination.total : '—',
             combo: cRes.pagination ? cRes.pagination.total : '—',
-            modifier: mRes.pagination ? mRes.pagination.total : '—',
           }));
         })
         .catch(() => {});
@@ -694,7 +674,7 @@ export default function ProductsPage() {
           </div>
           <div>
             <h1>Product Inventory</h1>
-            <p>Normal, combo and modifier products. Everything added here is on the POS menu immediately.</p>
+            <p>Products and combo products. Assign modifiers centrally under Modifier Sets.</p>
           </div>
         </div>
         <div className="prd-header-actions">
@@ -733,15 +713,6 @@ export default function ProductsPage() {
           </div>
           <div className="prd-stat-icon purple">
             <FiLayers />
-          </div>
-        </div>
-        <div className="prd-stat-card">
-          <div>
-            <p>Modifier</p>
-            <h2 style={{ color: '#ea8500' }}>{counts.modifier}</h2>
-          </div>
-          <div className="prd-stat-icon orange">
-            <FiSliders />
           </div>
         </div>
       </section>
@@ -817,14 +788,8 @@ export default function ProductsPage() {
                     p.track_stock === '1' ||
                     p.track_stock === 'true';
                   const stockQty = p.stock != null ? parseInt(p.stock, 10) : 0;
-                  const rowCls =
-                    p.product_type === 'combo' ? 'is-combo' : p.product_type === 'modifier' ? 'is-modifier' : '';
-                  const typeBadgeCls =
-                    p.product_type === 'combo'
-                      ? 'adm-badge-blue'
-                      : p.product_type === 'modifier'
-                      ? 'adm-badge-amber'
-                      : 'adm-badge-gray';
+                  const rowCls = p.product_type === 'combo' ? 'is-combo' : '';
+                  const typeBadgeCls = p.product_type === 'combo' ? 'adm-badge-blue' : 'adm-badge-gray';
 
                   return (
                     <tr key={p.id} className={rowCls}>
@@ -845,7 +810,7 @@ export default function ProductsPage() {
                       </td>
                       <td>
                         <span className={`adm-badge ${typeBadgeCls}`}>
-                          {p.product_type === 'combo' ? 'Combo' : p.product_type === 'modifier' ? 'Modifier' : 'Normal'}
+                          {p.product_type === 'combo' ? 'Combo' : 'Product'}
                         </span>
                       </td>
                       <td>{p.category_name || '—'}</td>
@@ -952,7 +917,7 @@ export default function ProductsPage() {
 
           <div className="prd-type-grid">
             {PRODUCT_TYPES.map((t) => {
-              const Icon = t.value === 'combo' ? FiLayers : t.value === 'modifier' ? FiSliders : FiBox;
+              const Icon = t.value === 'combo' ? FiLayers : FiBox;
               const active = draft.product_type === t.value;
               return (
                 <button
@@ -1279,62 +1244,6 @@ export default function ProductsPage() {
             </div>
           </div>
 
-          {draft.product_type === 'modifier' && (
-            <div className="adm-modal-section" style={{ marginBottom: 0 }}>
-              <div className="adm-modal-section-title">
-                <FiSliders /> Modifiers *
-              </div>
-              {draft.modifiers.map((m, idx) => (
-                <div key={idx} className="prd-modifier-row">
-                  <input
-                    className="adm-input"
-                    placeholder="Extra cheese"
-                    value={m.name}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        modifiers: p.modifiers.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
-                      }))
-                    }
-                  />
-                  <input
-                    className="adm-input"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    placeholder="0.00"
-                    value={m.price}
-                    onChange={(e) =>
-                      setDraft((p) => ({
-                        ...p,
-                        modifiers: p.modifiers.map((item, i) =>
-                          i === idx ? { ...item, price: e.target.value } : item,
-                        ),
-                      }))
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="adm-act-btn delete"
-                    style={{ height: 40 }}
-                    onClick={() =>
-                      setDraft((p) => ({ ...p, modifiers: p.modifiers.filter((_, i) => i !== idx) }))
-                    }
-                  >
-                    <FiTrash2 />
-                  </button>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="adm-btn adm-btn-secondary adm-btn-sm"
-                onClick={() => setDraft((p) => ({ ...p, modifiers: [...p.modifiers, { name: '', price: '' }] }))}
-              >
-                <FiPlus color="#16a34a" /> Add Modifier
-              </button>
-            </div>
-          )}
-
           {draft.product_type === 'combo' && (
             <div className="adm-modal-section" style={{ marginBottom: 0 }}>
               <div className="adm-modal-section-title">
@@ -1438,7 +1347,7 @@ export default function ProductsPage() {
       >
         <div className="prd-type-grid" style={{ marginBottom: 0 }}>
           {PRODUCT_TYPES.map((t) => {
-            const Icon = t.value === 'combo' ? FiLayers : t.value === 'modifier' ? FiSliders : FiBox;
+            const Icon = t.value === 'combo' ? FiLayers : FiBox;
             return (
               <button key={t.value} type="button" className="prd-type-btn" onClick={() => startBulkGrid(t.value)}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1567,7 +1476,7 @@ export default function ProductsPage() {
                     className="adm-btn adm-btn-secondary adm-btn-sm"
                     onClick={() =>
                       setBulkRows((p) => {
-                        const copy = { ...row, modifiers: [...(row.modifiers || [])] };
+                        const copy = { ...row };
                         const next = [...p];
                         next.splice(idx + 1, 0, copy);
                         return next;

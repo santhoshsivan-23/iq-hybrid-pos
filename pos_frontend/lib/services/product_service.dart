@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
 import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
@@ -15,6 +16,8 @@ class ProductSyncStatus {
   final bool syncRequired;
   final int pendingCount;
   final List<int> pendingProductIds;
+  final List<int> pendingModifierIds;
+  final List<int> pendingModifierSetIds;
   final String? message;
   final bool reachable;
   final bool isRegisterOpen;
@@ -26,6 +29,8 @@ class ProductSyncStatus {
     required this.syncRequired,
     this.pendingCount = 0,
     this.pendingProductIds = const [],
+    this.pendingModifierIds = const [],
+    this.pendingModifierSetIds = const [],
     this.message,
     this.reachable = true,
     this.isRegisterOpen = true,
@@ -48,6 +53,9 @@ class ProductSyncStatus {
           cashRegisterData: cashRegisterData,
           failureReason: failureReason,
         );
+
+  bool get hasModifierUpdates =>
+      pendingModifierIds.isNotEmpty || pendingModifierSetIds.isNotEmpty;
 }
 
 /// Thrown when an ordering or payment action detects updated products in the
@@ -56,20 +64,27 @@ class ProductSyncStatus {
 class ProductSyncRequiredException implements Exception {
   final String message;
   final List<int> pendingProductIds;
+  final List<int> pendingModifierIds;
+  final List<int> pendingModifierSetIds;
   final int pendingCount;
 
   ProductSyncRequiredException({
     required this.message,
     this.pendingProductIds = const [],
+    this.pendingModifierIds = const [],
+    this.pendingModifierSetIds = const [],
     this.pendingCount = 1,
   });
+
+  bool get hasModifierUpdates =>
+      pendingModifierIds.isNotEmpty || pendingModifierSetIds.isNotEmpty;
 
   @override
   String toString() => message;
 }
 
 /// Result of `GET /api/products/sync-delta?terminal_id=<id>` containing ONLY
-/// newly added, modified, and deleted products pending for this terminal.
+/// newly added, modified, and deleted products/modifiers/sets pending for this terminal.
 class ProductSyncDelta {
   final bool success;
   final bool unsupported;
@@ -78,6 +93,12 @@ class ProductSyncDelta {
   final List<ProductModel> upsertedProducts;
   final List<int> deletedProductIds;
   final List<int> syncedProductIds;
+  final List<ModifierModel> upsertedModifiers;
+  final List<int> deletedModifierIds;
+  final List<int> syncedModifierIds;
+  final List<ModifierSetModel> upsertedModifierSets;
+  final List<int> deletedModifierSetIds;
+  final List<int> syncedModifierSetIds;
   final List<CategoryModel> categories;
   final String? error;
 
@@ -89,6 +110,12 @@ class ProductSyncDelta {
     this.upsertedProducts = const [],
     this.deletedProductIds = const [],
     this.syncedProductIds = const [],
+    this.upsertedModifiers = const [],
+    this.deletedModifierIds = const [],
+    this.syncedModifierIds = const [],
+    this.upsertedModifierSets = const [],
+    this.deletedModifierSetIds = const [],
+    this.syncedModifierSetIds = const [],
     this.categories = const [],
     this.error,
   });
@@ -99,6 +126,12 @@ class ProductSyncDelta {
     List<ProductModel> upsertedProducts = const [],
     List<int> deletedProductIds = const [],
     List<int> syncedProductIds = const [],
+    List<ModifierModel> upsertedModifiers = const [],
+    List<int> deletedModifierIds = const [],
+    List<int> syncedModifierIds = const [],
+    List<ModifierSetModel> upsertedModifierSets = const [],
+    List<int> deletedModifierSetIds = const [],
+    List<int> syncedModifierSetIds = const [],
     List<CategoryModel> categories = const [],
   }) : this._(
           success: true,
@@ -107,6 +140,12 @@ class ProductSyncDelta {
           upsertedProducts: upsertedProducts,
           deletedProductIds: deletedProductIds,
           syncedProductIds: syncedProductIds,
+          upsertedModifiers: upsertedModifiers,
+          deletedModifierIds: deletedModifierIds,
+          syncedModifierIds: syncedModifierIds,
+          upsertedModifierSets: upsertedModifierSets,
+          deletedModifierSetIds: deletedModifierSetIds,
+          syncedModifierSetIds: syncedModifierSetIds,
           categories: categories,
         );
 
@@ -270,7 +309,20 @@ class ProductService {
           .map((e) => int.tryParse('$e'))
           .whereType<int>()
           .toList(growable: false);
-      final count = AppConstants.parseInt(body['pending_count'], ids.length);
+      final rawModIds = body['pending_modifier_ids'] as List<dynamic>? ?? const [];
+      final modIds = rawModIds
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+      final rawSetIds = body['pending_modifier_set_ids'] as List<dynamic>? ?? const [];
+      final setIds = rawSetIds
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+      final count = AppConstants.parseInt(
+        body['pending_count'],
+        ids.length + modIds.length + setIds.length,
+      );
       final required = body['sync_required'] == true || count > 0;
 
       final cashReg = (body['cashRegister'] is Map ? body['cashRegister'] as Map : null) ??
@@ -293,6 +345,8 @@ class ProductService {
         syncRequired: required,
         pendingCount: count,
         pendingProductIds: ids,
+        pendingModifierIds: modIds,
+        pendingModifierSetIds: setIds,
         message: body['message']?.toString(),
         reachable: true,
         isRegisterOpen: isRegOpen,
@@ -391,15 +445,57 @@ class ProductService {
           .map((m) => CategoryModel.fromJson(Map<String, dynamic>.from(m)))
           .toList(growable: false);
 
+      final upsertedModRaw = body['upserted_modifiers'] as List<dynamic>? ?? const [];
+      final upsertedMods = upsertedModRaw
+          .whereType<Map>()
+          .map((m) => ModifierModel.fromJson(Map<String, dynamic>.from(m)))
+          .where((m) => m.id > 0)
+          .toList(growable: false);
+      final deletedModIds = (body['deleted_modifier_ids'] as List<dynamic>? ?? const [])
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+      final syncedModIds = (body['synced_modifier_ids'] as List<dynamic>? ?? const [])
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+
+      final upsertedSetRaw = body['upserted_modifier_sets'] as List<dynamic>? ?? const [];
+      final upsertedSets = upsertedSetRaw
+          .whereType<Map>()
+          .map((s) => ModifierSetModel.fromJson(Map<String, dynamic>.from(s)))
+          .where((s) => s.id > 0)
+          .toList(growable: false);
+      final deletedSetIds = (body['deleted_modifier_set_ids'] as List<dynamic>? ?? const [])
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+      final syncedSetIds = (body['synced_modifier_set_ids'] as List<dynamic>? ?? const [])
+          .map((e) => int.tryParse('$e'))
+          .whereType<int>()
+          .toList(growable: false);
+
       return ProductSyncDelta.ok(
         hasChanges: body['has_changes'] == true ||
             upserted.isNotEmpty ||
             deletedIds.isNotEmpty ||
-            syncedIds.isNotEmpty,
+            syncedIds.isNotEmpty ||
+            upsertedMods.isNotEmpty ||
+            deletedModIds.isNotEmpty ||
+            syncedModIds.isNotEmpty ||
+            upsertedSets.isNotEmpty ||
+            deletedSetIds.isNotEmpty ||
+            syncedSetIds.isNotEmpty,
         serverTime: body['server_time']?.toString(),
         upsertedProducts: upserted,
         deletedProductIds: deletedIds,
         syncedProductIds: syncedIds,
+        upsertedModifiers: upsertedMods,
+        deletedModifierIds: deletedModIds,
+        syncedModifierIds: syncedModIds,
+        upsertedModifierSets: upsertedSets,
+        deletedModifierSetIds: deletedSetIds,
+        syncedModifierSetIds: syncedSetIds,
         categories: categories,
       );
     } catch (e) {
@@ -412,13 +508,59 @@ class ProductService {
     }
   }
 
+  /// Fetch the full active/non-deleted Modifier & Modifier Set catalog bundle
+  /// (`GET /api/modifiers/sync-bundle`) for initial full catalog sync.
+  Future<ModifierSyncBundle?> getModifierSyncBundle({String? businessId}) async {
+    final effectiveBizId = await _resolveBusinessId(businessId);
+    if (effectiveBizId.isEmpty) return const ModifierSyncBundle();
+
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/modifiers/sync-bundle');
+      final response = await client
+          .get(uri, headers: await _buildHeaders(businessId: effectiveBizId))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 404) {
+        return const ModifierSyncBundle();
+      }
+      if (response.statusCode != 200) {
+        return null;
+      }
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['success'] != true) return null;
+
+      final mods = (body['modifiers'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((m) => ModifierModel.fromJson(Map<String, dynamic>.from(m)))
+          .where((m) => m.id > 0)
+          .toList(growable: false);
+
+      final sets = (body['modifier_sets'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((s) => ModifierSetModel.fromJson(Map<String, dynamic>.from(s)))
+          .where((s) => s.id > 0)
+          .toList(growable: false);
+
+      return ModifierSyncBundle(
+        modifiers: mods,
+        modifierSets: sets,
+        serverTime: body['server_time']?.toString(),
+      );
+    } catch (e) {
+      debugPrint('getModifierSyncBundle error: $e');
+      return null;
+    }
+  }
+
   /// Confirms to the backend that THIS terminal has successfully fetched the
-  /// latest products from the Product API AND updated its local SQLite table.
+  /// latest products & modifiers from the API AND updated its local SQLite table.
   /// Removes ONLY this terminal's ID from `product_sync_tracking`.
   Future<bool> acknowledgeSync({
     int? terminalId,
     String? businessId,
     List<int>? productIds,
+    List<int>? modifierIds,
+    List<int>? modifierSetIds,
     String? syncedBefore,
   }) async {
     final tid = terminalId ?? TerminalService.instance.current?.id;
@@ -426,6 +568,11 @@ class ProductService {
     if ((tid == null || tid <= 0) && effectiveBizId.isEmpty) return true;
 
     try {
+      final hasExplicit =
+          (productIds != null && productIds.isNotEmpty) ||
+          (modifierIds != null && modifierIds.isNotEmpty) ||
+          (modifierSetIds != null && modifierSetIds.isNotEmpty);
+
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
       final response = await client
           .post(
@@ -434,8 +581,9 @@ class ProductService {
             body: jsonEncode({
               if (tid != null && tid > 0) 'terminal_id': tid,
               if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
-              if (productIds != null && productIds.isNotEmpty)
-                'product_ids': productIds,
+              if (hasExplicit) 'product_ids': productIds ?? const <int>[],
+              if (hasExplicit) 'modifier_ids': modifierIds ?? const <int>[],
+              if (hasExplicit) 'modifier_set_ids': modifierSetIds ?? const <int>[],
               if (syncedBefore != null && syncedBefore.trim().isNotEmpty)
                 'synced_before': syncedBefore.trim(),
             }),

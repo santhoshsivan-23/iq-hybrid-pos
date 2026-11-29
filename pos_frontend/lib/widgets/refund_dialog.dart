@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../models/receipt_model.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
@@ -1379,7 +1380,7 @@ class _RefundDialogState extends State<RefundDialog> {
 
     final nameLines = rawName.split('\n');
     final mainName = nameLines.first;
-    final subLines = nameLines.skip(1).toList();
+    final subLines = ReceiptItem.buildOrderItemSubLines(it);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

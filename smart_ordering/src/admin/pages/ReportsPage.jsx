@@ -187,6 +187,53 @@ export default function ReportsPage({ user, businessId }) {
             ],
           ],
         });
+        const pm = sum.product_modifier_breakdown;
+        if (pm) {
+          const rows = [];
+          for (const p of pm.normal_products || []) {
+            rows.push([
+              `${p.product_name}`,
+              formatInt(p.net_qty),
+              formatMoneyPdf(p.unit_base_price),
+              formatMoneyPdf(p.base_net_total),
+            ]);
+            for (const m of p.modifiers || []) {
+              rows.push([
+                `  + ${m.modifier_set_name ? `${m.modifier_set_name}: ` : ''}${m.modifier_name}`,
+                formatInt(m.qty),
+                formatMoneyPdf(m.unit_price),
+                formatMoneyPdf(m.total),
+              ]);
+            }
+          }
+          for (const c of pm.combo_products || []) {
+            rows.push([
+              `[Combo] ${c.combo_name}`,
+              formatInt(c.net_qty),
+              formatMoneyPdf(c.unit_base_price),
+              formatMoneyPdf(c.base_net_total),
+            ]);
+            for (const inc of c.included_items || []) {
+              rows.push([`  > ${inc.included_product_name}`, '', '', '']);
+              for (const m of inc.modifiers || []) {
+                rows.push([
+                  `    + ${m.modifier_set_name ? `${m.modifier_set_name}: ` : ''}${m.modifier_name}`,
+                  formatInt(m.qty),
+                  formatMoneyPdf(m.unit_price),
+                  formatMoneyPdf(m.total),
+                ]);
+              }
+            }
+          }
+          if (rows.length > 0) {
+            doc.autoTable({
+              startY: (doc.lastAutoTable?.finalY || 120) + 18,
+              margin: { left: 40, right: 40 },
+              head: [['Product / Modifier', 'Net Qty', 'Unit Price', 'Net Total']],
+              body: rows,
+            });
+          }
+        }
       } else if (reportType === 'products' || reportType === 'category') {
         const cats = reportData.categories || [];
         doc.autoTable({
@@ -690,6 +737,164 @@ function TodayReportView({ res, bizName, rangeLabel }) {
           </div>
         </div>
       </section>
+
+      {sum.product_modifier_breakdown && (
+        <section className="rep-card" style={{ marginTop: 18 }}>
+          <div className="rep-section-header">
+            <div className="rep-section-title">
+              <span className="rep-section-title-icon">
+                <FiBarChart2 />
+              </span>
+              Product &amp; Modifier Sales Breakdown
+            </div>
+            <span className="rep-count-badge">Historical Order Snapshot</span>
+          </div>
+
+          {(sum.product_modifier_breakdown.normal_products || []).length > 0 && (
+            <div className="rep-table-wrap" style={{ marginBottom: 18 }}>
+              <table className="rep-table">
+                <thead>
+                  <tr>
+                    <th>Product / Modifier</th>
+                    <th className="text-right">Qty Sold</th>
+                    <th className="text-right">Refund</th>
+                    <th className="text-right">Net Qty</th>
+                    <th className="text-right">Unit Price</th>
+                    <th className="text-right">Base Total</th>
+                    <th className="text-right">Modifiers Total</th>
+                    <th className="text-right">Line Subtotal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sum.product_modifier_breakdown.normal_products.map((p, idx) => (
+                    <React.Fragment key={`np-${idx}`}>
+                      <tr>
+                        <td><strong>{p.product_name}</strong></td>
+                        <td className="text-right">{formatInt(p.qty_sold)}</td>
+                        <td className="text-right">{formatInt(p.refund_qty)}</td>
+                        <td className="text-right"><strong>{formatInt(p.net_qty)}</strong></td>
+                        <td className="text-right">{formatMoneyIN(p.unit_base_price)}</td>
+                        <td className="text-right">{formatMoneyIN(p.base_net_total)}</td>
+                        <td className="text-right">{formatMoneyIN(p.modifiers_net_total)}</td>
+                        <td className="text-right"><strong>{formatMoneyIN(p.line_net_total)}</strong></td>
+                      </tr>
+                      {(p.modifiers || []).map((m, mIdx) => (
+                        <tr key={`np-${idx}-m-${mIdx}`} style={{ background: '#f8fafc' }}>
+                          <td style={{ paddingLeft: 28, color: '#475569', fontSize: 12.5 }}>
+                            • {m.modifier_set_name ? `${m.modifier_set_name} · ` : ''}{m.modifier_name}
+                          </td>
+                          <td className="text-right" />
+                          <td className="text-right" />
+                          <td className="text-right" style={{ fontSize: 12.5 }}>x{formatInt(m.qty)}</td>
+                          <td className="text-right" style={{ fontSize: 12.5 }}>{formatMoneyIN(m.unit_price)}</td>
+                          <td className="text-right" />
+                          <td className="text-right" style={{ fontSize: 12.5 }}>{formatMoneyIN(m.total)}</td>
+                          <td className="text-right" />
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {(sum.product_modifier_breakdown.combo_products || []).length > 0 && (
+            <div className="rep-table-wrap" style={{ marginBottom: 18 }}>
+              <table className="rep-table">
+                <thead>
+                  <tr>
+                    <th>Combo / Included Items / Modifiers</th>
+                    <th className="text-right">Qty Sold</th>
+                    <th className="text-right">Refund</th>
+                    <th className="text-right">Net Qty</th>
+                    <th className="text-right">Unit Price</th>
+                    <th className="text-right">Combo Base</th>
+                    <th className="text-right">Modifiers Total</th>
+                    <th className="text-right">Combo Subtotal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sum.product_modifier_breakdown.combo_products.map((c, idx) => (
+                    <React.Fragment key={`cp-${idx}`}>
+                      <tr>
+                        <td><strong>[Combo] {c.combo_name}</strong></td>
+                        <td className="text-right">{formatInt(c.qty_sold)}</td>
+                        <td className="text-right">{formatInt(c.refund_qty)}</td>
+                        <td className="text-right"><strong>{formatInt(c.net_qty)}</strong></td>
+                        <td className="text-right">{formatMoneyIN(c.unit_base_price)}</td>
+                        <td className="text-right">{formatMoneyIN(c.base_net_total)}</td>
+                        <td className="text-right">{formatMoneyIN(c.modifiers_net_total)}</td>
+                        <td className="text-right"><strong>{formatMoneyIN(c.line_net_total)}</strong></td>
+                      </tr>
+                      {(c.included_items || []).map((inc, iIdx) => (
+                        <React.Fragment key={`cp-${idx}-inc-${iIdx}`}>
+                          <tr style={{ background: '#f8fafc' }}>
+                            <td colSpan={8} style={{ paddingLeft: 26, fontWeight: 600, fontSize: 12.5, color: '#334155' }}>
+                              &gt; {inc.included_product_name}
+                            </td>
+                          </tr>
+                          {(inc.modifiers || []).map((m, mIdx) => (
+                            <tr key={`cp-${idx}-inc-${iIdx}-m-${mIdx}`} style={{ background: '#f8fafc' }}>
+                              <td style={{ paddingLeft: 44, color: '#475569', fontSize: 12.5 }}>
+                                • {m.modifier_set_name ? `${m.modifier_set_name} · ` : ''}{m.modifier_name}
+                              </td>
+                              <td className="text-right" />
+                              <td className="text-right" />
+                              <td className="text-right" style={{ fontSize: 12.5 }}>x{formatInt(m.qty)}</td>
+                              <td className="text-right" style={{ fontSize: 12.5 }}>{formatMoneyIN(m.unit_price)}</td>
+                              <td className="text-right" />
+                              <td className="text-right" style={{ fontSize: 12.5 }}>{formatMoneyIN(m.total)}</td>
+                              <td className="text-right" />
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      ))}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {sum.product_modifier_breakdown.totals && (
+            <div className="rep-table-wrap">
+              <table className="rep-table">
+                <tbody>
+                  <tr>
+                    <td>Base Products Subtotal</td>
+                    <td className="text-right">{formatMoneyIN(sum.product_modifier_breakdown.totals.base_products_total)}</td>
+                  </tr>
+                  <tr>
+                    <td>Modifiers Subtotal</td>
+                    <td className="text-right">{formatMoneyIN(sum.product_modifier_breakdown.totals.modifiers_total)}</td>
+                  </tr>
+                  <tr className="rep-total-row">
+                    <td>Gross Items Total (Products + Modifiers)</td>
+                    <td className="text-right">{formatMoneyIN(sum.product_modifier_breakdown.totals.gross_items_subtotal)}</td>
+                  </tr>
+                  <tr>
+                    <td>Discounts + Coupons</td>
+                    <td className="text-right rep-amount-red">
+                      - {formatMoneyIN((sum.product_modifier_breakdown.totals.discount || 0) + (sum.product_modifier_breakdown.totals.coupons || 0))}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Tax / GST + Round Off</td>
+                    <td className="text-right">
+                      {formatMoneyIN((sum.product_modifier_breakdown.totals.gst || 0) + (sum.product_modifier_breakdown.totals.round_off || 0))}
+                    </td>
+                  </tr>
+                  <tr className="rep-net-row">
+                    <td>Final Total Collection</td>
+                    <td className="text-right">{formatMoneyIN(sum.product_modifier_breakdown.totals.final_total_collection)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </>
   );
 }
