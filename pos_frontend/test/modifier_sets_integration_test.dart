@@ -21,6 +21,7 @@ import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/printing/esc_pos.dart';
+import 'package:flutter_frontend/screens/inventory_screen.dart';
 import 'package:flutter_frontend/services/category_service.dart';
 import 'package:flutter_frontend/services/image_sync_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
@@ -615,5 +616,193 @@ void main() {
     expect(okAfterReopen, isTrue);
     final setsAfterReopen = ProductCatalog.instance.getModifierSetsForProduct(burger);
     expect(setsAfterReopen, hasLength(1));
+  });
+
+  testWidgets('InventoryScreen 3-way toggle hides Category outside Products and supports Add Modifier & Add Modifier Set CRUD', (tester) async {
+    tester.view.physicalSize = const Size(1400, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    const term = TerminalModel(
+      id: 5,
+      businessId: '100',
+      terminalName: 'Counter',
+      terminalCode: 'POS-5',
+      terminalType: 'Primary',
+      status: 'Active',
+    );
+    SharedPreferences.setMockInitialValues({
+      AppConstants.prefTerminal: term.toJsonString(),
+    });
+    await TerminalService.instance.loadStoredTerminal();
+
+    final createdModifiers = <Map<String, dynamic>>[];
+    final createdSets = <Map<String, dynamic>>[];
+    final deletedPaths = <String>[];
+
+    final mockClient = MockClient((request) async {
+      final path = request.url.path;
+      if (request.method == 'POST' && path.endsWith('/api/modifiers')) {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final created = {
+          'id': 301,
+          'business_id': '100',
+          'name': body['name'],
+          'price': body['price'],
+          'status': body['status'] ?? 'Active',
+        };
+        createdModifiers.add(created);
+        return http.Response(
+          jsonEncode({'success': true, 'modifier': created}),
+          201,
+        );
+      }
+      if (request.method == 'POST' && path.endsWith('/api/modifier-sets')) {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final created = {
+          'id': 401,
+          'business_id': '100',
+          'name': body['name'],
+          'min_selection': body['min_selection'],
+          'max_selection': body['max_selection'],
+          'status': body['status'] ?? 'Active',
+          'product_ids': body['product_ids'] ?? [],
+          'modifier_ids': body['modifier_ids'] ?? [],
+        };
+        createdSets.add(created);
+        return http.Response(
+          jsonEncode({'success': true, 'modifier_set': created}),
+          201,
+        );
+      }
+      if (request.method == 'DELETE') {
+        deletedPaths.add(path);
+        return http.Response(jsonEncode({'success': true}), 200);
+      }
+      return http.Response('{"success":false}', 404);
+    });
+
+    ProductService.instance.client = mockClient;
+    final memCache = InMemoryProductCache();
+    ProductRepository.instance.cache = memCache;
+    ProductCatalog.instance.resolveBusinessId = () async => '100';
+    await ProductCatalog.instance.resetForTests();
+    await memCache.replaceCatalog(
+      businessId: '100',
+      products: [
+        _normalProduct(10, 'Classic Burger', 10.0),
+      ],
+      categories: [CategoryModel(id: 1, name: 'Mains')],
+      modifiers: const [],
+      modifierSets: const [],
+      syncedAt: DateTime.now(),
+    );
+    await ProductCatalog.instance.ensureLoaded();
+
+    addTearDown(() async {
+      await ProductCatalog.instance.resetForTests();
+      await TerminalService.instance.clearTerminal();
+      ProductService.instance.client = http.Client();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: InventoryScreen())),
+    );
+    await tester.pumpAndSettle();
+
+    // 3-way toggle shows Products, Modifier Set, Modifiers and hides old left-side 'All Items' header text
+    expect(find.text('Products'), findsOneWidget);
+    expect(find.text('Modifier Set'), findsOneWidget);
+    expect(find.text('Modifiers'), findsOneWidget);
+    // 'All Categories' is visible on Products tab
+    expect(find.text('All Categories'), findsOneWidget);
+
+    // Switch to Modifier Set -> Category dropdown disappears
+    await tester.tap(find.text('Modifier Set'));
+    await tester.pumpAndSettle();
+    expect(find.text('All Categories'), findsNothing);
+    expect(find.text('No modifier sets found'), findsOneWidget);
+
+    // Switch to Modifiers -> Category dropdown stays hidden
+    await tester.tap(find.text('Modifiers'));
+    await tester.pumpAndSettle();
+    expect(find.text('All Categories'), findsNothing);
+    expect(find.text('No modifiers found'), findsOneWidget);
+
+    // Switch back to Products -> All Categories returns
+    await tester.tap(find.text('Products'));
+    await tester.pumpAndSettle();
+    expect(find.text('All Categories'), findsOneWidget);
+
+    // Create a Modifier via Add Product -> Add Modifier
+    await tester.tap(find.text('Add Product'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add Modifier'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('modifier_name_field')),
+      'Extra Cheese',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('modifier_price_field')),
+      '2.50',
+    );
+    await tester.tap(find.text('Save Modifier'));
+    await tester.pumpAndSettle();
+
+    expect(createdModifiers, hasLength(1));
+    expect(createdModifiers.single['name'], 'Extra Cheese');
+    expect(createdModifiers.single['price'], 2.5);
+    expect(find.text('Extra Cheese'), findsOneWidget);
+
+    // Create a Modifier Set via Add Product -> Add Modifier Set
+    await tester.tap(find.text('Add Product'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add Modifier Set'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('modifier_set_name_field')),
+      'Burger Add-ons',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('modifier_set_min_field')),
+      '1',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('modifier_set_max_field')),
+      '3',
+    );
+
+    // Pick Normal Product + Modifier inside right-side drawer
+    final burgerTile = find.text('Classic Burger').last;
+    await tester.ensureVisible(burgerTile);
+    await tester.tap(burgerTile);
+    await tester.pump();
+
+    final modTile = find.text('Extra Cheese').last;
+    await tester.ensureVisible(modTile);
+    await tester.tap(modTile);
+    await tester.pump();
+
+    await tester.tap(find.text('Save Modifier Set'));
+    await tester.pumpAndSettle();
+
+    expect(createdSets, hasLength(1));
+    expect(createdSets.single['name'], 'Burger Add-ons');
+    expect(createdSets.single['min_selection'], 1);
+    expect(createdSets.single['max_selection'], 3);
+    expect(createdSets.single['product_ids'], [10]);
+    expect(createdSets.single['modifier_ids'], [301]);
+    expect(find.text('Burger Add-ons'), findsOneWidget);
+    expect(find.text('Required · 1–3'), findsOneWidget);
+
+    // Delete Modifier Set from the table
+    await tester.tap(find.byTooltip('Delete Modifier Set'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(deletedPaths, contains('/api/modifier-sets/401'));
   });
 }

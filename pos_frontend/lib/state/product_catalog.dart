@@ -712,6 +712,64 @@ class ProductCatalog extends ChangeNotifier {
     await repository.deleteCategory(_businessId, id, orphaned);
   }
 
+  /// Adds or replaces one centralized Modifier, everywhere.
+  Future<void> saveModifier(ModifierModel modifier) async {
+    final biz = _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+    _businessId = biz;
+    final byId = {for (final m in _modifiers) m.id: m};
+    byId[modifier.id] = modifier;
+    final nextMods = byId.values.toList(growable: false);
+    _republish(modifiers: nextMods);
+    await repository.saveModifier(biz, modifier);
+  }
+
+  /// Removes one centralized Modifier and unlinks it from cached Modifier Sets.
+  Future<void> removeModifier(int id) async {
+    final biz = _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+    _businessId = biz;
+    final nextMods =
+        _modifiers.where((m) => m.id != id).toList(growable: false);
+    final nextSets = _modifierSets.map((ms) {
+      return ModifierSetModel(
+        id: ms.id,
+        businessId: ms.businessId,
+        name: ms.name,
+        minSelection: ms.minSelection,
+        maxSelection: ms.maxSelection,
+        status: ms.status,
+        displayOrder: ms.displayOrder,
+        productIds: ms.productIds,
+        modifierIds: ms.modifierIds.where((mid) => mid != id).toList(growable: false),
+        inlineModifiers:
+            ms.inlineModifiers.where((m) => m.id != id).toList(growable: false),
+        updatedAt: ms.updatedAt,
+      );
+    }).toList(growable: false);
+    _republish(modifiers: nextMods, modifierSets: nextSets);
+    await repository.removeModifier(biz, id);
+  }
+
+  /// Adds or replaces one Modifier Set (with its product/modifier links), everywhere.
+  Future<void> saveModifierSet(ModifierSetModel modifierSet) async {
+    final biz = _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+    _businessId = biz;
+    final byId = {for (final s in _modifierSets) s.id: s};
+    byId[modifierSet.id] = modifierSet;
+    final nextSets = byId.values.toList(growable: false);
+    _republish(modifierSets: nextSets);
+    await repository.saveModifierSet(biz, modifierSet);
+  }
+
+  /// Removes one Modifier Set, everywhere.
+  Future<void> removeModifierSet(int id) async {
+    final biz = _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+    _businessId = biz;
+    final nextSets =
+        _modifierSets.where((s) => s.id != id).toList(growable: false);
+    _republish(modifierSets: nextSets);
+    await repository.removeModifierSet(biz, id);
+  }
+
   /// The same product, filed under a different category.
   ///
   /// Through JSON because [ProductModel] has no `copyWith`, and a hand-written
@@ -736,10 +794,14 @@ class ProductCatalog extends ChangeNotifier {
   void _republish({
     List<ProductModel>? products,
     List<CategoryModel>? categories,
+    List<ModifierModel>? modifiers,
+    List<ModifierSetModel>? modifierSets,
   }) {
     _publish(
       products: products ?? _products,
       categories: categories ?? _categories,
+      modifiers: modifiers,
+      modifierSets: modifierSets,
       syncedAt: _lastSyncedAt,
     );
     notifyListeners();

@@ -894,4 +894,143 @@ class ProductService {
       return ApiErrorHelper.fromException(e);
     }
   }
+
+  // ── Shared Mutate Helpers for Centralized Modifiers & Modifier Sets ──
+  Future<Map<String, dynamic>> _sendMutation({
+    required String method,
+    required String path,
+    Map<String, dynamic>? payload,
+    String? businessId,
+  }) async {
+    try {
+      final tid = TerminalService.instance.current?.id;
+      final effectiveBizId = await _resolveBusinessId(businessId);
+
+      if (method == 'DELETE') {
+        final params = <String>[];
+        if (tid != null && tid > 0) params.add('terminal_id=$tid');
+        if (effectiveBizId.isNotEmpty) {
+          params.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
+        }
+        final query = params.isNotEmpty ? '?${params.join('&')}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}$path$query');
+        final response = await client
+            .delete(
+              uri,
+              headers: await _buildHeaders(
+                terminalId: tid,
+                businessId: effectiveBizId,
+              ),
+            )
+            .timeout(const Duration(seconds: 15));
+        return ApiErrorHelper.fromHttpResponse(response);
+      }
+
+      final uri = Uri.parse('${AppConstants.baseUrl}$path');
+      final headers = await _buildHeaders(
+        json: true,
+        terminalId: tid,
+        businessId: effectiveBizId,
+      );
+      final encoded = jsonEncode({
+        ...?payload,
+        if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+        if (tid != null && tid > 0) 'origin_terminal_id': tid,
+      });
+
+      final response = await (method == 'POST'
+              ? client.post(uri, headers: headers, body: encoded)
+              : client.put(uri, headers: headers, body: encoded))
+          .timeout(const Duration(seconds: 15));
+      return ApiErrorHelper.fromHttpResponse(response);
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> createModifier({
+    required String name,
+    required double price,
+    String status = 'Active',
+    String? businessId,
+  }) => _sendMutation(
+    method: 'POST',
+    path: '/api/modifiers',
+    payload: {'name': name, 'price': price, 'status': status},
+    businessId: businessId,
+  );
+
+  Future<Map<String, dynamic>> updateModifier({
+    required int id,
+    required String name,
+    required double price,
+    String status = 'Active',
+    String? businessId,
+  }) => _sendMutation(
+    method: 'PUT',
+    path: '/api/modifiers/$id',
+    payload: {'name': name, 'price': price, 'status': status},
+    businessId: businessId,
+  );
+
+  Future<Map<String, dynamic>> deleteModifier(int id, {String? businessId}) =>
+      _sendMutation(
+        method: 'DELETE',
+        path: '/api/modifiers/$id',
+        businessId: businessId,
+      );
+
+  Future<Map<String, dynamic>> createModifierSet({
+    required String name,
+    required List<int> productIds,
+    required List<int> modifierIds,
+    required int minSelection,
+    required int maxSelection,
+    String status = 'Active',
+    String? businessId,
+  }) => _sendMutation(
+    method: 'POST',
+    path: '/api/modifier-sets',
+    payload: {
+      'name': name,
+      'product_ids': productIds,
+      'modifier_ids': modifierIds,
+      'min_selection': minSelection,
+      'max_selection': maxSelection,
+      'status': status,
+    },
+    businessId: businessId,
+  );
+
+  Future<Map<String, dynamic>> updateModifierSet({
+    required int id,
+    required String name,
+    required List<int> productIds,
+    required List<int> modifierIds,
+    required int minSelection,
+    required int maxSelection,
+    String status = 'Active',
+    String? businessId,
+  }) => _sendMutation(
+    method: 'PUT',
+    path: '/api/modifier-sets/$id',
+    payload: {
+      'name': name,
+      'product_ids': productIds,
+      'modifier_ids': modifierIds,
+      'min_selection': minSelection,
+      'max_selection': maxSelection,
+      'status': status,
+    },
+    businessId: businessId,
+  );
+
+  Future<Map<String, dynamic>> deleteModifierSet(
+    int id, {
+    String? businessId,
+  }) => _sendMutation(
+    method: 'DELETE',
+    path: '/api/modifier-sets/$id',
+    businessId: businessId,
+  );
 }

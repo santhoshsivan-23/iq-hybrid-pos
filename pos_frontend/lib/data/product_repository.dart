@@ -249,6 +249,23 @@ class ProductRepository {
     }
   }, 'delete category');
 
+  Future<void> saveModifier(String businessId, ModifierModel modifier) =>
+      _guard(() => cache.upsertModifiers(businessId, [modifier]), 'save modifier');
+
+  Future<void> removeModifier(String businessId, int id) =>
+      _guard(() => cache.removeModifiers(businessId, [id]), 'delete modifier');
+
+  Future<void> saveModifierSet(String businessId, ModifierSetModel modifierSet) =>
+      _guard(
+        () => cache.upsertModifierSets(businessId, [modifierSet]),
+        'save modifier set',
+      );
+
+  Future<void> removeModifierSet(String businessId, int id) => _guard(
+    () => cache.removeModifierSets(businessId, [id]),
+    'delete modifier set',
+  );
+
   /// Runs one cache operation under [_cacheBudget], returning null if it could
   /// not be completed.
   ///

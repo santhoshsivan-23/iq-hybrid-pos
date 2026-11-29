@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/category_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
@@ -14,9 +15,16 @@ import '../widgets/api_error_dialog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/custom_on_screen_keyboard.dart';
 import '../widgets/image_upload_field.dart';
+import '../widgets/inventory_modifier_drawers.dart';
 import '../widgets/product_image.dart';
 import '../utils/serving_schedule_helper.dart';
 import '../widgets/serving_schedule_pickers.dart';
+
+enum _InventoryDrawerMode {
+  product,
+  modifier,
+  modifierSet,
+}
 
 enum _ScheduleSelectorMode {
   none,
@@ -39,9 +47,12 @@ class _InventoryScreenState extends State<InventoryScreen>
   bool get _isSubTerminal => TerminalService.instance.current?.isSub ?? false;
 
   bool _isLoading = true;
+  InventorySectionTab _activeTab = InventorySectionTab.products;
   List<ProductModel> _products = [];
   List<ProductModel> _allAvailableProducts = [];
   List<CategoryModel> _allCategories = [];
+  List<ModifierModel> _modifiers = [];
+  List<ModifierSetModel> _modifierSets = [];
   InventoryStats _stats = InventoryStats();
   int _currentPage = 1;
   int _totalPages = 1;
@@ -56,6 +67,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   late AnimationController _drawerAnimCtrl;
   late Animation<Offset> _drawerSlideAnim;
   bool _isDrawerOpen = false;
+  _InventoryDrawerMode _drawerMode = _InventoryDrawerMode.product;
   ProductModel? _editingProduct;
 
   // Left-Side Custom Keyboard & Serving Schedule Selector State
@@ -99,9 +111,26 @@ class _InventoryScreenState extends State<InventoryScreen>
   /// spinner and refuse a second tap before the first has landed.
   final Set<int> _togglingStockIds = {};
 
-  // Modifier Controllers (for 'modifier' product type)
-  final List<TextEditingController> _modNameCtrls = [];
-  final List<TextEditingController> _modPriceCtrls = [];
+  // Centralized Modifier Drawer State
+  ModifierModel? _editingModifier;
+  final _modifierFormKey = GlobalKey<FormState>();
+  final _modNameCtrl = TextEditingController();
+  final _modPriceCtrl = TextEditingController();
+  String _modStatus = 'Active';
+  bool _isSavingModifier = false;
+
+  // Centralized Modifier Set Drawer State
+  ModifierSetModel? _editingModifierSet;
+  final _modifierSetFormKey = GlobalKey<FormState>();
+  final _setNameCtrl = TextEditingController();
+  final _setMinCtrl = TextEditingController(text: '0');
+  final _setMaxCtrl = TextEditingController(text: '1');
+  final _setProdSearchCtrl = TextEditingController();
+  final _setModSearchCtrl = TextEditingController();
+  String _setStatus = 'Active';
+  final Set<int> _setSelectedProductIds = {};
+  final Set<int> _setSelectedModifierIds = {};
+  bool _isSavingModifierSet = false;
 
   // Combo Selection (for 'combo' product type)
   List<int> _selectedComboItemIds = [];
@@ -137,37 +166,14 @@ class _InventoryScreenState extends State<InventoryScreen>
     _stockCtrl.dispose();
     _servingSequenceCtrl.dispose();
     _comboSearchCtrl.dispose();
-    _clearModifierControllers();
+    _modNameCtrl.dispose();
+    _modPriceCtrl.dispose();
+    _setNameCtrl.dispose();
+    _setMinCtrl.dispose();
+    _setMaxCtrl.dispose();
+    _setProdSearchCtrl.dispose();
+    _setModSearchCtrl.dispose();
     super.dispose();
-  }
-
-  void _clearModifierControllers() {
-    for (var c in _modNameCtrls) {
-      c.dispose();
-    }
-    for (var c in _modPriceCtrls) {
-      c.dispose();
-    }
-    _modNameCtrls.clear();
-    _modPriceCtrls.clear();
-  }
-
-  void _addModifierRow([String name = '', String price = '']) {
-    setState(() {
-      _modNameCtrls.add(TextEditingController(text: name));
-      _modPriceCtrls.add(TextEditingController(text: price));
-    });
-  }
-
-  void _removeModifierRow(int index) {
-    if (index >= 0 && index < _modNameCtrls.length) {
-      setState(() {
-        _modNameCtrls[index].dispose();
-        _modPriceCtrls[index].dispose();
-        _modNameCtrls.removeAt(index);
-        _modPriceCtrls.removeAt(index);
-      });
-    }
   }
 
   void _activateKeyboard({
@@ -175,13 +181,34 @@ class _InventoryScreenState extends State<InventoryScreen>
     required String label,
     bool isNumeric = false,
   }) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
     setState(() {
       _activeScheduleSelector = _ScheduleSelectorMode.none;
       _activeInputCtrl = controller;
       _activeInputLabel = label;
       _isNumericKeyboard = isNumeric;
-      _isKeyboardOpen = true;
+      _isKeyboardOpen = screenWidth >= 600;
     });
+
+    if (screenWidth < 600) {
+      showDialog<void>(
+        context: context,
+        builder: (dlgCtx) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: CustomOnScreenKeyboard(
+              controller: controller,
+              fieldLabel: label,
+              isNumeric: isNumeric,
+              keyHeight: 44.0,
+              onClose: () => Navigator.of(dlgCtx).pop(),
+            ),
+          ),
+        ),
+      );
+    }
   }
 
   void _activateScheduleSelector(
@@ -305,6 +332,20 @@ class _InventoryScreenState extends State<InventoryScreen>
   }
 
   List<_FormFieldItem> _getFormFieldsList() {
+    if (_drawerMode == _InventoryDrawerMode.modifier) {
+      return [
+        _FormFieldItem(controller: _modNameCtrl, label: 'Modifier Name', isNumeric: false),
+        _FormFieldItem(controller: _modPriceCtrl, label: 'Modifier Price', isNumeric: true),
+      ];
+    }
+    if (_drawerMode == _InventoryDrawerMode.modifierSet) {
+      return [
+        _FormFieldItem(controller: _setNameCtrl, label: 'Modifier Set Name', isNumeric: false),
+        _FormFieldItem(controller: _setMinCtrl, label: 'Minimum Selection', isNumeric: true),
+        _FormFieldItem(controller: _setMaxCtrl, label: 'Maximum Selection', isNumeric: true),
+      ];
+    }
+
     final list = <_FormFieldItem>[
       _FormFieldItem(controller: _nameCtrl, label: 'Product Name', isNumeric: false),
       _FormFieldItem(controller: _subtitleCtrl, label: 'Subtitle / Collection Name', isNumeric: false),
@@ -316,24 +357,6 @@ class _InventoryScreenState extends State<InventoryScreen>
     }
 
     list.add(_FormFieldItem(controller: _servingSequenceCtrl, label: 'Serving Sequence', isNumeric: true));
-
-    if (_currentProductType == 'modifier') {
-      for (int i = 0; i < _modNameCtrls.length; i++) {
-        list.add(_FormFieldItem(
-          controller: _modNameCtrls[i],
-          label: 'Modifier ${i + 1} Name',
-          isNumeric: false,
-        ));
-        if (i < _modPriceCtrls.length) {
-          list.add(_FormFieldItem(
-            controller: _modPriceCtrls[i],
-            label: 'Modifier ${i + 1} Price',
-            isNumeric: true,
-          ));
-        }
-      }
-    }
-
     list.add(_FormFieldItem(controller: _skuCtrl, label: 'SKU / Barcode', isNumeric: false));
     list.add(_FormFieldItem(controller: _brandCtrl, label: 'Brand', isNumeric: false));
 
@@ -377,6 +400,8 @@ class _InventoryScreenState extends State<InventoryScreen>
     if (page != null) _currentPage = page;
     final allProds = ProductCatalog.instance.products;
     final allCats = ProductCatalog.instance.categories;
+    final allMods = ProductCatalog.instance.modifiers;
+    final allSets = ProductCatalog.instance.modifierSets;
 
     _allCategories = allCats;
     _allAvailableProducts = allProds;
@@ -423,6 +448,26 @@ class _InventoryScreenState extends State<InventoryScreen>
       return true;
     }).toList();
 
+    _modifiers = allMods.where((m) {
+      if (statusFilter.isNotEmpty && m.status.toLowerCase() != statusFilter) {
+        return false;
+      }
+      if (query.isNotEmpty && !m.name.toLowerCase().contains(query)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    _modifierSets = allSets.where((ms) {
+      if (statusFilter.isNotEmpty && ms.status.toLowerCase() != statusFilter) {
+        return false;
+      }
+      if (query.isNotEmpty && !ms.name.toLowerCase().contains(query)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
     _totalCount = filtered.length;
     _totalPages = (filtered.isEmpty ? 1 : ((filtered.length - 1) ~/ _limit) + 1);
     if (_currentPage > _totalPages) _currentPage = _totalPages;
@@ -455,7 +500,7 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  // ── PRODUCT TYPE SELECTION MODAL ──
+  // ── ADD NEW SELECTION MODAL (Normal, Combo, Add Modifier, Add Modifier Set) ──
   void _showProductTypeSelectionDialog() {
     showDialog(
       context: context,
@@ -466,7 +511,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         title: Column(
           children: [
             Text(
-              'Select Product Type',
+              'Add New',
               style: GoogleFonts.inter(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
@@ -475,7 +520,7 @@ class _InventoryScreenState extends State<InventoryScreen>
             ),
             const SizedBox(height: 4),
             Text(
-              'Choose what type of product you would like to create:',
+              'Choose what you would like to create:',
               style: GoogleFonts.inter(
                 fontSize: 13,
                 color: AppConstants.posTextMedium,
@@ -484,52 +529,68 @@ class _InventoryScreenState extends State<InventoryScreen>
           ],
         ),
         content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 12),
-              // Option 1: Normal Product
-              _productTypeOptionCard(
-                title: 'Normal Product',
-                description:
-                    'Existing product flow for standard inventory items.',
-                icon: Icons.inventory_2_outlined,
-                color: AppConstants.posGreen,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _openProductDrawer(productType: 'normal');
-                },
-              ),
-              const SizedBox(height: 14),
+          width: 450,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 8),
+                // Option 1: Normal Product
+                _productTypeOptionCard(
+                  title: 'Normal Product',
+                  description:
+                      'Standard menu product with price, category, and stock.',
+                  icon: Icons.inventory_2_outlined,
+                  color: AppConstants.posGreen,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openProductDrawer(productType: 'normal');
+                  },
+                ),
+                const SizedBox(height: 12),
 
-              // Option 2: Product with Modifiers
-              _productTypeOptionCard(
-                title: 'Product with Modifiers',
-                description:
-                    'Allows adding customizable options/modifiers with individual prices.',
-                icon: Icons.tune_rounded,
-                color: const Color(0xFF8B5CF6),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _openProductDrawer(productType: 'modifier');
-                },
-              ),
-              const SizedBox(height: 14),
+                // Option 2: Combo Product
+                _productTypeOptionCard(
+                  title: 'Combo Product',
+                  description:
+                      'Create a combo bundle by selecting included products.',
+                  icon: Icons.fastfood_rounded,
+                  color: const Color(0xFFF59E0B),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openProductDrawer(productType: 'combo');
+                  },
+                ),
+                const SizedBox(height: 12),
 
-              // Option 3: Combo Product
-              _productTypeOptionCard(
-                title: 'Combo Product',
-                description:
-                    'Create a combo bundle by selecting Normal Products and Modifier Products.',
-                icon: Icons.fastfood_rounded,
-                color: const Color(0xFFF59E0B),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _openProductDrawer(productType: 'combo');
-                },
-              ),
-            ],
+                // Option 3: Add Modifier
+                _productTypeOptionCard(
+                  title: 'Add Modifier',
+                  description:
+                      'Create an individual add-on option (name, price, status).',
+                  icon: Icons.tune_rounded,
+                  color: const Color(0xFF2563EB),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openModifierDrawer();
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                // Option 4: Add Modifier Set
+                _productTypeOptionCard(
+                  title: 'Add Modifier Set',
+                  description:
+                      'Group modifiers with min/max limits and link normal products.',
+                  icon: Icons.layers_rounded,
+                  color: const Color(0xFF8B5CF6),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openModifierSetDrawer();
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -603,10 +664,14 @@ class _InventoryScreenState extends State<InventoryScreen>
     ProductModel? product,
     String productType = 'normal',
   }) {
-    _clearModifierControllers();
     setState(() {
+      _drawerMode = _InventoryDrawerMode.product;
+      _editingModifier = null;
+      _editingModifierSet = null;
       _editingProduct = product;
-      _currentProductType = product != null ? product.productType : productType;
+      _currentProductType = product != null
+          ? (product.productType == 'combo' ? 'combo' : 'normal')
+          : (productType == 'combo' ? 'combo' : 'normal');
       _nameCtrl.text = product?.name ?? '';
       _subtitleCtrl.text = product?.subtitle ?? '';
       _skuCtrl.text = product?.sku ?? '';
@@ -633,36 +698,71 @@ class _InventoryScreenState extends State<InventoryScreen>
       _selectedCategoryId = product?.categoryId;
       _productStatus = product?.status ?? 'Active';
 
-      // Populate Modifiers if Editing or creating a Modifier Product
-      if (_currentProductType == 'modifier') {
-        if (product != null && product.modifiers.isNotEmpty) {
-          for (var mod in product.modifiers) {
-            _modNameCtrls.add(TextEditingController(text: mod.name));
-            _modPriceCtrls.add(
-              TextEditingController(text: mod.price.toString()),
-            );
-          }
-        } else {
-          _modNameCtrls.add(TextEditingController());
-          _modPriceCtrls.add(TextEditingController());
-        }
-      }
-
       // Populate Combo Selection
       if (_currentProductType == 'combo') {
         _selectedComboItemIds = product != null
             ? product.comboItems.map((c) => c.id).toList()
             : [];
+      } else {
+        _selectedComboItemIds = [];
       }
       _comboSearchCtrl.clear();
 
-      _isDrawerOpen = true;
-      _isKeyboardOpen = false;
-      _activeScheduleSelector = _ScheduleSelectorMode.none;
-      _activeInputCtrl = null;
-      _activeInputLabel = '';
-      _isNumericKeyboard = false;
+      _activateDrawerState();
     });
+    _finishOpenDrawer();
+  }
+
+  void _openModifierDrawer({ModifierModel? modifier}) {
+    setState(() {
+      _drawerMode = _InventoryDrawerMode.modifier;
+      _editingProduct = null;
+      _editingModifierSet = null;
+      _editingModifier = modifier;
+      _modNameCtrl.text = modifier?.name ?? '';
+      _modPriceCtrl.text = modifier != null ? modifier.price.toString() : '';
+      _modStatus = modifier?.status ?? 'Active';
+
+      _activateDrawerState();
+    });
+    _finishOpenDrawer();
+  }
+
+  void _openModifierSetDrawer({ModifierSetModel? modifierSet}) {
+    setState(() {
+      _drawerMode = _InventoryDrawerMode.modifierSet;
+      _editingProduct = null;
+      _editingModifier = null;
+      _editingModifierSet = modifierSet;
+      _setNameCtrl.text = modifierSet?.name ?? '';
+      _setMinCtrl.text = (modifierSet?.minSelection ?? 0).toString();
+      _setMaxCtrl.text = (modifierSet?.maxSelection ?? 1).toString();
+      _setStatus = modifierSet?.status ?? 'Active';
+      _setSelectedProductIds
+        ..clear()
+        ..addAll(modifierSet?.productIds ?? const []);
+      _setSelectedModifierIds
+        ..clear()
+        ..addAll(modifierSet?.modifierIds ?? const []);
+      _setProdSearchCtrl.clear();
+      _setModSearchCtrl.clear();
+
+      _activateDrawerState();
+    });
+    _finishOpenDrawer();
+  }
+
+  void _activateDrawerState() {
+    _isDrawerOpen = true;
+    _isKeyboardOpen = false;
+    _activeScheduleSelector = _ScheduleSelectorMode.none;
+    _activeInputCtrl = null;
+    _activeInputLabel = '';
+    _isNumericKeyboard = false;
+  }
+
+  void _finishOpenDrawer() {
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     _drawerAnimCtrl.forward();
   }
 
@@ -676,6 +776,8 @@ class _InventoryScreenState extends State<InventoryScreen>
           _activeInputCtrl = null;
           _activeInputLabel = '';
           _editingProduct = null;
+          _editingModifier = null;
+          _editingModifierSet = null;
           _servingStartDate = null;
           _servingEndDate = null;
           _servingStartTime = null;
@@ -683,36 +785,277 @@ class _InventoryScreenState extends State<InventoryScreen>
           _servingDays = null;
           _servingSequenceCtrl.clear();
           _comboSearchCtrl.clear();
-          _clearModifierControllers();
+          _setProdSearchCtrl.clear();
+          _setModSearchCtrl.clear();
           _selectedComboItemIds.clear();
         });
       }
     });
   }
 
+  Future<void> _saveModifier() async {
+    if (!_modifierFormKey.currentState!.validate()) return;
+    final cleanName = _modNameCtrl.text.trim();
+    final price = double.tryParse(_modPriceCtrl.text.trim());
+    if (price == null || price < 0) {
+      _showSnackBar('Modifier price must be a non-negative number.', isError: true);
+      return;
+    }
+
+    setState(() => _isSavingModifier = true);
+    late final Map<String, dynamic> res;
+    try {
+      if (_editingModifier != null) {
+        res = await ProductService.instance.updateModifier(
+          id: _editingModifier!.id,
+          name: cleanName,
+          price: price,
+          status: _modStatus,
+        );
+      } else {
+        res = await ProductService.instance.createModifier(
+          name: cleanName,
+          price: price,
+          status: _modStatus,
+        );
+      }
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
+
+    if (!mounted) return;
+    setState(() => _isSavingModifier = false);
+
+    if (res['success'] == true) {
+      final savedRaw = res['modifier'];
+      if (savedRaw is Map) {
+        unawaited(
+          ProductCatalog.instance.saveModifier(
+            ModifierModel.fromJson(Map<String, dynamic>.from(savedRaw)),
+          ),
+        );
+      } else {
+        unawaited(ProductCatalog.instance.refresh(forceFull: true));
+      }
+      final wasEditing = _editingModifier != null;
+      setState(() => _activeTab = InventorySectionTab.modifiers);
+      _loadDataFromCatalog(page: 1);
+      _closeProductDrawer();
+      _showSnackBar(
+        ApiErrorHelper.sanitizeSuccessMessage(
+          res['message'],
+          wasEditing ? 'Modifier updated successfully!' : 'Modifier added successfully!',
+        ),
+      );
+    } else {
+      await showApiErrorPopupFromResult(context, res);
+    }
+  }
+
+  Future<void> _saveModifierSet() async {
+    if (!_modifierSetFormKey.currentState!.validate()) return;
+    final cleanName = _setNameCtrl.text.trim();
+    final minSel = int.tryParse(_setMinCtrl.text.trim());
+    final maxSel = int.tryParse(_setMaxCtrl.text.trim());
+    if (minSel == null || minSel < 0) {
+      _showSnackBar('Minimum selection must be a whole number >= 0.', isError: true);
+      return;
+    }
+    if (maxSel == null || maxSel < 1) {
+      _showSnackBar('Maximum selection must be a whole number >= 1.', isError: true);
+      return;
+    }
+    if (minSel > maxSel) {
+      _showSnackBar('Minimum selection cannot exceed Maximum selection.', isError: true);
+      return;
+    }
+    if (_setSelectedModifierIds.isEmpty) {
+      _showSnackBar('Please select at least 1 modifier for this Modifier Set.', isError: true);
+      return;
+    }
+
+    setState(() => _isSavingModifierSet = true);
+    late final Map<String, dynamic> res;
+    try {
+      final prodIds = _setSelectedProductIds.toList(growable: false);
+      final modIds = _setSelectedModifierIds.toList(growable: false);
+      if (_editingModifierSet != null) {
+        res = await ProductService.instance.updateModifierSet(
+          id: _editingModifierSet!.id,
+          name: cleanName,
+          productIds: prodIds,
+          modifierIds: modIds,
+          minSelection: minSel,
+          maxSelection: maxSel,
+          status: _setStatus,
+        );
+      } else {
+        res = await ProductService.instance.createModifierSet(
+          name: cleanName,
+          productIds: prodIds,
+          modifierIds: modIds,
+          minSelection: minSel,
+          maxSelection: maxSel,
+          status: _setStatus,
+        );
+      }
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
+
+    if (!mounted) return;
+    setState(() => _isSavingModifierSet = false);
+
+    if (res['success'] == true) {
+      final savedRaw = res['modifier_set'];
+      if (savedRaw is Map) {
+        unawaited(
+          ProductCatalog.instance.saveModifierSet(
+            ModifierSetModel.fromJson(Map<String, dynamic>.from(savedRaw)),
+          ),
+        );
+      } else {
+        unawaited(ProductCatalog.instance.refresh(forceFull: true));
+      }
+      final wasEditing = _editingModifierSet != null;
+      setState(() => _activeTab = InventorySectionTab.modifierSets);
+      _loadDataFromCatalog(page: 1);
+      _closeProductDrawer();
+      _showSnackBar(
+        ApiErrorHelper.sanitizeSuccessMessage(
+          res['message'],
+          wasEditing ? 'Modifier Set updated successfully!' : 'Modifier Set added successfully!',
+        ),
+      );
+    } else {
+      await showApiErrorPopupFromResult(context, res);
+    }
+  }
+
+  void _confirmDeleteModifier(ModifierModel modifier) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Delete Modifier',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        content: Text(
+          'Delete "${modifier.name}"? It will be removed from Modifier Sets while keeping past order history intact.',
+          style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              late final Map<String, dynamic> res;
+              try {
+                res = await ProductService.instance.deleteModifier(modifier.id);
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
+              if (res['success'] == true) {
+                unawaited(ProductCatalog.instance.removeModifier(modifier.id));
+                _showSnackBar('Modifier deleted successfully');
+              } else {
+                await showApiErrorPopupFromResult(context, res);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Text(
+              'Delete',
+              style: GoogleFonts.inter(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteModifierSet(ModifierSetModel modifierSet) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          'Delete Modifier Set',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextDark,
+          ),
+        ),
+        content: Text(
+          'Delete "${modifierSet.name}"? All product links in this set will be removed while preserving past order and report snapshots.',
+          style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(color: AppConstants.posTextMedium),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              late final Map<String, dynamic> res;
+              try {
+                res = await ProductService.instance.deleteModifierSet(modifierSet.id);
+              } catch (e) {
+                res = ApiErrorHelper.fromException(e);
+              }
+              if (!mounted) return;
+              if (res['success'] == true) {
+                unawaited(ProductCatalog.instance.removeModifierSet(modifierSet.id));
+                _showSnackBar('Modifier Set deleted successfully');
+              } else {
+                await showApiErrorPopupFromResult(context, res);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posRed,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Text(
+              'Delete',
+              style: GoogleFonts.inter(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _saveProduct() async {
     if (!_formKey.currentState!.validate()) return;
-
-    // Validate Modifiers if Product with Modifiers
-    List<Map<String, dynamic>>? modifiersPayload;
-    if (_currentProductType == 'modifier') {
-      modifiersPayload = [];
-      for (int i = 0; i < _modNameCtrls.length; i++) {
-        final name = _modNameCtrls[i].text.trim();
-        final priceStr = _modPriceCtrls[i].text.trim();
-        if (name.isNotEmpty) {
-          final price = double.tryParse(priceStr) ?? 0.0;
-          modifiersPayload.add({'name': name, 'price': price});
-        }
-      }
-      if (modifiersPayload.isEmpty) {
-        _showSnackBar(
-          'Please add at least one modifier with a valid name.',
-          isError: true,
-        );
-        return;
-      }
-    }
 
     // Validate Combo Selection if Combo Product
     if (_currentProductType == 'combo' && _selectedComboItemIds.isEmpty) {
@@ -776,7 +1119,6 @@ class _InventoryScreenState extends State<InventoryScreen>
           status: _productStatus,
           imageUrl: imgUrl,
           productType: _currentProductType,
-          modifiers: modifiersPayload,
           comboItemIds: _currentProductType == 'combo'
               ? _selectedComboItemIds
               : null,
@@ -801,7 +1143,6 @@ class _InventoryScreenState extends State<InventoryScreen>
           status: _productStatus,
           imageUrl: imgUrl,
           productType: _currentProductType,
-          modifiers: modifiersPayload,
           comboItemIds: _currentProductType == 'combo'
               ? _selectedComboItemIds
               : null,
@@ -1517,43 +1858,34 @@ class _InventoryScreenState extends State<InventoryScreen>
             padding: const EdgeInsets.all(20),
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final isNarrow = constraints.maxWidth < 750;
+                final isNarrow = constraints.maxWidth < 880;
                 final isVeryNarrow = constraints.maxWidth < 460;
+                final isProductsTab =
+                    _activeTab == InventorySectionTab.products;
 
-                final titleSection = Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'All Items',
-                      style: GoogleFonts.inter(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppConstants.posGreenLight,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '$_totalCount items',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppConstants.posGreen,
-                        ),
-                      ),
-                    ),
-                  ],
+                final titleSection = InventoryTabToggle(
+                  activeTab: _activeTab,
+                  productsCount: ProductCatalog.instance.products.length,
+                  modifierSetsCount:
+                      ProductCatalog.instance.modifierSets.length,
+                  modifiersCount: ProductCatalog.instance.modifiers.length,
+                  onChanged: (nextTab) {
+                    if (_activeTab == nextTab) return;
+                    setState(() {
+                      _activeTab = nextTab;
+                      _currentPage = 1;
+                    });
+                    _loadDataFromCatalog(page: 1);
+                  },
                 );
 
                 final categorySection = _buildCategoryDropdownPopup();
+
+                final searchHint = isProductsTab
+                    ? 'Search product or SKU...'
+                    : _activeTab == InventorySectionTab.modifierSets
+                        ? 'Search modifier set...'
+                        : 'Search modifier...';
 
                 final searchSection = SizedBox(
                   width: isNarrow ? double.infinity : 240,
@@ -1562,7 +1894,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                     controller: _searchCtrl,
                     style: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextDark),
                     decoration: InputDecoration(
-                      hintText: 'Search product or SKU...',
+                      hintText: searchHint,
                       hintStyle: GoogleFonts.inter(
                         fontSize: 13,
                         color: AppConstants.posTextLight,
@@ -1600,8 +1932,10 @@ class _InventoryScreenState extends State<InventoryScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       titleSection,
-                      const SizedBox(height: 10),
-                      categorySection,
+                      if (isProductsTab) ...[
+                        const SizedBox(height: 10),
+                        categorySection,
+                      ],
                       const SizedBox(height: 10),
                       searchSection,
                     ],
@@ -1612,24 +1946,33 @@ class _InventoryScreenState extends State<InventoryScreen>
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      titleSection,
+                      const SizedBox(height: 12),
                       Row(
                         children: [
-                          titleSection,
-                          const Spacer(),
-                          categorySection,
+                          if (isProductsTab) ...[
+                            categorySection,
+                            const SizedBox(width: 12),
+                          ],
+                          Expanded(child: searchSection),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      searchSection,
                     ],
                   );
                 }
 
                 return Row(
                   children: [
-                    titleSection,
-                    const Spacer(),
-                    categorySection,
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: titleSection,
+                      ),
+                    ),
+                    if (isProductsTab) ...[
+                      const SizedBox(width: 12),
+                      categorySection,
+                    ],
                     const SizedBox(width: 12),
                     searchSection,
                   ],
@@ -1639,8 +1982,20 @@ class _InventoryScreenState extends State<InventoryScreen>
           ),
           const Divider(height: 1, color: Color(0xFFF0F0F0)),
 
-          // Product List Data Table
-          _products.isEmpty
+          // Tab Content Area (Products | Modifier Sets | Modifiers)
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            child: _activeTab == InventorySectionTab.modifierSets
+                ? _buildModifierSetsTabBody()
+                : _activeTab == InventorySectionTab.modifiers
+                    ? _buildModifiersTabBody()
+                    : Column(
+                        key: const ValueKey('tab_products'),
+                        children: [
+                          // Product List Data Table
+                          _products.isEmpty
               ? Container(
                   padding: const EdgeInsets.all(40),
                   child: Column(
@@ -2020,8 +2375,82 @@ class _InventoryScreenState extends State<InventoryScreen>
               },
             ),
           ),
+                        ],
+                      ),
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildModifierSetsTabBody() {
+    final modsById = {
+      for (final m in ProductCatalog.instance.modifiers) m.id: m,
+    };
+    final prodsById = {for (final p in _allAvailableProducts) p.id: p};
+    return Column(
+      key: const ValueKey('tab_modifier_sets'),
+      children: [
+        ModifierSetsDataTable(
+          modifierSets: _modifierSets,
+          modifiersById: modsById,
+          productsById: prodsById,
+          isSubTerminal: _isSubTerminal,
+          onEdit: (ms) => _openModifierSetDrawer(modifierSet: ms),
+          onDelete: _confirmDeleteModifierSet,
+        ),
+        const Divider(height: 1, color: Color(0xFFF0F0F0)),
+        Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              Text(
+                'Showing ${_modifierSets.length} modifier set(s)',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildModifiersTabBody() {
+    final setCountByMod = <int, int>{};
+    for (final ms in ProductCatalog.instance.modifierSets) {
+      for (final mid in ms.modifierIds) {
+        setCountByMod[mid] = (setCountByMod[mid] ?? 0) + 1;
+      }
+    }
+    return Column(
+      key: const ValueKey('tab_modifiers'),
+      children: [
+        ModifiersDataTable(
+          modifiers: _modifiers,
+          setCountByModifierId: setCountByMod,
+          isSubTerminal: _isSubTerminal,
+          onEdit: (m) => _openModifierDrawer(modifier: m),
+          onDelete: _confirmDeleteModifier,
+        ),
+        const Divider(height: 1, color: Color(0xFFF0F0F0)),
+        Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              Text(
+                'Showing ${_modifiers.length} modifier(s)',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -2970,19 +3399,103 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ── RIGHT SIDE SLIDE-OUT DRAWER PANEL ──
   Widget _buildRightSideDrawer([double? width]) {
+    final effectiveWidth = width ?? (MediaQuery.of(context).size.width * 0.40).clamp(380.0, 620.0);
+
+    if (_drawerMode == _InventoryDrawerMode.modifier) {
+      return Container(
+        width: effectiveWidth,
+        height: double.infinity,
+        color: Colors.white,
+        child: ModifierDrawerForm(
+          formKey: _modifierFormKey,
+          isEditing: _editingModifier != null,
+          isSaving: _isSavingModifier,
+          nameCtrl: _modNameCtrl,
+          priceCtrl: _modPriceCtrl,
+          status: _modStatus,
+          activeInputCtrl: _activeInputCtrl,
+          isKeyboardOpen: _isKeyboardOpen,
+          onActivateKeyboard: (ctrl, label, {bool isNumeric = false}) =>
+              _activateKeyboard(
+                controller: ctrl,
+                label: label,
+                isNumeric: isNumeric,
+              ),
+          onStatusChanged: (val) => setState(() => _modStatus = val),
+          onClose: _closeProductDrawer,
+          onSave: _saveModifier,
+        ),
+      );
+    }
+
+    if (_drawerMode == _InventoryDrawerMode.modifierSet) {
+      return Container(
+        width: effectiveWidth,
+        height: double.infinity,
+        color: Colors.white,
+        child: ModifierSetDrawerForm(
+          formKey: _modifierSetFormKey,
+          isEditing: _editingModifierSet != null,
+          isSaving: _isSavingModifierSet,
+          nameCtrl: _setNameCtrl,
+          minCtrl: _setMinCtrl,
+          maxCtrl: _setMaxCtrl,
+          productSearchCtrl: _setProdSearchCtrl,
+          modifierSearchCtrl: _setModSearchCtrl,
+          status: _setStatus,
+          allProducts: _allAvailableProducts,
+          allModifiers: ProductCatalog.instance.modifiers,
+          selectedProductIds: _setSelectedProductIds,
+          selectedModifierIds: _setSelectedModifierIds,
+          activeInputCtrl: _activeInputCtrl,
+          isKeyboardOpen: _isKeyboardOpen,
+          onActivateKeyboard: (ctrl, label, {bool isNumeric = false}) =>
+              _activateKeyboard(
+                controller: ctrl,
+                label: label,
+                isNumeric: isNumeric,
+              ),
+          onStatusChanged: (val) => setState(() => _setStatus = val),
+          onToggleProduct: (pid) {
+            setState(() {
+              if (!_setSelectedProductIds.remove(pid)) {
+                _setSelectedProductIds.add(pid);
+              }
+            });
+          },
+          onSelectAllNormalProducts: () {
+            setState(() {
+              for (final p in _allAvailableProducts) {
+                if (p.isNormal) _setSelectedProductIds.add(p.id);
+              }
+            });
+          },
+          onClearProducts: () =>
+              setState(() => _setSelectedProductIds.clear()),
+          onToggleModifier: (mid) {
+            setState(() {
+              if (!_setSelectedModifierIds.remove(mid)) {
+                _setSelectedModifierIds.add(mid);
+              }
+            });
+          },
+          onClearModifiers: () =>
+              setState(() => _setSelectedModifierIds.clear()),
+          onSearchQueryChanged: () => setState(() {}),
+          onClose: _closeProductDrawer,
+          onSave: _saveModifierSet,
+        ),
+      );
+    }
+
     final isEditing = _editingProduct != null;
 
     String typeTitle = 'Normal Product';
     Color typeColor = AppConstants.posGreen;
-    if (_currentProductType == 'modifier') {
-      typeTitle = 'Product with Modifiers';
-      typeColor = const Color(0xFF8B5CF6);
-    } else if (_currentProductType == 'combo') {
+    if (_currentProductType == 'combo') {
       typeTitle = 'Combo Product';
       typeColor = const Color(0xFFF59E0B);
     }
-
-    final effectiveWidth = width ?? (MediaQuery.of(context).size.width * 0.40).clamp(380.0, 620.0);
 
     return Container(
       width: effectiveWidth,
@@ -3298,148 +3811,6 @@ class _InventoryScreenState extends State<InventoryScreen>
 
                     // ── PRODUCT TYPE SPECIFIC SECTIONS ──
 
-                    // IF PRODUCT WITH MODIFIERS
-                    if (_currentProductType == 'modifier') ...[
-                      const Divider(height: 32, color: Color(0xFFE5E7EB)),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Product Modifiers *',
-                              style: GoogleFonts.inter(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF8B5CF6),
-                              ),
-                            ),
-                          ),
-                          TextButton.icon(
-                            onPressed: () => _addModifierRow(),
-                            icon: const Icon(
-                              Icons.add_rounded,
-                              size: 16,
-                              color: Color(0xFF8B5CF6),
-                            ),
-                            label: Text(
-                              'Add Modifier',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF8B5CF6),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Each modifier will be associated with this product and can have its own price.',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: AppConstants.posTextMedium,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      // Column Headers for Modifier Rows
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              flex: 5,
-                              child: Text(
-                                'Modifier Name',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.black,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 3,
-                              child: Text(
-                                'Modifier Price (₹) / Value',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.black,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 36),
-                          ],
-                        ),
-                      ),
-
-                      for (int i = 0; i < _modNameCtrls.length; i++) ...[
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 5,
-                              child: TextFormField(
-                                controller: _modNameCtrls[i],
-                                keyboardType: TextInputType.none,
-                                showCursor: true,
-                                onTap: () => _activateKeyboard(
-                                  controller: _modNameCtrls[i],
-                                  label: 'Modifier ${i + 1} Name',
-                                  isNumeric: false,
-                                ),
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.black,
-                                ),
-                                decoration: _drawerInputDeco(
-                                  'Name (e.g. Extra Cheese)',
-                                  isActive: _activeInputCtrl == _modNameCtrls[i] && _isKeyboardOpen,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 3,
-                              child: TextFormField(
-                                controller: _modPriceCtrls[i],
-                                keyboardType: TextInputType.none,
-                                showCursor: true,
-                                onTap: () => _activateKeyboard(
-                                  controller: _modPriceCtrls[i],
-                                  label: 'Modifier ${i + 1} Price',
-                                  isNumeric: true,
-                                ),
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.black,
-                                ),
-                                decoration: _drawerInputDeco(
-                                  '1.50',
-                                  isActive: _activeInputCtrl == _modPriceCtrls[i] && _isKeyboardOpen,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            IconButton(
-                              onPressed: () => _removeModifierRow(i),
-                              icon: const Icon(
-                                Icons.remove_circle_outline_rounded,
-                                color: AppConstants.posRed,
-                                size: 20,
-                              ),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                              tooltip: 'Remove',
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                    ],
-
                     // IF COMBO PRODUCT
                     if (_currentProductType == 'combo')
                       _buildComboProductSection(),
@@ -3630,7 +4001,7 @@ class _InventoryScreenState extends State<InventoryScreen>
         ),
         const SizedBox(height: 4),
         Text(
-          'Search and add Normal Products or Modifier Products to include in this combo.',
+          'Search and add products to include in this combo.',
           style: GoogleFonts.inter(
             fontSize: 12,
             color: AppConstants.posTextMedium,
