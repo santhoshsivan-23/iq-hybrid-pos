@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../services/settings_service.dart';
+import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
@@ -131,6 +135,9 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     }
 
     await PosService.instance.selectTerminal(terminal);
+    unawaited(SettingsService.instance.syncSettings());
+    unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
+    unawaited(ProductCatalog.instance.syncPendingUpdates());
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/home');
   }

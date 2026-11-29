@@ -1,129 +1,82 @@
 import '../models/models.dart';
 
-// ══════════════════════════════════════════════════════
-//  PRODUCT CACHE
-//
-//  The local half of the catalogue: what this handset already knows about the
-//  menu, held so that opening an order does not mean downloading it again.
-//
-//      Product API ──▶ Product Repository ──▶ ProductCache (SQLite)
-//                                                  │
-//                                                  ▼
-//                                          Product ViewModel
-//                                          /              \
-//                                    Quick Sale         Dining
-//
-//  Everything here is keyed by business. A handset can be handed to staff at a
-//  different restaurant, and a menu is the last thing that may leak between
-//  them — so every row carries the business it belongs to, every read is
-//  filtered by it, and signing in as a different business drops the previous
-//  one's rows outright. Signing in again as the *same* business keeps them,
-//  which is the point: that login should open onto a menu, not a spinner.
-//
-//  This mirrors the tablet POS's `lib/data/product_cache.dart` deliberately.
-//  The two apps read the same catalogue from the same API, and a waiter's
-//  handset showing a different menu from the counter it sends orders to is the
-//  failure this whole layer exists to make impossible.
-// ══════════════════════════════════════════════════════
-
-/// The lowercased haystack a product is searched by.
-///
-/// Name, SKU and subtitle — as close as this model gets to the server's `LIKE`
-/// across five columns, which is what answered the search box before it moved
-/// on-device. Built once when the catalogue is stored rather than per
-/// keystroke: on a handset, re-lowercasing three fields per product per
-/// character typed is work done with a thumb waiting on it.
 String productSearchText(ProductModel product) =>
-    '${product.name} ${product.sku ?? ''} ${product.subtitle ?? ''}'
-        .toLowerCase();
+    '${product.name} ${product.sku ?? ''} ${product.subtitle ?? ''}'.toLowerCase();
 
-/// A catalogue read back out of local storage, for one business.
 class CachedCatalog {
   final List<ProductModel> products;
   final List<CategoryModel> categories;
-
-  /// When the server was last successfully read, or null if it never has been.
+  final List<ModifierModel> modifiers;
+  final List<ModifierSetModel> modifierSets;
   final DateTime? syncedAt;
 
   const CachedCatalog({
     this.products = const [],
     this.categories = const [],
+    this.modifiers = const [],
+    this.modifierSets = const [],
     this.syncedAt,
   });
 
   const CachedCatalog.empty() : this();
 
-  /// Whether there is anything here worth showing. Products alone decide it —
-  /// categories with no products is an empty menu.
   bool get isEmpty => products.isEmpty;
   bool get isNotEmpty => !isEmpty;
 }
 
 abstract class ProductCache {
-  /// Prepares the store. Safe to call repeatedly; only the first does work.
-  ///
-  /// Never throws. A cache that cannot be opened leaves [isPersistent] false
-  /// and the app running against the server alone, which is what it did before
-  /// this layer existed. Losing the cache must never cost a waiter a service.
   Future<void> open();
 
-  /// Whether what is written here survives a restart. False on web and after a
-  /// failed [open].
   bool get isPersistent;
 
-  /// Everything stored for one business, in one read. Empty if that business
-  /// has never been synced on this handset.
   Future<CachedCatalog> read(String businessId);
 
-  /// Drops every business's rows except this one.
-  ///
-  /// Called before a read, so a handset that has changed hands is not merely
-  /// filtering the previous restaurant's menu out of its queries — it no longer
-  /// has it. The common case is that there is nothing to delete.
   Future<void> retainOnly(String businessId);
 
-  /// Replaces one business's stored catalogue wholesale — the full-refresh path.
-  ///
-  /// A replace rather than a merge because a full sync is also how a *deleted*
-  /// product leaves the handset. Merging would keep it orderable forever.
   Future<void> replaceCatalog({
     required String businessId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
+    List<ModifierModel> modifiers = const [],
+    List<ModifierSetModel> modifierSets = const [],
   });
 
-  /// Writes only the products given, leaving the rest alone — the delta path,
-  /// ready for the day `/api/products` learns to answer "these 25 changed".
+  Future<void> replaceModifiers({
+    required String businessId,
+    required List<ModifierModel> modifiers,
+    required List<ModifierSetModel> modifierSets,
+  });
+
+  Future<void> upsertModifiers(String businessId, List<ModifierModel> modifiers);
+
+  Future<void> removeModifiers(String businessId, List<int> ids);
+
+  Future<void> upsertModifierSets(
+    String businessId,
+    List<ModifierSetModel> modifierSets,
+  );
+
+  Future<void> removeModifierSets(String businessId, List<int> ids);
+
   Future<void> upsertProducts(
     String businessId,
     List<ProductModel> products, {
     DateTime? syncedAt,
   });
 
-  /// Drops products by id — the other half of the delta path.
   Future<void> removeProducts(String businessId, List<int> ids);
 
-  /// Writes only the categories given, leaving products and other categories
-  /// alone.
   Future<void> upsertCategories(
     String businessId,
     List<CategoryModel> categories,
   );
 
-  /// Drops categories by id.
   Future<void> removeCategories(String businessId, List<int> ids);
 
-  /// Empties the store, for every business.
   Future<void> clear();
 }
 
-/// The cache for platforms with no SQLite of their own, and the fallback for a
-/// handset whose database would not open.
-///
-/// It holds the catalogue for as long as the app is running, so opening one
-/// table after another still costs nothing. What it cannot do is survive a
-/// restart, which turns a cold start back into a download.
 class InMemoryProductCache implements ProductCache {
   final Map<String, CachedCatalog> _byBusiness = {};
 
@@ -148,11 +101,122 @@ class InMemoryProductCache implements ProductCache {
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
+    List<ModifierModel> modifiers = const [],
+    List<ModifierSetModel> modifierSets = const [],
   }) async {
     _byBusiness[businessId] = CachedCatalog(
-      products: List.unmodifiable(products),
-      categories: List.unmodifiable(categories),
+      products: List<ProductModel>.unmodifiable(products),
+      categories: List<CategoryModel>.unmodifiable(categories),
+      modifiers: List<ModifierModel>.unmodifiable(modifiers),
+      modifierSets: List<ModifierSetModel>.unmodifiable(modifierSets),
       syncedAt: syncedAt,
+    );
+  }
+
+  @override
+  Future<void> replaceModifiers({
+    required String businessId,
+    required List<ModifierModel> modifiers,
+    required List<ModifierSetModel> modifierSets,
+  }) async {
+    final current = await read(businessId);
+    _byBusiness[businessId] = CachedCatalog(
+      products: current.products,
+      categories: current.categories,
+      modifiers: List<ModifierModel>.unmodifiable(modifiers),
+      modifierSets: List<ModifierSetModel>.unmodifiable(modifierSets),
+      syncedAt: current.syncedAt,
+    );
+  }
+
+  @override
+  Future<void> upsertModifiers(
+    String businessId,
+    List<ModifierModel> modifiers,
+  ) async {
+    if (modifiers.isEmpty) return;
+    final current = await read(businessId);
+    final byId = {for (final m in current.modifiers) m.id: m};
+    for (final m in modifiers) {
+      byId[m.id] = m;
+    }
+    _byBusiness[businessId] = CachedCatalog(
+      products: current.products,
+      categories: current.categories,
+      modifiers: List<ModifierModel>.unmodifiable(byId.values),
+      modifierSets: current.modifierSets,
+      syncedAt: current.syncedAt,
+    );
+  }
+
+  @override
+  Future<void> removeModifiers(String businessId, List<int> ids) async {
+    if (ids.isEmpty) return;
+    final current = await read(businessId);
+    final drop = ids.toSet();
+    final nextMods =
+        current.modifiers.where((m) => !drop.contains(m.id)).toList();
+    final nextSets = current.modifierSets.map((ms) {
+      final filteredMIds =
+          ms.modifierIds.where((id) => !drop.contains(id)).toList();
+      final filteredInline =
+          ms.inlineModifiers.where((m) => !drop.contains(m.id)).toList();
+      return ModifierSetModel(
+        id: ms.id,
+        businessId: ms.businessId,
+        name: ms.name,
+        minSelection: ms.minSelection,
+        maxSelection: ms.maxSelection,
+        status: ms.status,
+        displayOrder: ms.displayOrder,
+        productIds: ms.productIds,
+        modifierIds: List<int>.unmodifiable(filteredMIds),
+        inlineModifiers: List<ModifierModel>.unmodifiable(filteredInline),
+        updatedAt: ms.updatedAt,
+      );
+    }).toList();
+    _byBusiness[businessId] = CachedCatalog(
+      products: current.products,
+      categories: current.categories,
+      modifiers: List<ModifierModel>.unmodifiable(nextMods),
+      modifierSets: List<ModifierSetModel>.unmodifiable(nextSets),
+      syncedAt: current.syncedAt,
+    );
+  }
+
+  @override
+  Future<void> upsertModifierSets(
+    String businessId,
+    List<ModifierSetModel> modifierSets,
+  ) async {
+    if (modifierSets.isEmpty) return;
+    final current = await read(businessId);
+    final byId = {for (final s in current.modifierSets) s.id: s};
+    for (final s in modifierSets) {
+      byId[s.id] = s;
+    }
+    _byBusiness[businessId] = CachedCatalog(
+      products: current.products,
+      categories: current.categories,
+      modifiers: current.modifiers,
+      modifierSets: List<ModifierSetModel>.unmodifiable(byId.values),
+      syncedAt: current.syncedAt,
+    );
+  }
+
+  @override
+  Future<void> removeModifierSets(String businessId, List<int> ids) async {
+    if (ids.isEmpty) return;
+    final current = await read(businessId);
+    final drop = ids.toSet();
+    _byBusiness[businessId] = CachedCatalog(
+      products: current.products,
+      categories: current.categories,
+      modifiers: current.modifiers,
+      modifierSets: List<ModifierSetModel>.unmodifiable(
+        current.modifierSets.where((s) => !drop.contains(s.id)),
+      ),
+      syncedAt: current.syncedAt,
     );
   }
 
@@ -168,8 +232,10 @@ class InMemoryProductCache implements ProductCache {
       byId[p.id] = p;
     }
     _byBusiness[businessId] = CachedCatalog(
-      products: List.unmodifiable(byId.values),
+      products: List<ProductModel>.unmodifiable(byId.values),
       categories: current.categories,
+      modifiers: current.modifiers,
+      modifierSets: current.modifierSets,
       syncedAt: syncedAt ?? current.syncedAt,
     );
   }
@@ -180,10 +246,12 @@ class InMemoryProductCache implements ProductCache {
     final current = await read(businessId);
     final drop = ids.toSet();
     _byBusiness[businessId] = CachedCatalog(
-      products: List.unmodifiable(
+      products: List<ProductModel>.unmodifiable(
         current.products.where((p) => !drop.contains(p.id)),
       ),
       categories: current.categories,
+      modifiers: current.modifiers,
+      modifierSets: current.modifierSets,
       syncedAt: current.syncedAt,
     );
   }
@@ -201,7 +269,9 @@ class InMemoryProductCache implements ProductCache {
     }
     _byBusiness[businessId] = CachedCatalog(
       products: current.products,
-      categories: List.unmodifiable(byId.values),
+      categories: List<CategoryModel>.unmodifiable(byId.values),
+      modifiers: current.modifiers,
+      modifierSets: current.modifierSets,
       syncedAt: current.syncedAt,
     );
   }
@@ -213,9 +283,11 @@ class InMemoryProductCache implements ProductCache {
     final drop = ids.toSet();
     _byBusiness[businessId] = CachedCatalog(
       products: current.products,
-      categories: List.unmodifiable(
+      categories: List<CategoryModel>.unmodifiable(
         current.categories.where((c) => !drop.contains(c.id)),
       ),
+      modifiers: current.modifiers,
+      modifierSets: current.modifierSets,
       syncedAt: current.syncedAt,
     );
   }

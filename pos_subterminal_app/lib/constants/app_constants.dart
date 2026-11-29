@@ -19,6 +19,9 @@ class AppConstants {
 
   static const String loginEndpoint = '/api/auth/login';
   static const String terminalsEndpoint = '/api/terminals';
+  static const String syncSettingsEndpoint = '/api/settings/sync';
+
+  static const String currencySymbol = '₹';
 
   static const Map<String, String> apiHeaders = {
     'ngrok-skip-browser-warning': 'true',
@@ -59,6 +62,22 @@ class AppConstants {
   static const Color amber = Color(0xFFD97706);
   static const Color amberLight = Color(0xFFFEF3C7);
 
+  // Aliases matching POS Front-End naming for shared widgets/utilities.
+  static const Color posGreen = green;
+  static const Color posGreenDark = greenDark;
+  static const Color posGreenLight = greenLight;
+  static const Color posGreenBorder = greenBorder;
+  static const Color posBackground = background;
+  static const Color posSurface = surface;
+  static const Color posBorder = border;
+  static const Color posBorderMedium = borderMedium;
+  static const Color posTextDark = textDark;
+  static const Color posTextMedium = textMedium;
+  static const Color posTextLight = textLight;
+  static const Color posRed = red;
+  static const Color posRedLight = redLight;
+  static const Color posOrange = orange;
+
   // ── Helpers ──────────────────────────────────────
   static double parseDouble(dynamic val, [double defaultValue = 0.0]) {
     if (val == null) return defaultValue;
@@ -71,6 +90,40 @@ class AppConstants {
     if (val is int) return val;
     if (val is num) return val.toInt();
     return int.tryParse(val.toString()) ?? defaultValue;
+  }
+
+  /// Resolves an image path or URL into a reachable network URL using [baseUrl].
+  /// Matches POS Front-End's AppConstants.resolveImageUrl behavior cleanly.
+  static String? resolveImageUrl(String? url) {
+    if (url == null) return null;
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return null;
+
+    final uploadsIdx = trimmed.indexOf('/uploads/');
+    if (uploadsIdx != -1) {
+      final uploadPath = trimmed.substring(uploadsIdx);
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase$uploadPath';
+    }
+
+    if (trimmed.startsWith('uploads/')) {
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase/$trimmed';
+    }
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$cleanBase$cleanPath';
   }
 
   /// Money, formatted the way the receipts and the tablet POS do.

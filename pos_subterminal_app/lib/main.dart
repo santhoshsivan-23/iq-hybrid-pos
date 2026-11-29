@@ -10,8 +10,13 @@ import 'services/auth_service.dart';
 import 'services/pos_service.dart';
 import 'state/product_catalog.dart';
 
+import 'services/image_sync_service.dart';
+import 'services/settings_service.dart';
+import 'state/floor_plan_state.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ImageSyncService.instance.initialize();
 
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   final terminal = await PosService.instance.loadStoredTerminal();
@@ -31,12 +36,15 @@ Future<void> main() async {
       initialRoute = '/terminal';
     } else {
       initialRoute = '/home';
+      await SettingsService.instance.ensureMultiTaxCacheLoaded();
 
       // Deliberately not awaited. The stored catalogue is read while the first
       // frame is drawn, so the first table a waiter opens shows a menu instead of
       // a spinner — but a slow disk, or an empty cache that has to download 5,000
       // products over the restaurant's wifi, must never stand between a waiter
       // and a running app.
+      unawaited(SettingsService.instance.syncSettings());
+      unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
       unawaited(ProductCatalog.instance.ensureLoaded());
     }
   }

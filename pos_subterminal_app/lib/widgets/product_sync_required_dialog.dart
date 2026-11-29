@@ -11,56 +11,167 @@ enum SubTerminalSyncGateResult {
   cancelled,
 }
 
-Future<SubTerminalSyncGateResult> checkSubTerminalProductSync(
+typedef ProductSyncGateResult = SubTerminalSyncGateResult;
+
+/// Alias matching POS Front-End naming for checkout / order-placement sync checks.
+Future<SubTerminalSyncGateResult> checkProductSyncBeforeProceeding(
   BuildContext context, {
+  String actionTitle = 'Update Required',
   int? pendingCount,
   String? message,
+  List<int>? pendingProductIds,
+  List<int>? pendingModifierIds,
+  List<int>? pendingModifierSetIds,
+  bool hasModifierChanges = false,
+  bool forcePrompt = false,
+}) =>
+    checkSubTerminalProductSync(
+      context,
+      actionTitle: actionTitle,
+      pendingCount: pendingCount,
+      message: message,
+      pendingProductIds: pendingProductIds,
+      pendingModifierIds: pendingModifierIds,
+      pendingModifierSetIds: pendingModifierSetIds,
+      hasModifierChanges: hasModifierChanges,
+      forcePrompt: forcePrompt,
+    );
+
+/// Checks if the Admin Panel pushed Product, Modifier, or Modifier Set updates
+/// for this terminal/business. When [forcePrompt] is false, queries
+/// `/api/products/sync-status` first (including Cash Register open status and
+/// connectivity checks). If updates are pending, presents the Update Product
+/// confirmation dialog and performs targeted/delta sync before proceeding.
+Future<SubTerminalSyncGateResult> checkSubTerminalProductSync(
+  BuildContext context, {
+  String? actionTitle,
+  int? pendingCount,
+  String? message,
+  List<int>? pendingProductIds,
+  List<int>? pendingModifierIds,
+  List<int>? pendingModifierSetIds,
+  bool hasModifierChanges = false,
   bool forcePrompt = false,
 }) async {
-  int count = pendingCount ?? 0;
-  String? promptMessage = message;
+  var resolvedCount = pendingCount ?? 0;
+  var resolvedMessage = message;
+  var resolvedProductIds = pendingProductIds ?? const <int>[];
+  var resolvedModifierIds = pendingModifierIds ?? const <int>[];
+  var resolvedModifierSetIds = pendingModifierSetIds ?? const <int>[];
+  var resolvedHasModifierChanges = hasModifierChanges ||
+      resolvedModifierIds.isNotEmpty ||
+      resolvedModifierSetIds.isNotEmpty;
 
   if (!forcePrompt) {
-    final status = await PosService.instance.checkProductSyncStatus();
-    if (status['sync_required'] != true) {
+    final status = await PosService.instance.checkSyncStatus();
+    if (!context.mounted) return SubTerminalSyncGateResult.cancelled;
+
+    if (!status.reachable) {
+      final isOffline = status.failureReason == 'offline';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isOffline
+                ? 'Cannot verify menu updates right now because you appear offline.'
+                : 'Unable to check menu sync status with server. Please retry.',
+          ),
+          backgroundColor: AppConstants.orange,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return SubTerminalSyncGateResult.cancelled;
+    }
+
+    if (!status.isRegisterOpen) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Cash register is closed for this terminal. Re-open the shift before placing orders.',
+          ),
+          backgroundColor: AppConstants.red,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return SubTerminalSyncGateResult.cancelled;
+    }
+
+    if (!status.syncRequired) {
       return SubTerminalSyncGateResult.upToDate;
     }
-    count = int.tryParse('${status['pending_count'] ?? 0}') ?? 0;
-    promptMessage = status['message']?.toString();
+
+    resolvedCount = status.pendingCount;
+    resolvedMessage ??= status.message;
+    if (status.pendingProductIds.isNotEmpty) {
+      resolvedProductIds = status.pendingProductIds;
+    }
+    if (status.pendingModifierIds.isNotEmpty) {
+      resolvedModifierIds = status.pendingModifierIds;
+    }
+    if (status.pendingModifierSetIds.isNotEmpty) {
+      resolvedModifierSetIds = status.pendingModifierSetIds;
+    }
+    resolvedHasModifierChanges = resolvedHasModifierChanges ||
+        resolvedModifierIds.isNotEmpty ||
+        resolvedModifierSetIds.isNotEmpty;
   }
 
   if (!context.mounted) return SubTerminalSyncGateResult.cancelled;
 
-  final updated = await showDialog<bool>(
+  final didSync = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _SubTerminalProductSyncDialog(
-      pendingCount: count,
-      message: promptMessage,
+    builder: (ctx) => ProductSyncRequiredDialog(
+      title: actionTitle ?? 'Product Updates Available',
+      message: resolvedMessage ??
+          'Products or modifiers were updated in the Admin Panel. Update your menu before continuing.',
+      pendingCount: resolvedCount,
+      pendingProductIds: resolvedProductIds,
+      pendingModifierIds: resolvedModifierIds,
+      pendingModifierSetIds: resolvedModifierSetIds,
+      hasModifierChanges: resolvedHasModifierChanges,
     ),
   );
 
-  return updated == true
-      ? SubTerminalSyncGateResult.synced
-      : SubTerminalSyncGateResult.cancelled;
+  if (didSync == true) {
+    if (context.mounted) {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (_) => const ProductUpdateSuccessDialog(),
+      );
+    }
+    return SubTerminalSyncGateResult.synced;
+  }
+  return SubTerminalSyncGateResult.cancelled;
 }
 
-class _SubTerminalProductSyncDialog extends StatefulWidget {
+class ProductSyncRequiredDialog extends StatefulWidget {
+  final String title;
+  final String message;
   final int pendingCount;
-  final String? message;
+  final List<int> pendingProductIds;
+  final List<int> pendingModifierIds;
+  final List<int> pendingModifierSetIds;
+  final bool hasModifierChanges;
 
-  const _SubTerminalProductSyncDialog({
+  const ProductSyncRequiredDialog({
+    super.key,
+    required this.title,
+    required this.message,
     this.pendingCount = 0,
-    this.message,
+    this.pendingProductIds = const [],
+    this.pendingModifierIds = const [],
+    this.pendingModifierSetIds = const [],
+    this.hasModifierChanges = false,
   });
 
   @override
-  State<_SubTerminalProductSyncDialog> createState() =>
-      _SubTerminalProductSyncDialogState();
+  State<ProductSyncRequiredDialog> createState() =>
+      _ProductSyncRequiredDialogState();
 }
 
-class _SubTerminalProductSyncDialogState
-    extends State<_SubTerminalProductSyncDialog> {
+class _ProductSyncRequiredDialogState
+    extends State<ProductSyncRequiredDialog> {
   bool _syncing = false;
   String? _error;
 
@@ -71,102 +182,143 @@ class _SubTerminalProductSyncDialogState
       _error = null;
     });
 
-    final ok = await ProductCatalog.instance.refresh();
-    if (!mounted) return;
+    final catalog = ProductCatalog.instance;
+    final hasModOrSetChanges = widget.hasModifierChanges ||
+        widget.pendingModifierIds.isNotEmpty ||
+        widget.pendingModifierSetIds.isNotEmpty;
 
+    bool ok;
+    if (!hasModOrSetChanges && widget.pendingProductIds.isNotEmpty) {
+      ok = await catalog.syncUpdatedProducts(widget.pendingProductIds);
+    } else if (widget.pendingProductIds.isNotEmpty ||
+        widget.pendingModifierIds.isNotEmpty ||
+        widget.pendingModifierSetIds.isNotEmpty) {
+      ok = await catalog.syncUpdatedProducts(
+        widget.pendingProductIds,
+        modifierIds: widget.pendingModifierIds,
+        modifierSetIds: widget.pendingModifierSetIds,
+        syncModifiersToo: hasModOrSetChanges,
+      );
+    } else {
+      ok = await catalog.syncPendingUpdates();
+    }
+
+    if (!mounted) return;
     if (ok) {
       Navigator.of(context).pop(true);
     } else {
       setState(() {
         _syncing = false;
-        _error = ProductCatalog.instance.lastError ??
-            'Failed to synchronize products. Please try again.';
+        _error = catalog.lastError ??
+            'Could not synchronize updates. Check network and retry.';
       });
     }
   }
 
+  List<String> _buildSummaryChips() {
+    final chips = <String>[];
+    if (widget.pendingProductIds.isNotEmpty) {
+      chips.add(
+        '${widget.pendingProductIds.length} product(s)',
+      );
+    }
+    if (widget.pendingModifierIds.isNotEmpty) {
+      chips.add(
+        '${widget.pendingModifierIds.length} modifier(s)',
+      );
+    }
+    if (widget.pendingModifierSetIds.isNotEmpty) {
+      chips.add(
+        '${widget.pendingModifierSetIds.length} modifier set(s)',
+      );
+    }
+    if (chips.isEmpty && widget.pendingCount > 0) {
+      chips.add('${widget.pendingCount} pending update(s)');
+    }
+    return chips;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final badgeText = widget.pendingCount > 0
-        ? '${widget.pendingCount} ${widget.pendingCount == 1 ? 'update' : 'updates'} pending'
-        : 'Updates pending';
+    final chips = _buildSummaryChips();
 
     return AlertDialog(
-      backgroundColor: Colors.white,
-      surfaceTintColor: Colors.white,
+      backgroundColor: AppConstants.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       title: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 42,
-            height: 42,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(
-              color: const Color(0xFFEFF9EF),
-              borderRadius: BorderRadius.circular(11),
-              border: Border.all(color: const Color(0xFFBEF2BC)),
+              color: const Color(0xFFFFF7ED),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: const Icon(
-              Icons.sync_rounded,
-              color: AppConstants.green,
-              size: 22,
+              Icons.sync_problem_rounded,
+              color: AppConstants.orange,
+              size: 20,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 11),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Product Synchronization Required',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 15.5,
-                    color: AppConstants.textDark,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF7ED),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFFED7AA)),
-                  ),
-                  child: Text(
-                    badgeText,
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFFB45309),
-                    ),
-                  ),
-                ),
-              ],
+            child: Text(
+              widget.title,
+              style: GoogleFonts.inter(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.textDark,
+              ),
             ),
           ),
         ],
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            widget.message?.trim().isNotEmpty == true
-                ? widget.message!
-                : 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+            widget.message,
             style: GoogleFonts.inter(
               fontSize: 13.5,
+              color: AppConstants.textMedium,
               height: 1.45,
-              color: const Color(0xFF4B5563),
             ),
           ),
+          if (chips.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final label in chips)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      label,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFD97706),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           if (_error != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Text(
               _error!,
               style: GoogleFonts.inter(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
                 color: AppConstants.red,
               ),
@@ -175,9 +327,12 @@ class _SubTerminalProductSyncDialogState
         ],
       ),
       actions: [
-        OutlinedButton(
+        TextButton(
           onPressed: _syncing ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          child: Text(
+            'Cancel',
+            style: GoogleFonts.inter(color: AppConstants.textMedium),
+          ),
         ),
         ElevatedButton.icon(
           key: const Key('subterminal_sync_update_btn'),
@@ -192,11 +347,69 @@ class _SubTerminalProductSyncDialogState
                   ),
                 )
               : const Icon(Icons.refresh_rounded, size: 17, color: Colors.white),
-          label: Text(_syncing ? 'Updating…' : 'Update Products'),
+          label: Text(_syncing ? 'Updating…' : 'Update Product'),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppConstants.green,
             foregroundColor: Colors.white,
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class ProductUpdateSuccessDialog extends StatelessWidget {
+  const ProductUpdateSuccessDialog({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppConstants.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: AppConstants.greenLight,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              Icons.check_circle_rounded,
+              color: AppConstants.greenDark,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              'Menu Updated',
+              style: GoogleFonts.inter(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.textDark,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Text(
+        'Updated products and modifiers have been synced and applied to your cart.',
+        style: GoogleFonts.inter(
+          fontSize: 13.5,
+          color: AppConstants.textMedium,
+          height: 1.45,
+        ),
+      ),
+      actions: [
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppConstants.green,
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Continue'),
         ),
       ],
     );
