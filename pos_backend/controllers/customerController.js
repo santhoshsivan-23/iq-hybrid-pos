@@ -11,6 +11,7 @@ const {
   getSettingValue,
   getBusinessCustomerSettings,
 } = require('../utils/customerSettingsHelper');
+const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_key_2026';
 
@@ -1088,7 +1089,8 @@ async function getCustomerOrders(req, res) {
       const orderIds = orders.map((o) => o.id);
       const placeholders = orderIds.map(() => '?').join(',');
       const [itemRows] = await db.execute(
-        `SELECT id, order_id, product_id, product_name, quantity, price, total
+        `SELECT id, order_id, product_id, product_name, quantity, price, total,
+                product_type, base_price, modifiers_total, combo_items_json
          FROM order_items
          WHERE order_id IN (${placeholders})
          ORDER BY id ASC`,
@@ -1102,6 +1104,10 @@ async function getCustomerOrders(req, res) {
           id: item.id,
           product_id: item.product_id,
           product_name: item.product_name,
+          product_type: item.product_type || 'normal',
+          base_price: item.base_price != null ? parseFloat(item.base_price) : parseFloat(item.price || 0),
+          modifiers_total: parseFloat(item.modifiers_total || 0),
+          combo_items_json: item.combo_items_json || null,
           quantity: parseInt(item.quantity, 10) || 1,
           price: parseFloat(item.price || 0),
           total: parseFloat(item.total || 0),
@@ -1117,6 +1123,8 @@ async function getCustomerOrders(req, res) {
         ord.grand_total = parseFloat(ord.grand_total || ord.payable_amount || 0);
         ord.payable_amount = parseFloat(ord.payable_amount || ord.grand_total || 0);
       }
+
+      await attachOrderItemModifiersAndCombos(db, orders);
     }
 
     return res.status(200).json({

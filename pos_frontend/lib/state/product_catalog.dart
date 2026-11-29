@@ -370,12 +370,33 @@ class ProductCatalog extends ChangeNotifier {
 
           // Reload from SQLite cache to preserve all other products
           final cached = await repository.loadFromCache(bizId);
-          if (cached.isNotEmpty) {
+          final baseProducts = cached.isNotEmpty ? cached.products : _products;
+          final baseCategories =
+              cached.isNotEmpty ? cached.categories : _categories;
+          final baseModifiers =
+              cached.isNotEmpty ? cached.modifiers : _modifiers;
+          final baseModifierSets =
+              cached.isNotEmpty ? cached.modifierSets : _modifierSets;
+
+          final reconciled = _reconcileModifierSetsFromProducts(
+            products: enriched,
+            baseModifiers: baseModifiers,
+            baseModifierSets: baseModifierSets,
+            unlinkMissingForProducts: true,
+          );
+          for (final m in reconciled.touchedModifiers) {
+            await repository.saveModifier(bizId, m);
+          }
+          for (final ms in reconciled.touchedSets) {
+            await repository.saveModifierSet(bizId, ms);
+          }
+
+          if (baseProducts.isNotEmpty) {
             _publish(
-              products: cached.products,
-              categories: cached.categories,
-              modifiers: cached.modifiers,
-              modifierSets: cached.modifierSets,
+              products: baseProducts,
+              categories: baseCategories,
+              modifiers: reconciled.modifiers,
+              modifierSets: reconciled.modifierSets,
               syncedAt: DateTime.now(),
             );
           }
@@ -397,6 +418,112 @@ class ProductCatalog extends ChangeNotifier {
 
     // Fallback to incremental delta sync (which also syncs only changed products and images)
     return syncPendingUpdates();
+  }
+
+  ({
+    List<ModifierModel> modifiers,
+    List<ModifierSetModel> modifierSets,
+    List<ModifierModel> touchedModifiers,
+    List<ModifierSetModel> touchedSets,
+  }) _reconcileModifierSetsFromProducts({
+    required List<ProductModel> products,
+    required List<ModifierModel> baseModifiers,
+    required List<ModifierSetModel> baseModifierSets,
+    bool unlinkMissingForProducts = false,
+  }) {
+    final modsById = <int, ModifierModel>{for (final m in baseModifiers) m.id: m};
+    final setsById = <int, ModifierSetModel>{
+      for (final s in baseModifierSets) s.id: s,
+    };
+    final touchedMods = <int, ModifierModel>{};
+    final touchedSets = <int, ModifierSetModel>{};
+
+    for (final product in products) {
+      final incomingSetIds = <int>{};
+      for (final incomingSet in product.modifierSets) {
+        if (incomingSet.id <= 0) continue;
+        incomingSetIds.add(incomingSet.id);
+
+        for (final inlineMod in incomingSet.inlineModifiers) {
+          if (inlineMod.id > 0) {
+            modsById[inlineMod.id] = inlineMod;
+            touchedMods[inlineMod.id] = inlineMod;
+          }
+        }
+
+        final prev = setsById[incomingSet.id];
+        final mergedProductIds = <int>{
+          ...?prev?.productIds,
+          ...incomingSet.productIds,
+          if (product.id > 0) product.id,
+        }.toList(growable: false);
+
+        final mergedModifierIds = incomingSet.modifierIds.isNotEmpty
+            ? incomingSet.modifierIds
+            : (incomingSet.inlineModifiers.isNotEmpty
+                ? incomingSet.inlineModifiers
+                    .where((m) => m.id > 0)
+                    .map((m) => m.id)
+                    .toList(growable: false)
+                : (prev?.modifierIds ?? const <int>[]));
+
+        final mergedInlineMods = incomingSet.inlineModifiers.isNotEmpty
+            ? incomingSet.inlineModifiers
+            : (prev?.inlineModifiers ?? const <ModifierModel>[]);
+
+        final updatedSet = ModifierSetModel(
+          id: incomingSet.id,
+          businessId: incomingSet.businessId ?? prev?.businessId,
+          name: incomingSet.name.isNotEmpty
+              ? incomingSet.name
+              : (prev?.name ?? ''),
+          minSelection: incomingSet.minSelection,
+          maxSelection: incomingSet.maxSelection,
+          status: incomingSet.status,
+          displayOrder: incomingSet.displayOrder,
+          productIds: List<int>.unmodifiable(mergedProductIds),
+          modifierIds: List<int>.unmodifiable(mergedModifierIds),
+          inlineModifiers: List<ModifierModel>.unmodifiable(mergedInlineMods),
+          updatedAt: incomingSet.updatedAt ?? prev?.updatedAt,
+        );
+        setsById[updatedSet.id] = updatedSet;
+        touchedSets[updatedSet.id] = updatedSet;
+      }
+
+      if (unlinkMissingForProducts && product.id > 0) {
+        for (final existing in setsById.values.toList(growable: false)) {
+          if (!existing.productIds.contains(product.id) ||
+              incomingSetIds.contains(existing.id)) {
+            continue;
+          }
+          final nextProductIds = existing.productIds
+              .where((id) => id != product.id)
+              .toList(growable: false);
+          final unlinked = ModifierSetModel(
+            id: existing.id,
+            businessId: existing.businessId,
+            name: existing.name,
+            minSelection: existing.minSelection,
+            maxSelection: existing.maxSelection,
+            status: existing.status,
+            displayOrder: existing.displayOrder,
+            productIds: List<int>.unmodifiable(nextProductIds),
+            modifierIds: existing.modifierIds,
+            inlineModifiers: existing.inlineModifiers,
+            updatedAt: existing.updatedAt,
+          );
+          setsById[unlinked.id] = unlinked;
+          touchedSets[unlinked.id] = unlinked;
+        }
+      }
+    }
+
+    return (
+      modifiers: modsById.values.toList(growable: false),
+      modifierSets: setsById.values.toList(growable: false),
+      touchedModifiers: touchedMods.values.toList(growable: false),
+      touchedSets: touchedSets.values.toList(growable: false),
+    );
   }
 
   Future<bool> _sync({bool forceFull = false}) async {
@@ -547,7 +674,19 @@ class ProductCatalog extends ChangeNotifier {
 
     final byId = {for (final p in _products) p.id: p};
     byId[immediateProduct.id] = immediateProduct;
-    _republish(products: byId.values.toList(growable: false));
+    final reconciledMods = immediateProduct.modifierSets.isNotEmpty
+        ? _reconcileModifierSetsFromProducts(
+            products: [immediateProduct],
+            baseModifiers: _modifiers,
+            baseModifierSets: _modifierSets,
+            unlinkMissingForProducts: false,
+          )
+        : null;
+    _republish(
+      products: byId.values.toList(growable: false),
+      modifiers: reconciledMods?.modifiers,
+      modifierSets: reconciledMods?.modifierSets,
+    );
 
     final persisted = await repository.saveProduct(
       _businessId,
@@ -556,6 +695,14 @@ class ProductCatalog extends ChangeNotifier {
       previousImageUrl: prevUrl,
       syncImage: !hasValidExistingFile,
     );
+    if (reconciledMods != null) {
+      for (final m in reconciledMods.touchedModifiers) {
+        await repository.saveModifier(_businessId, m);
+      }
+      for (final ms in reconciledMods.touchedSets) {
+        await repository.saveModifierSet(_businessId, ms);
+      }
+    }
 
     // If image sync generated a new local path (or cleared a removed one) and
     // the product is still present in memory, republish so UI switches directly

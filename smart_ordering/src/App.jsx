@@ -24,7 +24,8 @@ import {
 } from './api/api';
 
 // Calculation Utilities (exact parity with POS OrderPricing)
-import { calculateCartTotals } from './utils/pricing';
+import { calculateCartTotals, round2 } from './utils/pricing';
+import { buildCartSignature, buildOrderItemPayload } from './utils/modifierSelection';
 
 // Socket (Smart Ordering real-time — only active when Delivery module is enabled)
 import {
@@ -1193,36 +1194,86 @@ useEffect(() => {
 
 // ── 7. Cart & Order Handlers ───────────────────────────
 
-const handleAddToCart = (product, modifiers = []) => {
+const handleAddToCart = (product, selectionOrModifiers = null) => {
   const isCombo = product.product_type === 'combo';
-  const modifierTotal = modifiers.reduce((acc, m) => acc + (parseFloat(m.price) || 0), 0);
-  const unitPrice = parseFloat((parseFloat(product.price) + modifierTotal).toFixed(2));
-  const modKey = modifiers.map((m) => m.id).sort().join('-');
-  const cartKey = `${product.id}_${modKey}_${isCombo ? 'combo' : 'item'}`;
+  let modifierEntries = [];
+  let comboSelections = [];
+  let legacyModifiers = [];
+  let addQty = 1;
+
+  if (Array.isArray(selectionOrModifiers)) {
+    legacyModifiers = selectionOrModifiers;
+  } else if (selectionOrModifiers && typeof selectionOrModifiers === 'object') {
+    modifierEntries = Array.isArray(selectionOrModifiers.modifierEntries)
+      ? selectionOrModifiers.modifierEntries
+      : [];
+    comboSelections = Array.isArray(selectionOrModifiers.comboSelections)
+      ? selectionOrModifiers.comboSelections
+      : [];
+    legacyModifiers = Array.isArray(selectionOrModifiers.legacyModifiers)
+      ? selectionOrModifiers.legacyModifiers
+      : [];
+    addQty = Math.max(1, parseInt(selectionOrModifiers.quantity, 10) || 1);
+  }
+
+  let modifiersTotal = 0;
+  if (comboSelections.length > 0) {
+    for (const ci of comboSelections) {
+      for (const m of ci.modifiers || []) {
+        modifiersTotal += (parseFloat(m.unit_price) || 0) * (parseInt(m.quantity, 10) || 1);
+      }
+    }
+  } else if (modifierEntries.length > 0) {
+    for (const m of modifierEntries) {
+      modifiersTotal += (parseFloat(m.unit_price) || 0) * (parseInt(m.quantity, 10) || 1);
+    }
+  } else if (legacyModifiers.length > 0) {
+    for (const m of legacyModifiers) {
+      modifiersTotal += parseFloat(m.price) || 0;
+    }
+  }
+  modifiersTotal = round2(modifiersTotal);
+
+  const basePrice = round2(parseFloat(product.price) || 0);
+  const unitPrice = round2(basePrice + modifiersTotal);
+  const cartKey = buildCartSignature({
+    product,
+    unitPrice,
+    modifierEntries,
+    comboSelections,
+    legacyModifiers,
+  });
 
   setCart((prev) => {
     const existingIndex = prev.findIndex((item) => item.cartKey === cartKey);
     if (existingIndex !== -1) {
       const updated = [...prev];
-      updated[existingIndex].quantity += 1;
-      updated[existingIndex].total = parseFloat((updated[existingIndex].quantity * updated[existingIndex].unitPrice).toFixed(2));
+      const nextQty = updated[existingIndex].quantity + addQty;
+      updated[existingIndex] = {
+        ...updated[existingIndex],
+        quantity: nextQty,
+        total: round2(nextQty * updated[existingIndex].unitPrice),
+      };
       return updated;
-    } else {
-      return [
-        ...prev,
-        {
-          cartKey,
-          product_id: product.id,
-          product_name: product.name,
-          product_type: product.product_type || 'normal',
-          unitPrice,
-          quantity: 1,
-          total: unitPrice,
-          modifiers,
-          combo_items: product.combo_items || [],
-        },
-      ];
     }
+    return [
+      ...prev,
+      {
+        cartKey,
+        product_id: product.id,
+        product_name: product.name,
+        product_type: product.product_type || (isCombo ? 'combo' : 'normal'),
+        base_price: basePrice,
+        modifiersTotal,
+        unitPrice,
+        quantity: addQty,
+        total: round2(unitPrice * addQty),
+        modifier_entries: modifierEntries,
+        combo_selections: comboSelections,
+        modifiers: legacyModifiers,
+        combo_items: product.combo_items || [],
+      },
+    ];
   });
 };
 
@@ -1300,29 +1351,7 @@ const handlePlaceOrder = async (overridePaymentMethod) => {
   setOrderError('');
 
   try {
-    const orderItemsPayload = cart.map((item) => {
-      let displayName = item.product_name;
-      if (item.modifiers && item.modifiers.length > 0) {
-        const countMap = new Map();
-        for (const m of item.modifiers) {
-          countMap.set(m.name, (countMap.get(m.name) || 0) + 1);
-        }
-        const modText = Array.from(countMap.entries())
-          .map(([name, count]) => (count > 1 ? `${name} (x${count})` : name))
-          .join(', ');
-        displayName += ` (${modText})`;
-      } else if (item.product_type === 'combo' && item.combo_items && item.combo_items.length > 0) {
-        displayName += ` [Combo: ${item.combo_items.map((ci) => ci.name).join(', ')}]`;
-      }
-
-      return {
-        product_id: item.product_id,
-        product_name: displayName,
-        quantity: item.quantity,
-        price: item.unitPrice,
-        total: item.total,
-      };
-    });
+    const orderItemsPayload = cart.map((item) => buildOrderItemPayload(item));
 
     // ── Takeaway & Static QR Flow: POS Quick Sale Completion ──
     if (usesTakeawayPayment) {

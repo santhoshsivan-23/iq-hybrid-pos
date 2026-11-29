@@ -18,6 +18,8 @@ import {
   HiChevronUp,
 } from 'react-icons/hi2';
 import { fetchCustomerOrders } from '../api/api';
+import OrderCustomizationLines from '../components/OrderCustomizationLines';
+import { extractOrderItemDisplay } from '../utils/modifierSelection';
 
 /**
  * Format order timestamp cleanly
@@ -488,17 +490,23 @@ export default function OrdersView({
                 <div className="order-card-items-wrap">
                   {hasItems ? (
                     <>
-                      {displayItems.map((item, idx) => (
+                      {displayItems.map((item, idx) => {
+                        const { mainName } = extractOrderItemDisplay(item);
+                        return (
                         <div key={item.id || idx} className="order-card-item-row">
-                          <div className="order-item-title-grp">
+                          <div className="order-item-title-grp" style={{ alignItems: 'flex-start' }}>
                             <span className="order-item-qty-tag">{item.quantity}×</span>
-                            <span className="order-item-product-name">{item.product_name}</span>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <span className="order-item-product-name">{mainName}</span>
+                              <OrderCustomizationLines item={item} compact />
+                            </div>
                           </div>
                           <span className="order-item-price-val">
                             ₹{parseFloat(item.total || (item.price * item.quantity) || 0).toFixed(2)}
                           </span>
                         </div>
-                      ))}
+                        );
+                      })}
 
                       {items.length > 3 && (
                         <button

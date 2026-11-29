@@ -812,4 +812,202 @@ void main() {
     await tester.pumpAndSettle();
     expect(deletedPaths, contains('/api/modifier-sets/401'));
   });
+
+  test('ProductCatalog.syncUpdatedProducts reconciles inline modifier_sets with zero extra HTTP calls', () async {
+    const term = TerminalModel(
+      id: 9,
+      businessId: 'B1',
+      terminalName: 'Counter',
+      terminalCode: 'POS-9',
+      terminalType: 'Primary',
+      status: 'Active',
+    );
+    SharedPreferences.setMockInitialValues({
+      'business_id': 'B1',
+      AppConstants.prefTerminal: term.toJsonString(),
+    });
+    await TerminalService.instance.loadStoredTerminal();
+    final memCache = InMemoryProductCache();
+    ProductRepository.instance.cache = memCache;
+    ProductCatalog.instance.resolveBusinessId = () async => 'B1';
+    await ProductCatalog.instance.resetForTests();
+
+    final oldProd = _normalProduct(1, 'Old Plain Item', 5.0);
+    final oldPizza = _normalProduct(2, 'Old Pizza', 10.0);
+    const unlinkedSet = ModifierSetModel(
+      id: 10,
+      name: 'Pizza Toppings',
+      minSelection: 0,
+      maxSelection: 2,
+      status: 'Active',
+      productIds: [],
+      modifierIds: [201],
+      inlineModifiers: [
+        ModifierModel(id: 201, name: 'Olives', price: 1.5, status: 'Active'),
+      ],
+    );
+
+    await memCache.replaceCatalog(
+      businessId: 'B1',
+      products: [oldProd, oldPizza],
+      categories: [CategoryModel(id: 1, name: 'Food')],
+      modifiers: const [ModifierModel(id: 201, name: 'Olives', price: 1.5)],
+      modifierSets: [unlinkedSet],
+      syncedAt: DateTime.now(),
+    );
+    await ProductCatalog.instance.ensureLoaded();
+
+    final requestedPaths = <String>[];
+    ProductService.instance.client = MockClient((req) async {
+      requestedPaths.add(req.url.path);
+      if (req.url.path == '/api/products/2') {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'product': {
+              'id': 2,
+              'name': 'Synced Truffle Pizza',
+              'price': 14.0,
+              'category_id': 1,
+              'category_name': 'Food',
+              'status': 'Active',
+              'product_type': 'normal',
+              'updated_at': '2026-11-29T18:00:00Z',
+              'modifier_sets': [
+                {
+                  'id': 10,
+                  'name': 'Pizza Toppings',
+                  'min_selection': 1,
+                  'max_selection': 3,
+                  'status': 'Active',
+                  'product_ids': [2],
+                  'modifier_ids': [201, 202],
+                  'modifiers': [
+                    {'id': 201, 'name': 'Olives', 'price': 1.5, 'status': 'Active'},
+                    {'id': 202, 'name': 'Burrata', 'price': 3.0, 'status': 'Active'},
+                  ],
+                },
+              ],
+            },
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/api/products/sync-ack')) {
+        return http.Response(jsonEncode({'success': true}), 200);
+      }
+      return http.Response(jsonEncode({'success': false}), 404);
+    });
+
+    final ok = await ProductCatalog.instance.syncUpdatedProducts([2]);
+    expect(ok, isTrue);
+    expect(requestedPaths, ['/api/products/2', '/api/products/sync-ack']);
+
+    final syncedPizza = ProductCatalog.instance.productById(2)!;
+    expect(syncedPizza.name, 'Synced Truffle Pizza');
+    final resolved = ProductCatalog.instance.getModifierSetsForProduct(syncedPizza);
+    expect(resolved, hasLength(1));
+    expect(resolved.first.name, 'Pizza Toppings');
+    expect(resolved.first.modifiers.map((m) => m.name).toList(), ['Olives', 'Burrata']);
+    expect(ProductCatalog.instance.getModifierSetsForProduct(oldProd), isEmpty);
+
+    await ProductCatalog.instance.resetForTests();
+    await TerminalService.instance.clearTerminal();
+    ProductService.instance.client = http.Client();
+  });
+
+  testWidgets('InventoryScreen surfaces newest synced products on page 1 with exact assigned modifiers', (tester) async {
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    SharedPreferences.setMockInitialValues({'business_id': 'B1'});
+    final memCache = InMemoryProductCache();
+    ProductRepository.instance.cache = memCache;
+    ProductCatalog.instance.resolveBusinessId = () async => 'B1';
+    await ProductCatalog.instance.resetForTests();
+
+    final seededProducts = <ProductModel>[
+      for (int i = 1; i <= 45; i++)
+        _normalProduct(i, 'Legacy Item $i', 5.0 + i),
+      ProductModel(
+        id: 46,
+        name: 'Newest Synced Burger',
+        price: 12.0,
+        categoryId: 1,
+        categoryName: 'Mains',
+        status: 'Active',
+        productType: 'normal',
+        updatedAt: '2026-11-29T18:30:00Z',
+      ),
+    ];
+
+    const mods = [
+      ModifierModel(id: 501, name: 'Extra Cheese', price: 2.0, status: 'Active'),
+      ModifierModel(id: 502, name: 'Extra Patty', price: 3.5, status: 'Active'),
+      ModifierModel(id: 503, name: 'Oat Milk', price: 1.5, status: 'Active'),
+    ];
+    const sets = [
+      ModifierSetModel(
+        id: 601,
+        name: 'Burger Add-ons',
+        minSelection: 1,
+        maxSelection: 3,
+        status: 'Active',
+        productIds: [46],
+        modifierIds: [501, 502],
+      ),
+      ModifierSetModel(
+        id: 602,
+        name: 'Coffee Add-ons',
+        minSelection: 0,
+        maxSelection: 1,
+        status: 'Active',
+        productIds: [45],
+        modifierIds: [503],
+      ),
+    ];
+
+    await memCache.replaceCatalog(
+      businessId: 'B1',
+      products: seededProducts,
+      categories: [CategoryModel(id: 1, name: 'Mains')],
+      modifiers: mods,
+      modifierSets: sets,
+      syncedAt: DateTime.now(),
+    );
+    await ProductCatalog.instance.ensureLoaded();
+
+    addTearDown(() async {
+      await ProductCatalog.instance.resetForTests();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: InventoryScreen())),
+    );
+    await tester.pumpAndSettle();
+
+    // Newest synchronized product (#46) MUST appear on page 1 instead of being buried after IDs 1..40
+    expect(find.text('Newest Synced Burger'), findsOneWidget);
+    // Exact assigned modifier summary & badge shown ONLY for assigned product
+    expect(find.text('Burger Add-ons: Extra Cheese, Extra Patty'), findsOneWidget);
+    expect(find.text('Modifiers (2)'), findsOneWidget);
+    expect(find.text('Coffee Add-ons: Oat Milk'), findsOneWidget);
+    expect(find.text('Modifiers (1)'), findsOneWidget);
+
+    // Open assigned modifiers details popup for Newest Synced Burger
+    await tester.tap(find.text('Modifiers (2)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 Modifier Set • 2 assigned modifiers'), findsOneWidget);
+    expect(find.text('ASSIGNED MODIFIER SETS (1)'), findsOneWidget);
+    expect(find.text('Required · 1–3'), findsOneWidget);
+    expect(find.text('Extra Cheese'), findsOneWidget);
+    expect(find.text('Extra Patty'), findsOneWidget);
+    // Modifiers from other products must NOT leak into this product's popup
+    expect(find.text('Oat Milk'), findsNothing);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
 }

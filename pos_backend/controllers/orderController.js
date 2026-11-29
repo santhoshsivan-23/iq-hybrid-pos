@@ -4622,15 +4622,19 @@ async function claimKitchenPrint(req, res) {
               qty,
               newItem.resolved_modifiers || []
             );
-            existingItems.push({
-              id: insertRes.insertId,
-              order_id: orderId,
-              product_id: prodId,
-              product_name: prodName,
-              quantity: qty,
-              price,
-              total: itemTotal,
-            });
+              existingItems.push({
+                id: insertRes.insertId,
+                order_id: orderId,
+                product_id: prodId,
+                product_name: prodName,
+                quantity: qty,
+                price,
+                total: itemTotal,
+                product_type: newItem.product_type || 'normal',
+                base_price: newItem.base_price != null ? newItem.base_price : price,
+                modifiers_total: newItem.modifiers_total != null ? newItem.modifiers_total : 0,
+                combo_items_json: newItem.combo_items_json || null,
+              });
           }
         }
 
@@ -4908,8 +4912,13 @@ async function claimKitchenPrint(req, res) {
         );
 
         const fullOrder = updatedOrderRows[0];
-        fullOrder.items = existingItems;
+        const [refreshedAppendItems] = await db.execute(
+          'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+          [orderId]
+        );
+        fullOrder.items = refreshedAppendItems;
         await attachCouponDetails([fullOrder]);
+        await attachOrderItemModifiersAndCombos(db, [fullOrder]);
 
         return res.status(200).json({
           success: true,

@@ -1,6 +1,8 @@
 import React from 'react';
 import { HiCheckCircle, HiOutlineShoppingBag, HiOutlineCreditCard } from 'react-icons/hi2';
 import { MdRestaurantMenu } from 'react-icons/md';
+import OrderCustomizationLines from '../components/OrderCustomizationLines';
+import { extractOrderItemDisplay } from '../utils/modifierSelection';
 
 export default function TakeawayOrderSuccessView({
   order,
@@ -152,7 +154,9 @@ export default function TakeawayOrderSuccessView({
             Order Items ({items.length})
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {items.map((it, idx) => (
+            {items.map((it, idx) => {
+              const { mainName } = extractOrderItemDisplay(it);
+              return (
               <div
                 key={idx}
                 style={{
@@ -163,10 +167,11 @@ export default function TakeawayOrderSuccessView({
                   borderBottom: idx === items.length - 1 ? 'none' : '1px solid #f1f5f9',
                 }}
               >
-                <div>
+                <div style={{ minWidth: 0, flex: 1, paddingRight: '10px' }}>
                   <div style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-main)' }}>
-                    {it.product_name}
+                    {mainName}
                   </div>
+                  <OrderCustomizationLines item={it} compact />
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                     Qty: {it.quantity} × ₹{Number(it.price || 0).toFixed(2)}
                   </div>
@@ -175,7 +180,8 @@ export default function TakeawayOrderSuccessView({
                   ₹{Number(it.total || (it.price * it.quantity) || 0).toFixed(2)}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
