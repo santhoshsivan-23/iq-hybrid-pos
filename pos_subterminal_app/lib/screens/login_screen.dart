@@ -82,21 +82,16 @@ class _LoginScreenState extends State<LoginScreen> {
     return Column(
       children: [
         Container(
-          width: 66,
-          height: 66,
+          width: 72,
+          height: 72,
           decoration: BoxDecoration(
-            color: AppConstants.green,
-            borderRadius: BorderRadius.circular(19),
-            boxShadow: [
-              BoxShadow(
-                color: AppConstants.green.withValues(alpha: 0.3),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
+            borderRadius: BorderRadius.circular(18),
           ),
-          child: const Icon(Icons.room_service_rounded,
-              color: Colors.white, size: 32),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(
+            'assets/images/iq_waiter_logo_transparent_corners.png',
+            fit: BoxFit.contain,
+          ),
         ),
         const SizedBox(height: 18),
         Text(

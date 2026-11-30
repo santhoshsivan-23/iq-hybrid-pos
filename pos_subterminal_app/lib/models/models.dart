@@ -671,7 +671,7 @@ class CartItem {
       'quantity': quantity,
       'price': unitPrice,
       if (isHistoricalSnapshot) 'preserve_snapshot': true,
-      if (modifiersPayload != null) 'modifiers': modifiersPayload,
+      'modifiers': ?modifiersPayload,
       if (product.isCombo && comboSelections.isNotEmpty)
         'combo_selections':
             comboSelections.map((c) => c.toOrderJson()).toList(),

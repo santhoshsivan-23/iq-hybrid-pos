@@ -216,29 +216,15 @@ class _LoginScreenState extends State<LoginScreen>
     return Column(
       children: [
         Container(
-          width: 68,
-          height: 68,
+          width: 72,
+          height: 72,
           decoration: BoxDecoration(
-            color: AppConstants.posGreenLight,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: AppConstants.posGreen, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: AppConstants.posGreen.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
+            borderRadius: BorderRadius.circular(18),
           ),
-          child: Center(
-            child: FractionallySizedBox(
-              widthFactor: 0.8,
-              heightFactor: 0.8,
-              child: Image.asset(
-                'assets/images/IQ.png',
-                fit: BoxFit.contain,
-              ),
-            ),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(
+            'assets/images/iq_logo_transparent_corners.png',
+            fit: BoxFit.contain,
           ),
         ),
         const SizedBox(height: 20),

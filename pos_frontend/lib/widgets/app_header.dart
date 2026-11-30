@@ -395,26 +395,12 @@ class _AppHeaderState extends State<AppHeader> {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
-            color: AppConstants.posGreenLight,
             borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: AppConstants.posGreen, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: AppConstants.posGreen.withValues(alpha: 0.15),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
           ),
-          child: Center(
-            child: FractionallySizedBox(
-              widthFactor: 0.8,
-              heightFactor: 0.8,
-              child: Image.asset(
-                'assets/images/IQ.png',
-                fit: BoxFit.contain,
-              ),
-            ),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(
+            'assets/images/iq_logo_transparent_corners.png',
+            fit: BoxFit.contain,
           ),
         ),
         if (showWordmark) ...[

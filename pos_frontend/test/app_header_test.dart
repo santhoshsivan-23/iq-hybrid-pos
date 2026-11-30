@@ -241,6 +241,31 @@ void main() {
       expect(find.text('sarah@chili.test'), findsOneWidget);
       expect(find.text('Terminal: Front Counter'), findsOneWidget);
     });
+
+    testWidgets('uses iq_logo_transparent_corners left branding icon without green border',
+        (tester) async {
+      await _pumpHeader(tester);
+
+      final imageFinder = find.descendant(
+        of: find.byType(AppHeader),
+        matching: find.byType(Image),
+      );
+      expect(imageFinder, findsOneWidget);
+      final image = tester.widget<Image>(imageFinder);
+      expect(image.image, isA<AssetImage>());
+      expect(
+        (image.image as AssetImage).assetName,
+        'assets/images/iq_logo_transparent_corners.png',
+      );
+
+      final logoContainer = tester.widget<Container>(
+        find
+            .ancestor(of: imageFinder, matching: find.byType(Container))
+            .first,
+      );
+      final decoration = logoContainer.decoration as BoxDecoration?;
+      expect(decoration?.border, isNull);
+    });
   });
 
   group('Logout', () {

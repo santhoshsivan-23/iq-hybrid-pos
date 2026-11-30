@@ -587,4 +587,19 @@ void main() {
       expect(payload['price'], 500);
     });
   });
+
+  testWidgets('LoginScreen displays iq_waiter_logo_transparent_corners asset as top icon',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MaterialApp(home: LoginScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.room_service_rounded), findsNothing);
+    final image = tester.widget<Image>(find.byType(Image).first);
+    expect(image.image, isA<AssetImage>());
+    expect(
+      (image.image as AssetImage).assetName,
+      'assets/images/iq_waiter_logo_transparent_corners.png',
+    );
+  });
 }

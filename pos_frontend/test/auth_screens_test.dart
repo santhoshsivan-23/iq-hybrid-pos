@@ -73,6 +73,23 @@ void main() {
 
       expect(masked(), isFalse);
     });
+
+    testWidgets('uses iq_logo_transparent_corners asset without green border',
+        (tester) async {
+      await _pump(tester, const LoginScreen(), const Size(1200, 1000));
+
+      final image = tester.widget<Image>(find.byType(Image).first);
+      expect(image.image, isA<AssetImage>());
+      expect(
+        (image.image as AssetImage).assetName,
+        'assets/images/iq_logo_transparent_corners.png',
+      );
+      final logoContainer = tester.widget<Container>(
+        find.ancestor(of: find.byType(Image).first, matching: find.byType(Container)).first,
+      );
+      final decoration = logoContainer.decoration as BoxDecoration?;
+      expect(decoration?.border, isNull);
+    });
   });
 
   group('RegisterScreen', () {
