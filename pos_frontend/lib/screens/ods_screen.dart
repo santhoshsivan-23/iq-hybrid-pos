@@ -65,6 +65,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   // Socket.IO subscriptions — cancelled on dispose
   StreamSubscription<KitchenTicketEvent>? _createdSub;
+  StreamSubscription<KitchenTicketEvent>? _updatedSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
 
@@ -89,6 +90,7 @@ class _OdsScreenState extends State<OdsScreen> {
     // Cancel all ODS-specific socket subscriptions.
     // Does NOT disconnect the main socket — other screens still use it.
     _createdSub?.cancel();
+    _updatedSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
     super.dispose();
@@ -98,6 +100,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   void _subscribeToTicketEvents() {
     _createdSub = SocketService.instance.onTicketCreated.listen(_onTicketCreated);
+    _updatedSub = SocketService.instance.onTicketUpdated.listen(_onTicketCreated);
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
   }
@@ -167,18 +170,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   Map<String, dynamic> _ticketFromEvent(
       KitchenTicketEvent event, String status) {
-    return {
-      'ticket_id':             event.ticketId,
-      'order_id':              event.orderId,
-      'order_number':          event.orderNumber,
-      'order_type':            event.orderType,
-      'table_id':              event.tableId,
-      'table_name':            event.tableName,
-      'customer_name':         event.customerName,
-      'kitchen_ticket_status': status,
-      'items':                 <dynamic>[],
-      'created_at':            DateTime.now().toIso8601String(),
-    };
+    return event.toTicketMap(statusOverride: status);
   }
 
   // ── Data load ─────────────────────────────────────────────

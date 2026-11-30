@@ -54,7 +54,7 @@ http.Client _createMockClient({
     final path = request.url.path;
 
     if (path.startsWith('/api/kitchen-tickets')) {
-      final orderType = request.url.queryParameters['order_type'];
+      final orderType = request.url.queryParameters['order_type'] ?? '';
       if (orderType == 'DineIn') {
         return http.Response(
           jsonEncode({
@@ -69,6 +69,15 @@ http.Client _createMockClient({
           jsonEncode({
             'success': true,
             'tickets': quickSaleTickets ?? [],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      } else {
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'tickets': [...(dineInTickets ?? []), ...(quickSaleTickets ?? [])],
           }),
           200,
           headers: {'content-type': 'application/json'},

@@ -1,7 +1,11 @@
 const crypto = require('crypto');
 const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
-const { createTicketForOrder } = require('./kitchenTicketController');
+const {
+  createTicketForOrder,
+  closeTicketsForOrder,
+  readVoidItemsByOrderIds,
+} = require('./kitchenTicketController');
 const { getActiveShiftFromCache, setActiveShiftInCache } = require('./cashFloatController');
 const {
   round2,
@@ -1853,6 +1857,7 @@ async function createOrder(req, res) {
     // whether the broadcast below is order.created or order.updated.
     let existingOrderId = null;
     const previousItemQuantities = new Map();
+    let previousKitchenLines = new Map();
 
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
       const [existingOrders] = await conn.execute(
@@ -1898,6 +1903,9 @@ async function createOrder(req, res) {
             orderId,
           ]
         );
+
+        // Capture previous kitchen lines before replacing order_items so voided items are recorded immediately
+        previousKitchenLines = await readCurrentKitchenLines(conn, orderId);
 
         // Capture previous line item quantities to compute delta deduction
         const [oldItems] = await conn.execute(
@@ -2130,6 +2138,13 @@ async function createOrder(req, res) {
       }
     }
 
+    let newlyVoidedKitchenItems = [];
+    if (existingOrderId && previousKitchenLines.size > 0) {
+      const updatedKitchenLines = await readCurrentKitchenLines(conn, orderId);
+      const { voidItems } = computeKitchenDelta(updatedKitchenLines, previousKitchenLines);
+      newlyVoidedKitchenItems = voidItems;
+    }
+
     await conn.commit();
 
     if (stockUpdatesToBroadcast.length > 0) {
@@ -2189,17 +2204,6 @@ async function createOrder(req, res) {
 
     // Create or update the kitchen-display ticket (runs post-commit using db pool).
     if (typeVal === 'DineIn') {
-      let ticketItems = normalizedItems;
-      if (existingOrderId) {
-        try {
-          const currentLines = await readCurrentKitchenLines(db, orderId);
-          const sentLines = await readSentKitchenLines(db, orderId);
-          const { newItems } = computeKitchenDelta(currentLines, sentLines);
-          if (newItems && newItems.length > 0) {
-            ticketItems = newItems;
-          }
-        } catch (_) { }
-      }
       await createTicketForOrder({
         orderId,
         orderNumber: finalOrderNum,
@@ -2208,7 +2212,8 @@ async function createOrder(req, res) {
         tableId: tId,
         tableName: tName,
         customerName: customerVal,
-        items: ticketItems,
+        items: normalizedItems,
+        newlyVoidItems: newlyVoidedKitchenItems,
       });
     } else if (typeVal === 'QuickSale' && (statusVal === 'Completed' || statusVal === 'KitchenIn')) {
       await createTicketForOrder({
@@ -3570,6 +3575,10 @@ async function updateOrderStatus(req, res) {
               } catch (qrExpErr) {
                 console.warn('dynamic QR expire warning on updateOrderStatus:', qrExpErr.message);
               }
+
+              if (order_status === 'Cancelled') {
+                await closeTicketsForOrder(orderIdNum, bId, ord);
+              }
             }
 
             // When any QuickSale order transitions to KitchenIn or Completed, create its
@@ -4167,7 +4176,8 @@ async function claimKitchenPrint(req, res) {
     }
 
     /**
-     * Voided kitchen items for a list of orders, extracted from kitchen_print_batches.
+     * Voided kitchen items for a list of orders, preferring `kitchen_tickets.void_items`
+     * with printed `kitchen_print_batches` fallback for legacy rows.
      */
     async function attachKitchenVoidItems(orders) {
       if (!Array.isArray(orders) || orders.length === 0) return;
@@ -4175,40 +4185,7 @@ async function claimKitchenPrint(req, res) {
       const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
       if (ids.length === 0) return;
 
-      const [batches] = await db.query(
-        `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
-        [ids]
-      );
-
-      const byOrder = new Map();
-      for (const batch of batches) {
-        try {
-          const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
-          if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
-            const list = byOrder.get(batch.order_id) || [];
-            for (const vi of parsed.void_items) {
-              const qty = parseInt(vi.quantity, 10) || 0;
-              if (qty <= 0) continue;
-              const existing = list.find((item) =>
-                (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
-                (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
-              );
-              if (existing) {
-                existing.quantity += qty;
-              } else {
-                list.push({
-                  item_key: vi.item_key || null,
-                  product_id: vi.product_id === null || vi.product_id === undefined ? null : parseInt(vi.product_id, 10),
-                  product_name: vi.product_name,
-                  price: Number(vi.price) || 0,
-                  quantity: qty,
-                });
-              }
-            }
-            byOrder.set(batch.order_id, list);
-          }
-        } catch (_) { }
-      }
+      const byOrder = await readVoidItemsByOrderIds(ids);
 
       for (const order of orders) {
         order.void_items = byOrder.get(parseInt(order.id, 10)) || [];

@@ -240,15 +240,13 @@ function init(httpServer) {
  */
 function emitToBusiness(businessId, event, payload) {
   if (!io) return false;
-  // Always broadcast to the business-scoped room when a valid id is present.
-  if (businessId !== undefined && businessId !== null) {
-    io.to(businessRoom(businessId)).emit(event, payload);
+  // Chain rooms into a single emit so staff sockets present in both
+  // business:{id} and staff:all receive the broadcast once instead of twice.
+  if (businessId !== undefined && businessId !== null && String(businessId).trim() !== '') {
+    io.to(businessRoom(businessId)).to('staff:all').emit(event, payload);
+  } else {
+    io.to('staff:all').emit(event, payload);
   }
-  // Also broadcast to the unified staff room so that orders placed by
-  // anonymous customers (Smart Ordering) — whose business_id may be the
-  // default '100' or absent — still reach every authenticated POS/KDS terminal
-  // regardless of which business room they joined.
-  io.to('staff:all').emit(event, payload);
   return true;
 }
 

@@ -446,6 +446,7 @@ async function ensureKitchenTicketsSchema() {
           kitchen_ticket_status ENUM('KitchenIn','Ready','Closed')
                                 NOT NULL DEFAULT 'KitchenIn',
           items                 LONGTEXT     NULL,
+          void_items            LONGTEXT     NULL,
           created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                                 ON UPDATE CURRENT_TIMESTAMP,
@@ -459,6 +460,7 @@ async function ensureKitchenTicketsSchema() {
     } else {
       await ensureColumnLength('kitchen_tickets', 'business_id', 'VARCHAR(50) NOT NULL', 50);
       await ensureColumn('kitchen_tickets', 'items', 'LONGTEXT NULL');
+      await ensureColumn('kitchen_tickets', 'void_items', 'LONGTEXT NULL');
     }
   } catch (error) {
     console.error('⚠️  ensureKitchenTicketsSchema failed:', error.message);

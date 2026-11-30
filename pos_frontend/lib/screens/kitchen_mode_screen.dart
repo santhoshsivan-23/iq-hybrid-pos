@@ -65,16 +65,22 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   List<dynamic> _dineInOrders    = [];
   List<dynamic> _quickSaleOrders = [];
+  String _currentBusinessId = '';
 
   /// In-flight writes — prevents double-tap on action buttons.
   /// Keyed by ticket_id (not order_id) because tickets are the unit of work.
   final Set<int> _busyIds = {};
 
+  final ScrollController _verticalScrollCtrl = ScrollController();
+  final ScrollController _horizontalScrollCtrl = ScrollController();
+
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<KitchenTicketEvent>? _createdSub;
+  StreamSubscription<KitchenTicketEvent>? _updatedSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
-  bool _refreshQueued = false;
+  StreamSubscription<bool>? _connSub;
+  bool _wasDisconnected = false;
 
   @override
   void initState() {
@@ -83,10 +89,13 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     _loadKdsSettings();
     _fetchAllOrders();
 
-    _orderSub   = SocketService.instance.onOrderChanged.listen((_) => _onLiveEvent());
-    _createdSub = SocketService.instance.onTicketCreated.listen((_) => _onLiveEvent());
-    _readySub   = SocketService.instance.onTicketReady.listen((_) => _onLiveEvent());
-    _closedSub  = SocketService.instance.onTicketClosed.listen((_) => _onLiveEvent());
+    // Receive live ticket updates directly via Socket.IO without reloading all tickets.
+    _createdSub = SocketService.instance.onTicketCreated.listen(_onTicketUpserted);
+    _updatedSub = SocketService.instance.onTicketUpdated.listen(_onTicketUpserted);
+    _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
+    _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
+    _orderSub   = SocketService.instance.onOrderChanged.listen(_onOrderChanged);
+    _connSub    = SocketService.instance.onConnectionChange.listen(_onSocketConnectionChange);
   }
 
   Future<void> _loadKdsSettings() async {
@@ -104,55 +113,285 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   void dispose() {
     _orderSub?.cancel();
     _createdSub?.cancel();
+    _updatedSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
+    _connSub?.cancel();
+    _verticalScrollCtrl.dispose();
+    _horizontalScrollCtrl.dispose();
     super.dispose();
   }
 
-  void _onLiveEvent() {
+  void _onSocketConnectionChange(bool connected) {
     if (!mounted) return;
+    if (!connected) {
+      _wasDisconnected = true;
+      return;
+    }
+    if (_wasDisconnected) {
+      _wasDisconnected = false;
+      _fetchAllOrders(showSpinner: false);
+    }
+  }
 
-    if (_busyIds.isNotEmpty) {
-      _refreshQueued = true;
+  bool _matchesBusiness(String? eventBusinessId) {
+    final evBiz = eventBusinessId?.trim() ?? '';
+    if (_currentBusinessId.isEmpty || evBiz.isEmpty) return true;
+    return evBiz == _currentBusinessId;
+  }
+
+  bool _matchesTicketOrOrder(Map<String, dynamic> ticket, int ticketId, int orderId) {
+    final tId = AppConstants.parseInt(ticket['ticket_id']);
+    final oId = AppConstants.parseInt(ticket['order_id']);
+    if (ticketId > 0 && tId == ticketId) return true;
+    if (orderId > 0 && oId == orderId) return true;
+    return false;
+  }
+
+  DateTime? _parseTimestamp(dynamic raw) {
+    if (raw == null) return null;
+    final str = raw.toString().trim();
+    if (str.isEmpty) return null;
+    return DateTime.tryParse(str)?.toUtc();
+  }
+
+  int _compareTicketsDesc(dynamic a, dynamic b) {
+    final aMap = a as Map<String, dynamic>;
+    final bMap = b as Map<String, dynamic>;
+    final aDt = _parseTimestamp(aMap['created_at']);
+    final bDt = _parseTimestamp(bMap['created_at']);
+    if (aDt != null && bDt != null) {
+      final cmp = bDt.compareTo(aDt);
+      if (cmp != 0) return cmp;
+    } else {
+      final aAt = aMap['created_at']?.toString() ?? '';
+      final bAt = bMap['created_at']?.toString() ?? '';
+      final cmp = bAt.compareTo(aAt);
+      if (cmp != 0) return cmp;
+    }
+    return AppConstants.parseInt(bMap['ticket_id']).compareTo(AppConstants.parseInt(aMap['ticket_id']));
+  }
+
+  void _sortTicketList(List<dynamic> list) {
+    list.sort(_compareTicketsDesc);
+  }
+
+  void _onTicketUpserted(KitchenTicketEvent event) {
+    if (!mounted) return;
+    if (!_matchesBusiness(event.businessId)) return;
+
+    if (event.isVoided || event.kitchenTicketStatus == 'Closed') {
+      _onTicketClosed(event);
       return;
     }
 
-    _fetchAllOrders(showSpinner: false);
+    final incoming = event.toTicketMap();
+    final isDineIn = event.isDineIn;
+
+    setState(() {
+      final dIdx = _dineInOrders.indexWhere(
+        (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+      );
+      final qIdx = _quickSaleOrders.indexWhere(
+        (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+      );
+
+      Map<String, dynamic>? existing;
+      if (dIdx >= 0) {
+        existing = _dineInOrders[dIdx] as Map<String, dynamic>;
+      } else if (qIdx >= 0) {
+        existing = _quickSaleOrders[qIdx] as Map<String, dynamic>;
+      }
+
+      final merged = Map<String, dynamic>.from(existing ?? {});
+      merged['ticket_id'] = event.ticketId > 0 ? event.ticketId : AppConstants.parseInt(existing?['ticket_id']);
+      merged['order_id'] = event.orderId > 0 ? event.orderId : AppConstants.parseInt(existing?['order_id']);
+      if (event.orderNumber.isNotEmpty) {
+        merged['order_number'] = event.orderNumber;
+      } else {
+        merged['order_number'] = existing?['order_number'] ?? 'ORD-0000';
+      }
+      merged['order_type'] = event.orderType;
+      if (event.businessId != null && event.businessId!.isNotEmpty) {
+        merged['business_id'] = event.businessId;
+      }
+      if (event.tableId != null) merged['table_id'] = event.tableId;
+      if (event.tableName != null) merged['table_name'] = event.tableName;
+      if (event.customerName != null) merged['customer_name'] = event.customerName;
+      if (event.terminalName != null && event.terminalName!.isNotEmpty) {
+        merged['terminal_name'] = event.terminalName;
+      }
+      if (event.orderSource != null && event.orderSource!.isNotEmpty) {
+        merged['order_source'] = event.orderSource;
+      }
+      if (event.posOrderStatus != null && event.posOrderStatus!.isNotEmpty) {
+        merged['pos_order_status'] = event.posOrderStatus;
+      }
+
+      // Preserve original creation timestamp for existing cards so order stays stable.
+      final existingCreated = existing?['created_at']?.toString() ?? '';
+      if (existingCreated.isNotEmpty) {
+        merged['created_at'] = existingCreated;
+      } else {
+        merged['created_at'] = incoming['created_at'];
+      }
+      if (event.updatedAt != null && event.updatedAt!.isNotEmpty) {
+        merged['updated_at'] = event.updatedAt;
+      }
+
+      if (event.hasItemsField || existing == null) {
+        merged['items'] = incoming['items'];
+        merged['grand_total'] = event.grandTotal;
+        merged['subtotal'] = event.subtotal;
+      } else if (event.grandTotal > 0) {
+        merged['grand_total'] = event.grandTotal;
+        merged['subtotal'] = event.subtotal;
+      }
+
+      if (event.hasVoidItemsField) {
+        merged['void_items'] = incoming['void_items'];
+      } else if (existing == null) {
+        merged['void_items'] = incoming['void_items'];
+      }
+
+      merged['kitchen_ticket_status'] = event.kitchenTicketStatus.isNotEmpty
+          ? event.kitchenTicketStatus
+          : 'KitchenIn';
+
+      final items = merged['items'] as List<dynamic>? ?? const [];
+      if (items.isEmpty) {
+        if (dIdx >= 0) _dineInOrders.removeAt(dIdx);
+        if (qIdx >= 0) _quickSaleOrders.removeAt(qIdx);
+        _busyIds.remove(event.ticketId);
+        return;
+      }
+
+      if (isDineIn) {
+        if (qIdx >= 0) _quickSaleOrders.removeAt(qIdx);
+        if (dIdx >= 0) {
+          _dineInOrders[dIdx] = merged;
+        } else {
+          _dineInOrders.insert(0, merged);
+          _sortTicketList(_dineInOrders);
+        }
+      } else {
+        if (dIdx >= 0) _dineInOrders.removeAt(dIdx);
+        if (qIdx >= 0) {
+          _quickSaleOrders[qIdx] = merged;
+        } else {
+          _quickSaleOrders.insert(0, merged);
+          _sortTicketList(_quickSaleOrders);
+        }
+      }
+
+      _busyIds.remove(event.ticketId);
+    });
   }
 
+  void _onTicketReady(KitchenTicketEvent event) {
+    if (!mounted) return;
+    if (!_matchesBusiness(event.businessId)) return;
+
+    final dIdx = _dineInOrders.indexWhere(
+      (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+    );
+    final qIdx = _quickSaleOrders.indexWhere(
+      (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+    );
+
+    if (dIdx < 0 && qIdx < 0) return;
+
+    final existing = (dIdx >= 0 ? _dineInOrders[dIdx] : _quickSaleOrders[qIdx]) as Map<String, dynamic>;
+    final alreadyReady = existing['kitchen_ticket_status'] == 'Ready';
+    if (alreadyReady && !_busyIds.contains(event.ticketId)) return;
+
+    setState(() {
+      existing['kitchen_ticket_status'] = 'Ready';
+      if (event.orderNumber.isNotEmpty) existing['order_number'] = event.orderNumber;
+      if (event.tableName != null && event.tableName!.isNotEmpty) existing['table_name'] = event.tableName;
+      if (event.customerName != null && event.customerName!.isNotEmpty) existing['customer_name'] = event.customerName;
+      _busyIds.remove(event.ticketId);
+    });
+  }
+
+  void _onTicketClosed(KitchenTicketEvent event) {
+    if (!mounted) return;
+    if (!_matchesBusiness(event.businessId)) return;
+
+    final hasDineIn = _dineInOrders.any(
+      (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+    );
+    final hasQuick = _quickSaleOrders.any(
+      (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+    );
+    if (!hasDineIn && !hasQuick && !_busyIds.contains(event.ticketId)) return;
+
+    setState(() {
+      _dineInOrders.removeWhere(
+        (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+      );
+      _quickSaleOrders.removeWhere(
+        (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
+      );
+      _busyIds.remove(event.ticketId);
+    });
+  }
+
+  void _onOrderChanged(OrderEvent event) {
+    if (!mounted) return;
+    if (event.orderStatus != 'Cancelled') return;
+    final hasMatch =
+        _dineInOrders.any((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId)) ||
+        _quickSaleOrders.any((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
+    if (!hasMatch) return;
+    setState(() {
+      _dineInOrders.removeWhere((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
+      _quickSaleOrders.removeWhere((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
+    });
+  }
+
+  /// Loads all existing non-closed kitchen tickets once using a single API call.
   Future<void> _fetchAllOrders({bool showSpinner = true}) async {
     if (showSpinner) setState(() => _isLoading = true);
 
     try {
       final currentBiz = await SettingsService.resolveCurrentBusinessId();
+      _currentBusinessId = currentBiz.trim();
 
-      // Kitchen Mode fetches all non-closed tickets (KitchenIn + Ready)
-      final results = await Future.wait([
-        OrderService.instance.getKitchenTickets(orderType: 'DineIn', businessId: currentBiz),
-        OrderService.instance.getKitchenTickets(orderType: 'QuickSale', businessId: currentBiz),
-      ]);
+      // Single API call retrieving both DineIn and QuickSale tickets.
+      final res = await OrderService.instance.getKitchenTickets(
+        businessId: currentBiz,
+      );
 
       if (!mounted) return;
 
-      final dineInRes = results[0];
-      final qsRes     = results[1];
-
-      final dineInList = dineInRes['success'] == true
-          ? (dineInRes['tickets'] as List<dynamic>? ?? [])
+      final allTickets = res['success'] == true
+          ? (res['tickets'] as List<dynamic>? ?? [])
           : <dynamic>[];
 
-      final qsList = qsRes['success'] == true
-          ? (qsRes['tickets'] as List<dynamic>? ?? [])
-          : <dynamic>[];
+      final dineInList = <dynamic>[];
+      final qsList = <dynamic>[];
+      final seenTicketIds = <int>{};
+      final seenOrderIds = <int>{};
 
-      // Sort newest first
-      for (final list in [dineInList, qsList]) {
-        list.sort((a, b) {
-          final aAt = (a as Map<String, dynamic>)['created_at'] as String? ?? '';
-          final bAt = (b as Map<String, dynamic>)['created_at'] as String? ?? '';
-          return bAt.compareTo(aAt);
-        });
+      for (final raw in allTickets) {
+        if (raw is! Map) continue;
+        final ticket = Map<String, dynamic>.from(raw);
+        final tId = AppConstants.parseInt(ticket['ticket_id']);
+        final oId = AppConstants.parseInt(ticket['order_id']);
+        if (tId > 0 && !seenTicketIds.add(tId)) continue;
+        if (oId > 0 && !seenOrderIds.add(oId)) continue;
+
+        final orderType = ticket['order_type']?.toString().toLowerCase() ?? 'quicksale';
+        if (orderType == 'dinein') {
+          dineInList.add(ticket);
+        } else {
+          qsList.add(ticket);
+        }
       }
+
+      _sortTicketList(dineInList);
+      _sortTicketList(qsList);
 
       setState(() {
         _dineInOrders    = dineInList;
@@ -174,38 +413,28 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       final tMap = order as Map<String, dynamic>;
       final tId = AppConstants.parseInt(tMap['ticket_id']);
       final oId = AppConstants.parseInt(tMap['order_id']);
-      if (tId != 0 && seenIds.add(tId)) {
-        if (oId > 0 && !seenOrderIds.add(oId)) continue;
-        combined.add(order);
-      }
+      if (tId != 0 && !seenIds.add(tId)) continue;
+      if (oId > 0 && !seenOrderIds.add(oId)) continue;
+      combined.add(order);
     }
 
-    combined.sort((a, b) {
-      final aAt = (a as Map<String, dynamic>)['created_at'] as String? ?? '';
-      final bAt = (b as Map<String, dynamic>)['created_at'] as String? ?? '';
-      return bAt.compareTo(aAt);
-    });
-
+    _sortTicketList(combined);
     return combined;
   }
 
-  List<dynamic> get _currentOrders {
+  List<dynamic> _ordersForCurrentTab(List<dynamic> bothOrders) {
     switch (_activeTab) {
       case KitchenModeTab.dineIn:
         return _dineInOrders;
       case KitchenModeTab.quickSale:
         return _quickSaleOrders;
       case KitchenModeTab.both:
-        return _bothOrders;
+        return bothOrders;
     }
   }
 
   void _finishBusy(int ticketId) {
     _busyIds.remove(ticketId);
-    if (_busyIds.isEmpty && _refreshQueued) {
-      _refreshQueued = false;
-      _fetchAllOrders(showSpinner: false);
-    }
   }
 
   // ── ACTIONS ──────────────────────────────────────────────────
@@ -341,14 +570,15 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final activeOrders = _currentOrders;
+    final bothOrders = _bothOrders;
+    final activeOrders = _ordersForCurrentTab(bothOrders);
 
     return Scaffold(
       backgroundColor: AppConstants.posBackground,
       body: SafeArea(
         child: Column(
           children: [
-            _buildTopBar(),
+            _buildTopBar(bothCount: bothOrders.length),
             Expanded(
               child: _isLoading
                   ? const Center(
@@ -357,7 +587,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                   : activeOrders.isEmpty
                       ? _buildEmptyState()
                       : RefreshIndicator(
-                          onRefresh: _fetchAllOrders,
+                          onRefresh: () => _fetchAllOrders(showSpinner: false),
                           color: AppConstants.posGreen,
                           child: _buildOrderList(activeOrders),
                         ),
@@ -370,10 +600,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   // â”€â”€ TOP BAR â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  Widget _buildTopBar() {
-    final dineInCount   = _dineInOrders.length;
+  Widget _buildTopBar({required int bothCount}) {
+    final dineInCount    = _dineInOrders.length;
     final quickSaleCount = _quickSaleOrders.length;
-    final bothCount     = _bothOrders.length;
 
     return Container(
       width: double.infinity,
@@ -703,17 +932,33 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     return _buildVerticalOrderList(orders);
   }
 
+  ValueKey<String> _ticketKey(Map<String, dynamic> ticket, {String prefix = 'kds'}) {
+    final tId = AppConstants.parseInt(ticket['ticket_id']);
+    final oId = AppConstants.parseInt(ticket['order_id']);
+    return ValueKey<String>('${prefix}_${tId}_$oId');
+  }
+
   Widget _buildVerticalOrderList(List<dynamic> orders) {
     if (_gridColumns <= 1) {
       return ListView.builder(
+        key: PageStorageKey<String>('kds_vlist_${_activeTab.name}_1'),
+        controller: _verticalScrollCtrl,
         padding: const EdgeInsets.all(20),
         itemCount: orders.length,
-        itemBuilder: (_, i) => _buildUnifiedCard(orders[i] as Map<String, dynamic>),
+        itemBuilder: (_, i) {
+          final t = orders[i] as Map<String, dynamic>;
+          return KeyedSubtree(
+            key: _ticketKey(t, prefix: 'kds_row'),
+            child: _buildUnifiedCard(t),
+          );
+        },
       );
     }
 
     final rowCount = (orders.length / _gridColumns).ceil();
     return ListView.builder(
+      key: PageStorageKey<String>('kds_vlist_${_activeTab.name}_$_gridColumns'),
+      controller: _verticalScrollCtrl,
       padding: const EdgeInsets.all(20),
       itemCount: rowCount,
       itemBuilder: (context, rowIndex) {
@@ -725,14 +970,16 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
             children: List.generate(_gridColumns, (colIndex) {
               final itemIndex = startIndex + colIndex;
               if (itemIndex < orders.length) {
+                final t = orders[itemIndex] as Map<String, dynamic>;
                 return Expanded(
+                  key: _ticketKey(t, prefix: 'kds_grid'),
                   child: Padding(
                     padding: EdgeInsets.only(
                       left: colIndex == 0 ? 0 : 8,
                       right: colIndex == _gridColumns - 1 ? 0 : 8,
                     ),
                     child: _buildUnifiedCard(
-                      orders[itemIndex] as Map<String, dynamic>,
+                      t,
                       isGridCard: true,
                     ),
                   ),
@@ -758,18 +1005,22 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         final dynamicWidth = (availableWidth / colCount).clamp(320.0, 800.0);
 
         return ListView.builder(
+          key: PageStorageKey<String>('kds_hlist_${_activeTab.name}_$_gridColumns'),
+          controller: _horizontalScrollCtrl,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.all(20),
           itemCount: orders.length,
           itemBuilder: (context, index) {
+            final t = orders[index] as Map<String, dynamic>;
             return Container(
+              key: _ticketKey(t, prefix: 'kds_hcard'),
               width: dynamicWidth,
               margin: EdgeInsets.only(
                 right: index == orders.length - 1 ? 0 : spacing,
               ),
               child: SingleChildScrollView(
                 child: _buildUnifiedCard(
-                  orders[index] as Map<String, dynamic>,
+                  t,
                   isGridCard: true,
                 ),
               ),
@@ -804,6 +1055,8 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     final ticketId   = AppConstants.parseInt(ticket['ticket_id']);
     final orderNum   = ticket['order_number'] as String? ?? 'ORD-0000';
     final tableName  = ticket['table_name']   as String? ?? '—';
+    final terminal   = ticket['terminal_name'] as String?;
+    final orderSource = ticket['order_source'] as String?;
     final grandTotal = AppConstants.parseDouble(ticket['grand_total']);
     final createdAt  = ticket['created_at']   as String?;
     final isCompleting = _busyIds.contains(ticketId);
@@ -818,11 +1071,11 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       try {
         final created = DateTime.parse(createdAt).toLocal();
         final diff    = DateTime.now().difference(created);
-        elapsedMinutes = diff.inMinutes;
-        if (diff.inMinutes < 60) {
-          elapsed = '${diff.inMinutes} min ago';
+        elapsedMinutes = diff.inMinutes < 0 ? 0 : diff.inMinutes;
+        if (elapsedMinutes < 60) {
+          elapsed = '$elapsedMinutes min ago';
         } else {
-          elapsed = '${diff.inHours}h ${diff.inMinutes % 60}m ago';
+          elapsed = '${elapsedMinutes ~/ 60}h ${elapsedMinutes % 60}m ago';
         }
       } catch (_) {}
     }
@@ -834,6 +1087,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     final deep      = isReady ? _kReadyDeep   : (isOverdue ? const Color(0xFFBE123C) : _kKitchenDeep);
 
     return Container(
+      key: _ticketKey(ticket, prefix: 'dinein'),
       margin: EdgeInsets.only(bottom: isGridCard ? 0 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -940,6 +1194,8 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                   children: [
                     _infoChip(Icons.table_restaurant_rounded, 'Dine In', _kDineInBg, _kDineInAccent),
                     _infoChip(Icons.table_bar_rounded, tableName, AppConstants.posGreenLight, AppConstants.posGreen),
+                    if (orderSource == 'Smart Ordering' || terminal == 'Smart Ordering')
+                      _infoChip(Icons.qr_code_2_rounded, 'Smart Ordering', _kPendingBg, _kPendingAccent),
                     Text(
                       _formatTime(createdAt),
                       style: GoogleFonts.inter(fontSize: 11.5, color: AppConstants.posTextLight),
@@ -1062,15 +1318,17 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       try {
         final created = DateTime.parse(createdAt).toLocal();
         final diff    = DateTime.now().difference(created);
-        if (diff.inMinutes < 60) {
-          elapsed = '${diff.inMinutes} min ago';
+        final mins    = diff.inMinutes < 0 ? 0 : diff.inMinutes;
+        if (mins < 60) {
+          elapsed = '$mins min ago';
         } else {
-          elapsed = '${diff.inHours}h ${diff.inMinutes % 60}m ago';
+          elapsed = '${mins ~/ 60}h ${mins % 60}m ago';
         }
       } catch (_) {}
     }
 
     return Container(
+      key: _ticketKey(ticket, prefix: 'quicksale'),
       margin: EdgeInsets.only(bottom: isGridCard ? 0 : 16),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1226,91 +1484,140 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     );
   }
 
-  /// Build rows for voided items with strikethrough + red "Voided" label.
+  /// Build section for voided items under the VOIDED title with strikethrough formatting.
   List<Widget> _buildVoidedItemRows(Map<String, dynamic> ticket) {
     final voidItems = ticket['void_items'] as List<dynamic>? ?? [];
     if (voidItems.isEmpty) return const [];
 
     return [
-      const SizedBox(height: 6),
-      ...voidItems.map((vi) {
-        final item = vi as Map<String, dynamic>;
-        final name = item['product_name'] as String? ?? 'Product';
-        final qty  = AppConstants.parseInt(item['quantity'], 1);
-        final price = AppConstants.parseDouble(item['price']);
-        final total = price * qty;
-
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                margin: const EdgeInsets.only(top: 5),
-                width: 6,
-                height: 6,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
+      const SizedBox(height: 12),
+      Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF2F2),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFFFECACA)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.remove_shopping_cart_rounded,
+                  size: 14,
                   color: Color(0xFFEF4444),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  name,
-                  softWrap: true,
+                const SizedBox(width: 6),
+                Text(
+                  'VOIDED',
                   style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextLight,
-                    decoration: TextDecoration.lineThrough,
-                    decorationColor: const Color(0xFFEF4444),
-                    decorationThickness: 2,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '× $qty',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextLight,
-                  decoration: TextDecoration.lineThrough,
-                  decorationColor: const Color(0xFFEF4444),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                formatCurrency(total),
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextLight,
-                  decoration: TextDecoration.lineThrough,
-                  decorationColor: const Color(0xFFEF4444),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEE2E2),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  'Voided',
-                  style: GoogleFonts.inter(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
                     color: const Color(0xFFEF4444),
                   ),
                 ),
-              ),
-            ],
-          ),
-        );
-      }),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Divider(height: 1, color: Color(0xFFFECACA)),
+            const SizedBox(height: 6),
+            ...voidItems.map((vi) {
+              final item = vi as Map<String, dynamic>;
+              final rawName = item['product_name'] as String? ?? 'Product';
+              final mainName = rawName.split('\n').first;
+              final subLines = ReceiptItem.buildOrderItemSubLines(item);
+              final qty   = AppConstants.parseInt(item['quantity'], 1);
+              final price = AppConstants.parseDouble(item['price']);
+              final total = price * qty;
+
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          margin: const EdgeInsets.only(top: 5),
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFFEF4444),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            mainName,
+                            softWrap: true,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextLight,
+                              decoration: TextDecoration.lineThrough,
+                              decorationColor: const Color(0xFFEF4444),
+                              decorationThickness: 2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '× $qty',
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextLight,
+                            decoration: TextDecoration.lineThrough,
+                            decorationColor: const Color(0xFFEF4444),
+                            decorationThickness: 2,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          formatCurrency(total),
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextLight,
+                            decoration: TextDecoration.lineThrough,
+                            decorationColor: const Color(0xFFEF4444),
+                            decorationThickness: 2,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (subLines.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 14, top: 2),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: subLines.map((line) {
+                            return Text(
+                              line,
+                              softWrap: true,
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextLight,
+                                decoration: TextDecoration.lineThrough,
+                                decorationColor: const Color(0xFFEF4444),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
     ];
   }
 

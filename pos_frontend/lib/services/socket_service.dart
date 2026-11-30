@@ -138,10 +138,23 @@ class KitchenTicketEvent {
   final int orderId;
   final String orderNumber;
   final String orderType;      // 'DineIn' | 'QuickSale'
+  final String? businessId;
   final int? tableId;
   final String? tableName;
   final String? customerName;
   final String? customerPhone;
+  final String? terminalName;
+  final String? orderSource;
+  final String? posOrderStatus;
+  final double subtotal;
+  final double grandTotal;
+  final String? createdAt;
+  final String? updatedAt;
+  final List<dynamic> items;
+  final List<dynamic> voidItems;
+  final bool hasItemsField;
+  final bool hasVoidItemsField;
+  final bool isVoided;
 
   /// 'KitchenIn' | 'Ready' | 'Closed'
   final String kitchenTicketStatus;
@@ -152,28 +165,97 @@ class KitchenTicketEvent {
     required this.orderId,
     required this.orderNumber,
     required this.orderType,
+    this.businessId,
     required this.tableId,
     required this.tableName,
     required this.customerName,
     this.customerPhone,
+    this.terminalName,
+    this.orderSource,
+    this.posOrderStatus,
+    this.subtotal = 0.0,
+    this.grandTotal = 0.0,
+    this.createdAt,
+    this.updatedAt,
+    this.items = const [],
+    this.voidItems = const [],
+    this.hasItemsField = false,
+    this.hasVoidItemsField = false,
+    this.isVoided = false,
     required this.kitchenTicketStatus,
     required this.receivedAt,
   });
 
-  bool get isDineIn => orderType == 'DineIn';
+  bool get isDineIn => orderType.toLowerCase() == 'dinein';
+
+  /// Converts this event into a mutable ticket map matching `/api/kitchen-tickets`.
+  Map<String, dynamic> toTicketMap({String? statusOverride}) {
+    return <String, dynamic>{
+      'ticket_id': ticketId,
+      'order_id': orderId,
+      'order_number': orderNumber,
+      'order_type': orderType,
+      if (businessId != null) 'business_id': businessId,
+      'table_id': tableId,
+      'table_name': tableName,
+      'customer_name': customerName,
+      if (customerPhone != null) 'customer_phone': customerPhone,
+      if (terminalName != null) 'terminal_name': terminalName,
+      if (orderSource != null) 'order_source': orderSource,
+      if (posOrderStatus != null) 'pos_order_status': posOrderStatus,
+      'subtotal': subtotal,
+      'grand_total': grandTotal,
+      'kitchen_ticket_status': statusOverride ?? kitchenTicketStatus,
+      'created_at': (createdAt != null && createdAt!.isNotEmpty)
+          ? createdAt
+          : receivedAt.toUtc().toIso8601String(),
+      if (updatedAt != null && updatedAt!.isNotEmpty) 'updated_at': updatedAt,
+      'items': items
+          .map((e) => e is Map ? Map<String, dynamic>.from(e) : e)
+          .toList(),
+      'void_items': voidItems
+          .map((e) => e is Map ? Map<String, dynamic>.from(e) : e)
+          .toList(),
+    };
+  }
 
   factory KitchenTicketEvent.fromJson(Map<String, dynamic> json) {
+    final hasItems = json.containsKey('items') && json['items'] is List;
+    final hasVoids =
+        json.containsKey('void_items') && json['void_items'] is List;
+
     return KitchenTicketEvent(
       ticketId:             AppConstants.parseInt(json['ticket_id']),
       orderId:              AppConstants.parseInt(json['order_id']),
       orderNumber:          json['order_number']?.toString() ?? '',
       orderType:            json['order_type']?.toString() ?? 'QuickSale',
+      businessId:           json['business_id']?.toString(),
       tableId:              json['table_id'] == null
                               ? null
                               : AppConstants.parseInt(json['table_id']),
       tableName:            json['table_name']?.toString(),
       customerName:         json['customer_name']?.toString(),
       customerPhone:        json['customer_phone']?.toString(),
+      terminalName:         json['terminal_name']?.toString(),
+      orderSource:          json['order_source']?.toString(),
+      posOrderStatus:       json['pos_order_status']?.toString(),
+      subtotal:             AppConstants.parseDouble(json['subtotal']),
+      grandTotal:           AppConstants.parseDouble(json['grand_total']),
+      createdAt:            json['created_at']?.toString(),
+      updatedAt:            json['updated_at']?.toString(),
+      items:                hasItems
+                              ? (json['items'] as List)
+                                  .map((e) => e is Map ? Map<String, dynamic>.from(e) : e)
+                                  .toList()
+                              : const [],
+      voidItems:            hasVoids
+                              ? (json['void_items'] as List)
+                                  .map((e) => e is Map ? Map<String, dynamic>.from(e) : e)
+                                  .toList()
+                              : const [],
+      hasItemsField:        hasItems,
+      hasVoidItemsField:    hasVoids,
+      isVoided:             json['is_voided'] == true,
       kitchenTicketStatus:  json['kitchen_ticket_status']?.toString() ?? 'KitchenIn',
       receivedAt:           DateTime.now(),
     );
@@ -207,6 +289,7 @@ class SocketService {
   // ── Kitchen-ticket & Table streams ───────────────────────
   // Additive — the existing order streams above are untouched.
   final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
+  final _ticketUpdatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
   final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
@@ -250,6 +333,9 @@ class SocketService {
   /// placed). The ticket starts at KitchenIn status.
   Stream<KitchenTicketEvent> get onTicketCreated => _ticketCreatedCtrl.stream;
 
+  /// An existing kitchen ticket was updated (items added/updated/voided or reopened).
+  Stream<KitchenTicketEvent> get onTicketUpdated => _ticketUpdatedCtrl.stream;
+
   /// Kitchen staff tapped Ready — the ticket moved KitchenIn → Ready.
   Stream<KitchenTicketEvent> get onTicketReady => _ticketReadyCtrl.stream;
 
@@ -268,6 +354,32 @@ class SocketService {
   @visibleForTesting
   void emitOrderChangedForTest(OrderEvent event) {
     _orderChangedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitTicketCreatedForTest(KitchenTicketEvent event) {
+    _ticketCreatedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitTicketUpdatedForTest(KitchenTicketEvent event) {
+    _ticketUpdatedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitTicketReadyForTest(KitchenTicketEvent event) {
+    _ticketReadyCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitTicketClosedForTest(KitchenTicketEvent event) {
+    _ticketClosedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitConnectionChangeForTest(bool connected) {
+    _connected = connected;
+    _connectionCtrl.add(connected);
   }
 
   bool _connected = false;
@@ -402,7 +514,7 @@ class SocketService {
 
     socket.on('kitchen_ticket_updated', (data) {
       final event = _parseTicket(data);
-      if (event != null) _ticketCreatedCtrl.add(event);
+      if (event != null) _ticketUpdatedCtrl.add(event);
     });
 
     socket.on('kitchen_ticket_ready', (data) {

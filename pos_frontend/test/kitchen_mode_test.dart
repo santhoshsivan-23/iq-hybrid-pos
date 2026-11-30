@@ -11,8 +11,10 @@ import 'package:flutter_frontend/screens/kitchen_in_t_screen.dart';
 import 'package:flutter_frontend/screens/kitchen_mode_screen.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/services/socket_service.dart';
 
 late List<String> _requestedQueries;
+late List<String> _ticketApiCalls;
 late List<List<String>> _statusWrites;
 
 Map<String, dynamic> _mockDineInOrder({
@@ -133,26 +135,30 @@ http.Client _createMockClient({
     }
 
     if (path.startsWith('/api/kitchen-tickets') || path.startsWith('/api/orders')) {
+      if (path.startsWith('/api/kitchen-tickets')) {
+        _ticketApiCalls.add(request.url.toString());
+      }
       _requestedQueries.add(request.url.query);
-      final status = request.url.queryParameters['status'] ?? '';
       final orderType = request.url.queryParameters['order_type'] ?? '';
 
-      List<Map<String, dynamic>> orders = [];
+      final resolvedDineIn = dineInOrders ?? [_mockDineInOrder(id: 101, number: 'DIN-001')];
+      final resolvedQuickSale = (qsPendingOrders != null || qsKitchenOrders != null)
+          ? [
+              ...?qsPendingOrders,
+              ...?qsKitchenOrders,
+            ]
+          : [
+              _mockQuickSaleOrder(id: 201, number: 'QS-001', status: 'Pending'),
+              _mockQuickSaleOrder(id: 202, number: 'QS-002', status: 'KitchenIn'),
+            ];
 
+      List<Map<String, dynamic>> orders = [];
       if (orderType == 'DineIn') {
-        orders = dineInOrders ?? [_mockDineInOrder(id: 101, number: 'DIN-001')];
+        orders = resolvedDineIn;
       } else if (orderType == 'QuickSale') {
-        if (qsPendingOrders != null || qsKitchenOrders != null) {
-          orders = [
-            if (qsPendingOrders != null) ...qsPendingOrders,
-            if (qsKitchenOrders != null) ...qsKitchenOrders,
-          ];
-        } else {
-          orders = [
-            _mockQuickSaleOrder(id: 201, number: 'QS-001', status: 'Pending'),
-            _mockQuickSaleOrder(id: 202, number: 'QS-002', status: 'KitchenIn'),
-          ];
-        }
+        orders = resolvedQuickSale;
+      } else {
+        orders = [...resolvedDineIn, ...resolvedQuickSale];
       }
 
       return _json({
@@ -189,11 +195,17 @@ Future<void> _pumpScreen(WidgetTester tester, Widget widget) async {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    SocketService.instance.skipConnectionForTest = true;
     _requestedQueries = [];
+    _ticketApiCalls = [];
     _statusWrites = [];
     final client = _createMockClient();
     OrderService.instance.client = client;
     SettingsService.instance.client = client;
+  });
+
+  tearDown(() {
+    SocketService.instance.skipConnectionForTest = false;
   });
 
   group('Kitchen Mode Navigation Buttons', () {
@@ -408,6 +420,127 @@ void main() {
 
       expect(find.text('Open'), findsOneWidget);
       expect(find.text('Exit Kitchen Mode'), findsNothing);
+    });
+  });
+
+  group('KitchenModeScreen Real-time Socket.IO & Optimization', () {
+    testWidgets('Calls /api/kitchen-tickets ONCE on open and handles created/updated/ready/closed with ZERO extra API calls', (tester) async {
+      OrderService.instance.client = _createMockClient(
+        dineInOrders: [_mockDineInOrder(id: 101, number: 'DIN-001')],
+        qsPendingOrders: [],
+        qsKitchenOrders: [],
+      );
+
+      await _pumpScreen(tester, const KitchenModeScreen(initialTab: KitchenModeTab.both));
+
+      // Exactly 1 initial API call (no separate DineIn + QuickSale fetches)
+      expect(_ticketApiCalls.length, 1);
+      expect(find.text('DIN-001'), findsOneWidget);
+
+      // 1. Incoming Smart Ordering ticket via Socket.IO
+      SocketService.instance.emitTicketCreatedForTest(
+        KitchenTicketEvent.fromJson({
+          'ticket_id': 301,
+          'order_id': 901,
+          'order_number': 'DIN-SMART-01',
+          'order_type': 'DineIn',
+          'table_id': 12,
+          'table_name': 'Table 5',
+          'terminal_name': 'Smart Ordering',
+          'order_source': 'Smart Ordering',
+          'kitchen_ticket_status': 'KitchenIn',
+          'grand_total': 250.0,
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+          'items': [
+            {'product_id': 10, 'product_name': 'Masala Dosa', 'quantity': 2, 'price': 125.0},
+          ],
+          'void_items': const [],
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('DIN-SMART-01'), findsOneWidget);
+      expect(find.text('Masala Dosa'), findsOneWidget);
+      expect(find.text('Smart Ordering'), findsOneWidget);
+      expect(_ticketApiCalls.length, 1);
+
+      // 2. Ticket updated: quantity changed, product added, product removed -> shown under VOIDED with strikethrough
+      SocketService.instance.emitTicketUpdatedForTest(
+        KitchenTicketEvent.fromJson({
+          'ticket_id': 301,
+          'order_id': 901,
+          'order_number': 'DIN-SMART-01',
+          'order_type': 'DineIn',
+          'table_id': 12,
+          'table_name': 'Table 5',
+          'terminal_name': 'Smart Ordering',
+          'order_source': 'Smart Ordering',
+          'kitchen_ticket_status': 'KitchenIn',
+          'grand_total': 425.0,
+          'items': [
+            {'product_id': 10, 'product_name': 'Masala Dosa', 'quantity': 3, 'price': 125.0},
+            {'product_id': 11, 'product_name': 'Filter Coffee', 'quantity': 1, 'price': 50.0},
+          ],
+          'void_items': [
+            {'product_id': 12, 'product_name': 'Idli Vada', 'quantity': 1, 'price': 80.0},
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      // Still only 1 card for DIN-SMART-01 (no duplicates) and still 1 API call total
+      expect(find.text('DIN-SMART-01'), findsOneWidget);
+      expect(find.text('Filter Coffee'), findsOneWidget);
+      expect(find.text('× 3'), findsOneWidget);
+      expect(find.text('VOIDED'), findsOneWidget);
+      final voidedText = tester.widget<Text>(find.text('Idli Vada'));
+      expect(voidedText.style?.decoration, TextDecoration.lineThrough);
+      expect(_ticketApiCalls.length, 1);
+
+      // 3. order.updated / order.created must NOT trigger extra full ticket API reloads
+      SocketService.instance.emitOrderChangedForTest(
+        OrderEvent.fromJson({
+          'order_id': 901,
+          'order_number': 'DIN-SMART-01',
+          'order_type': 'DineIn',
+          'order_status': 'KitchenIn',
+          'table_id': 12,
+          'table_name': 'Table 5',
+          'item_count': 2,
+          'grand_total': 425.0,
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(_ticketApiCalls.length, 1);
+
+      // 4. Ticket Ready event updates ticket status in-place with zero API calls
+      SocketService.instance.emitTicketReadyForTest(
+        KitchenTicketEvent.fromJson({
+          'ticket_id': 301,
+          'order_id': 901,
+          'order_number': 'DIN-SMART-01',
+          'order_type': 'DineIn',
+          'kitchen_ticket_status': 'Ready',
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ElevatedButton, 'Close Ticket'), findsOneWidget);
+      expect(_ticketApiCalls.length, 1);
+
+      // 5. Ticket Closed event removes ticket with zero API calls
+      SocketService.instance.emitTicketClosedForTest(
+        KitchenTicketEvent.fromJson({
+          'ticket_id': 301,
+          'order_id': 901,
+          'order_number': 'DIN-SMART-01',
+          'order_type': 'DineIn',
+          'kitchen_ticket_status': 'Closed',
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('DIN-SMART-01'), findsNothing);
+      expect(find.text('DIN-001'), findsOneWidget);
+      expect(_ticketApiCalls.length, 1);
     });
   });
 }

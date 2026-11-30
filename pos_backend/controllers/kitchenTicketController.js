@@ -13,6 +13,7 @@
 const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
 const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
+const { findOrderAcrossTables } = require('../utils/orderTransactionsHelper');
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -25,27 +26,173 @@ function safeInt(v) {
   return isNaN(n) ? null : n;
 }
 
+function toIsoTimestamp(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? String(val) : d.toISOString();
+}
+
+function parseJsonArray(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function normalizeVoidItem(vi) {
+  if (!vi || typeof vi !== 'object') return null;
+  const qty = parseInt(vi.quantity, 10) || 0;
+  if (qty <= 0) return null;
+  return {
+    item_key: vi.item_key || null,
+    product_id: vi.product_id === null || vi.product_id === undefined ? null : parseInt(vi.product_id, 10),
+    product_name: vi.product_name != null ? String(vi.product_name) : 'Product',
+    price: Number(vi.price) || 0,
+    quantity: qty,
+  };
+}
+
+function mergeVoidItems(baseList = [], incomingList = []) {
+  const merged = [];
+  const appendList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      const vi = normalizeVoidItem(raw);
+      if (!vi) continue;
+      const existing = merged.find(
+        (item) =>
+          (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
+          (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
+      );
+      if (existing) {
+        existing.quantity += vi.quantity;
+      } else {
+        merged.push({ ...vi });
+      }
+    }
+  };
+  appendList(baseList);
+  appendList(incomingList);
+  return merged;
+}
+
+let _hasVoidItemsCol = null;
+async function hasVoidItemsColumn() {
+  if (_hasVoidItemsCol === true) return true;
+  try {
+    const [cols] = await db.execute("SHOW COLUMNS FROM kitchen_tickets LIKE 'void_items'");
+    _hasVoidItemsCol = cols.length > 0;
+    return _hasVoidItemsCol;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function readVoidItemsFromPrintedBatches(orderIds) {
+  const byOrder = new Map();
+  if (!Array.isArray(orderIds) || orderIds.length === 0) return byOrder;
+
+  const [batches] = await db.query(
+    `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
+    [orderIds]
+  );
+
+  for (const batch of batches) {
+    try {
+      const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+      if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
+        const current = byOrder.get(batch.order_id) || [];
+        byOrder.set(batch.order_id, mergeVoidItems(current, parsed.void_items));
+      }
+    } catch (_) { }
+  }
+  return byOrder;
+}
+
+/**
+ * Resolves accumulated voided items for a list of order IDs.
+ * Prefers `kitchen_tickets.void_items` when populated (works even without a
+ * physical kitchen printer), falling back to printed `kitchen_print_batches`
+ * only for legacy rows created before `kitchen_tickets.void_items` existed.
+ */
+async function readVoidItemsByOrderIds(orderIds, prefetchedTicketRows = null) {
+  const result = new Map();
+  const cleanIds = [...new Set((orderIds || []).map((id) => parseInt(id, 10)).filter((id) => id > 0))];
+  if (cleanIds.length === 0) return result;
+
+  const legacyIds = [];
+  const hasVoidCol = await hasVoidItemsColumn();
+
+  if (hasVoidCol) {
+    let ticketRows = prefetchedTicketRows;
+    if (!ticketRows) {
+      const [rows] = await db.query(
+        'SELECT order_id, void_items AS ticket_void_items FROM kitchen_tickets WHERE order_id IN (?)',
+        [cleanIds]
+      );
+      ticketRows = rows;
+    }
+
+    const rowByOrder = new Map();
+    for (const row of ticketRows) {
+      if (row && row.order_id) rowByOrder.set(parseInt(row.order_id, 10), row);
+    }
+
+    for (const oid of cleanIds) {
+      const row = rowByOrder.get(oid);
+      const parsed = row ? parseJsonArray(row.ticket_void_items) : null;
+      if (parsed !== null) {
+        result.set(oid, mergeVoidItems([], parsed));
+      } else {
+        legacyIds.push(oid);
+      }
+    }
+  } else {
+    legacyIds.push(...cleanIds);
+  }
+
+  if (legacyIds.length > 0) {
+    const legacyMap = await readVoidItemsFromPrintedBatches(legacyIds);
+    for (const oid of legacyIds) {
+      result.set(oid, legacyMap.get(oid) || []);
+    }
+  }
+
+  return result;
+}
+
+async function fetchOrderTicketMeta(orderId) {
+  if (!orderId) return {};
+  try {
+    const found = await findOrderAcrossTables(db, orderId);
+    const ord = found && (found.row || found.order);
+    if (!ord) return {};
+    return {
+      grand_total: Number(ord.grand_total) || 0,
+      subtotal: Number(ord.subtotal) || 0,
+      terminal_name: ord.terminal_name || null,
+      order_source: ord.order_source || null,
+      pos_order_status: ord.order_status || null,
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
 // ── Internal: create a ticket after order insert ───────────────
 
 /**
- * Called from orderController.createOrder after a successful
- * INSERT (or UPDATE for existing DineIn tables).
+ * Called from orderController after a successful INSERT / UPDATE.
  *
  * Creates or reopens a kitchen_tickets row and broadcasts
- * `kitchen_ticket_created` / `kitchen_ticket_updated` to all terminals.
- *
- * If a ticket already exists for this order (e.g. table adds new items):
- * - Reopens ticket to 'KitchenIn' (Preparing)
- * - Updates items to the newly submitted items only
- *
- * @param {number}       orderId
- * @param {string}       orderNumber
- * @param {string}       orderType       'DineIn' | 'QuickSale'
- * @param {string}       businessId
- * @param {number|null}  tableId
- * @param {string|null}  tableName
- * @param {string|null}  customerName
- * @param {Array|null}   items           Submitted items for this ticket
+ * `kitchen_ticket_created` (new) or `kitchen_ticket_updated` (updated)
+ * with the full ticket snapshot (items, void_items, totals, timestamps).
  */
 async function createTicketForOrder({
   orderId,
@@ -56,6 +203,7 @@ async function createTicketForOrder({
   tableName = null,
   customerName = null,
   items = [],
+  newlyVoidItems = [],
 }) {
   try {
     // Always use the complete accumulated item list for the order so the
@@ -86,9 +234,13 @@ async function createTicketForOrder({
       }
     }
 
+    const hasVoidCol = await hasVoidItemsColumn();
+
     // Check if a ticket already exists for this order
     const [existing] = await db.execute(
-      'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
+      hasVoidCol
+        ? 'SELECT id, kitchen_ticket_status, void_items, created_at FROM kitchen_tickets WHERE order_id = ?'
+        : 'SELECT id, kitchen_ticket_status, created_at FROM kitchen_tickets WHERE order_id = ?',
       [orderId]
     );
 
@@ -120,58 +272,128 @@ async function createTicketForOrder({
       return;
     }
 
+    const isUpdate = existing.length > 0;
+    let accumulatedVoidItems = [];
+    if (isUpdate) {
+      let baseVoids = hasVoidCol ? parseJsonArray(existing[0].void_items) : null;
+      if (baseVoids === null && orderId) {
+        const legacyMap = await readVoidItemsFromPrintedBatches([orderId]);
+        baseVoids = legacyMap.get(orderId) || [];
+      }
+      accumulatedVoidItems = mergeVoidItems(baseVoids || [], newlyVoidItems);
+    } else {
+      accumulatedVoidItems = mergeVoidItems([], newlyVoidItems);
+    }
+
     const itemsJson = JSON.stringify(fullItems || []);
+    const voidItemsJson = JSON.stringify(accumulatedVoidItems || []);
 
     let ticketId = null;
 
-    if (existing.length > 0) {
+    if (isUpdate) {
       ticketId = existing[0].id;
-      await db.execute(
-        `UPDATE kitchen_tickets
-           SET kitchen_ticket_status = 'KitchenIn',
-               items = ?,
-               order_number = ?,
-               order_type = ?,
-               table_id = ?,
-               table_name = ?,
-               customer_name = ?,
-               updated_at = NOW()
-         WHERE id = ?`,
-        [
-          itemsJson,
-          safeStr(orderNumber),
-          orderType,
-          tableId ? safeInt(tableId) : null,
-          tableName ? safeStr(tableName) : null,
-          customerName ? safeStr(customerName) : null,
-          ticketId,
-        ]
-      );
+      if (hasVoidCol) {
+        await db.execute(
+          `UPDATE kitchen_tickets
+              SET kitchen_ticket_status = 'KitchenIn',
+                  items = ?,
+                  void_items = ?,
+                  order_number = ?,
+                  order_type = ?,
+                  table_id = ?,
+                  table_name = ?,
+                  customer_name = ?,
+                  updated_at = NOW()
+            WHERE id = ?`,
+          [
+            itemsJson,
+            voidItemsJson,
+            safeStr(orderNumber),
+            orderType,
+            tableId ? safeInt(tableId) : null,
+            tableName ? safeStr(tableName) : null,
+            customerName ? safeStr(customerName) : null,
+            ticketId,
+          ]
+        );
+      } else {
+        await db.execute(
+          `UPDATE kitchen_tickets
+              SET kitchen_ticket_status = 'KitchenIn',
+                  items = ?,
+                  order_number = ?,
+                  order_type = ?,
+                  table_id = ?,
+                  table_name = ?,
+                  customer_name = ?,
+                  updated_at = NOW()
+            WHERE id = ?`,
+          [
+            itemsJson,
+            safeStr(orderNumber),
+            orderType,
+            tableId ? safeInt(tableId) : null,
+            tableName ? safeStr(tableName) : null,
+            customerName ? safeStr(customerName) : null,
+            ticketId,
+          ]
+        );
+      }
 
       // Clean up any extra duplicate tickets for this order if any exist
       if (existing.length > 1) {
         await db.execute('DELETE FROM kitchen_tickets WHERE order_id = ? AND id != ?', [orderId, ticketId]);
       }
     } else {
-      const [result] = await db.execute(
-        `INSERT INTO kitchen_tickets
-           (order_id, order_number, order_type, business_id,
-            table_id, table_name, customer_name,
-            kitchen_ticket_status, items)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
-        [
-          orderId,
-          safeStr(orderNumber),
-          orderType,
-          safeStr(businessId),
-          tableId ? safeInt(tableId) : null,
-          tableName ? safeStr(tableName) : null,
-          customerName ? safeStr(customerName) : null,
-          itemsJson,
-        ]
-      );
-      ticketId = result.insertId;
+      if (hasVoidCol) {
+        const [result] = await db.execute(
+          `INSERT INTO kitchen_tickets
+             (order_id, order_number, order_type, business_id,
+              table_id, table_name, customer_name,
+              kitchen_ticket_status, items, void_items)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?, ?)`,
+          [
+            orderId,
+            safeStr(orderNumber),
+            orderType,
+            safeStr(businessId),
+            tableId ? safeInt(tableId) : null,
+            tableName ? safeStr(tableName) : null,
+            customerName ? safeStr(customerName) : null,
+            itemsJson,
+            voidItemsJson,
+          ]
+        );
+        ticketId = result.insertId;
+      } else {
+        const [result] = await db.execute(
+          `INSERT INTO kitchen_tickets
+             (order_id, order_number, order_type, business_id,
+              table_id, table_name, customer_name,
+              kitchen_ticket_status, items)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
+          [
+            orderId,
+            safeStr(orderNumber),
+            orderType,
+            safeStr(businessId),
+            tableId ? safeInt(tableId) : null,
+            tableName ? safeStr(tableName) : null,
+            customerName ? safeStr(customerName) : null,
+            itemsJson,
+          ]
+        );
+        ticketId = result.insertId;
+      }
     }
+
+    const [[ktTimes]] = await db.execute(
+      'SELECT created_at, updated_at FROM kitchen_tickets WHERE id = ?',
+      [ticketId]
+    );
+    const orderMeta = await fetchOrderTicketMeta(orderId);
+    const createdAtIso = toIsoTimestamp(ktTimes?.created_at || existing[0]?.created_at) || new Date().toISOString();
+    const updatedAtIso = toIsoTimestamp(ktTimes?.updated_at) || new Date().toISOString();
 
     const payload = {
       ticket_id: ticketId,
@@ -184,15 +406,72 @@ async function createTicketForOrder({
       customer_name: customerName,
       kitchen_ticket_status: 'KitchenIn',
       items: fullItems || [],
+      void_items: accumulatedVoidItems || [],
+      grand_total: orderMeta.grand_total ?? 0,
+      subtotal: orderMeta.subtotal ?? 0,
+      terminal_name: orderMeta.terminal_name ?? null,
+      order_source: orderMeta.order_source ?? null,
+      pos_order_status: orderMeta.pos_order_status ?? 'KitchenIn',
+      created_at: createdAtIso,
+      updated_at: updatedAtIso,
     };
 
-    emitToBusiness(businessId, 'kitchen_ticket_created', payload);
-    emitToBusiness(businessId, 'kitchen_ticket_updated', payload);
+    emitToBusiness(
+      businessId,
+      isUpdate ? 'kitchen_ticket_updated' : 'kitchen_ticket_created',
+      payload
+    );
     if (tableId) {
       emitToTable(tableId, 'kitchen_ticket_updated', payload);
     }
   } catch (err) {
     console.error('createTicketForOrder failed (non-fatal):', err.message);
+  }
+}
+
+/**
+ * Closes any non-closed kitchen tickets when an order is cancelled/voided via
+ * status update and notifies all connected KDS/ODS and Smart Ordering clients.
+ */
+async function closeTicketsForOrder(orderId, businessId = null, orderFallback = {}) {
+  try {
+    if (!orderId) return;
+    const [ktRows] = await db.execute(
+      `SELECT id, order_id, order_number, order_type, business_id,
+              table_id, table_name, customer_name, kitchen_ticket_status
+         FROM kitchen_tickets
+        WHERE order_id = ? AND kitchen_ticket_status <> 'Closed'`,
+      [orderId]
+    );
+    if (ktRows.length === 0) return;
+
+    await db.execute(
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed', updated_at = NOW() WHERE order_id = ? AND kitchen_ticket_status <> 'Closed'",
+      [orderId]
+    );
+
+    for (const kt of ktRows) {
+      const biz = kt.business_id || businessId || orderFallback.business_id || null;
+      const tId = kt.table_id ?? orderFallback.table_id ?? null;
+      const closedPayload = {
+        ticket_id: kt.id,
+        order_id: kt.order_id,
+        order_number: kt.order_number || orderFallback.order_number || '',
+        order_type: kt.order_type || orderFallback.order_type || 'QuickSale',
+        business_id: biz,
+        table_id: tId,
+        table_name: kt.table_name ?? orderFallback.table_name ?? null,
+        customer_name: kt.customer_name ?? orderFallback.customer_name ?? null,
+        kitchen_ticket_status: 'Closed',
+        is_voided: true,
+      };
+      emitToBusiness(biz, 'kitchen_ticket_closed', closedPayload);
+      if (tId) {
+        emitToTable(tId, 'kitchen_ticket_closed', closedPayload);
+      }
+    }
+  } catch (err) {
+    console.error('closeTicketsForOrder failed (non-fatal):', err.message);
   }
 }
 
@@ -238,6 +517,8 @@ async function getKitchenTickets(req, res) {
     const whereStr = where.length ? ' WHERE ' + where.join(' AND ') : '';
 
     // Fetch tickets joined with order grand_total for the card footer
+    const hasVoidCol = await hasVoidItemsColumn();
+    const voidSelect = hasVoidCol ? 'kt.void_items AS ticket_void_items,' : '';
     const queryParams = [businessId, businessId, ...params];
     const [tickets] = await db.execute(
       `SELECT
@@ -251,21 +532,23 @@ async function getKitchenTickets(req, res) {
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name,
          kt.kitchen_ticket_status,
          kt.items                 AS ticket_items,
+         ${voidSelect}
          kt.created_at,
          kt.updated_at,
          o.grand_total,
          o.subtotal,
          o.terminal_name,
+         o.order_source,
          o.order_status           AS pos_order_status
        FROM kitchen_tickets kt
        JOIN (
          SELECT id, order_number, order_type, table_id, table_name, customer_id,
-                grand_total, subtotal, terminal_name, order_status
+                grand_total, subtotal, terminal_name, order_source, order_status
            FROM orders
           WHERE business_id = ?
          UNION ALL
          SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id,
-                t.grand_total, t.subtotal, t.terminal_name, t.order_status
+                t.grand_total, t.subtotal, t.terminal_name, t.order_source, t.order_status
            FROM transactions t
           WHERE t.business_id = ?
             AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
@@ -299,48 +582,17 @@ async function getKitchenTickets(req, res) {
         await attachOrderItemModifiersAndCombos(db, itemsList);
       }
       ticket.items = itemsList;
+      if (ticket.created_at) ticket.created_at = toIsoTimestamp(ticket.created_at);
+      if (ticket.updated_at) ticket.updated_at = toIsoTimestamp(ticket.updated_at);
     }
 
-    // ── Attach void_items from kitchen_print_batches ──────────
+    // ── Attach void_items (kt.void_items preferred, printed batch fallback) ──
     const orderIds = tickets.map((t) => t.order_id).filter(Boolean);
     if (orderIds.length > 0) {
-      const [batches] = await db.query(
-        `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
-        [orderIds]
-      );
-
-      const voidByOrder = new Map();
-      for (const batch of batches) {
-        try {
-          const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
-          if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
-            const list = voidByOrder.get(batch.order_id) || [];
-            for (const vi of parsed.void_items) {
-              const qty = parseInt(vi.quantity, 10) || 0;
-              if (qty <= 0) continue;
-              const existing = list.find((item) =>
-                (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
-                (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
-              );
-              if (existing) {
-                existing.quantity += qty;
-              } else {
-                list.push({
-                  item_key: vi.item_key || null,
-                  product_id: vi.product_id == null ? null : parseInt(vi.product_id, 10),
-                  product_name: vi.product_name,
-                  price: Number(vi.price) || 0,
-                  quantity: qty,
-                });
-              }
-            }
-            voidByOrder.set(batch.order_id, list);
-          }
-        } catch (_) { }
-      }
-
+      const voidByOrder = await readVoidItemsByOrderIds(orderIds, tickets);
       for (const ticket of tickets) {
         ticket.void_items = voidByOrder.get(ticket.order_id) || [];
+        delete ticket.ticket_void_items;
       }
     }
 
@@ -536,7 +788,10 @@ async function closeTicket(req, res) {
 
 module.exports = {
   createTicketForOrder,
+  closeTicketsForOrder,
   getKitchenTickets,
   markTicketReady,
   closeTicket,
+  mergeVoidItems,
+  readVoidItemsByOrderIds,
 };
