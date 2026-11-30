@@ -141,7 +141,8 @@ class ProductRepository {
   /// that got the categories and then lost the connection must not leave a
   /// handset holding new categories against yesterday's products.
   Future<SyncResult> sync({required String businessId, DateTime? since}) async {
-    final categoryResult = await PosService.instance.fetchCategories();
+    final categoryResult =
+        await PosService.instance.fetchCategories(businessId: businessId);
     if (categoryResult.failed) {
       return SyncResult.failure(categoryResult.error!);
     }
@@ -149,6 +150,7 @@ class ProductRepository {
     final useDelta = deltaSyncEnabled && since != null;
     final download = await _downloadProducts(
       updatedSince: useDelta ? since : null,
+      businessId: businessId,
     );
     if (download.error != null) return SyncResult.failure(download.error!);
 
@@ -190,7 +192,7 @@ class ProductRepository {
     // Remove ONLY this Sub-Terminal's ID from `product_sync_tracking` once both
     // the Product API download and local SQLite write have succeeded.
     if (wrote == true) {
-      await PosService.instance.acknowledgeProductSync();
+      await PosService.instance.acknowledgeProductSync(businessId: businessId);
     }
 
     return SyncResult.success(
@@ -208,7 +210,8 @@ class ProductRepository {
       return sync(businessId: businessId);
     }
 
-    final raw = await PosService.instance.fetchProductSyncDelta();
+    final raw =
+        await PosService.instance.fetchProductSyncDelta(businessId: businessId);
     if (raw['unsupported'] == true) {
       return sync(businessId: businessId);
     }
@@ -293,6 +296,7 @@ class ProductRepository {
     await PosService.instance.acknowledgeProductSync(
       productIds: syncedIds,
       syncedBefore: serverTime,
+      businessId: businessId,
     );
 
     return SyncResult.success(
@@ -305,7 +309,10 @@ class ProductRepository {
   }
 
   /// Pages the product list down in full.
-  Future<_Download> _downloadProducts({DateTime? updatedSince}) async {
+  Future<_Download> _downloadProducts({
+    DateTime? updatedSince,
+    String? businessId,
+  }) async {
     final products = <ProductModel>[];
 
     for (var page = 1; page <= _maxPages; page++) {
@@ -313,6 +320,7 @@ class ProductRepository {
         page: page,
         limit: _pageSize,
         updatedSince: updatedSince,
+        businessId: businessId,
       );
 
       if (result.failed) return _Download.failed(result.error!);

@@ -49,19 +49,30 @@ class AuthService {
   }
 
   Future<String?> getToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(AppConstants.prefToken);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(AppConstants.prefToken);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<UserModel?> getStoredUser() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(AppConstants.prefUser);
-    if (raw == null) return null;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(AppConstants.prefUser);
+      if (raw == null) return null;
       return UserModel.fromJsonString(raw);
     } catch (_) {
       return null;
     }
+  }
+
+  /// Returns the current business ID from the stored session user, or null if unavailable.
+  Future<String?> getBusinessId() async {
+    final user = await getStoredUser();
+    final biz = user?.businessId.trim();
+    return (biz != null && biz.isNotEmpty) ? biz : null;
   }
 
   Future<bool> isLoggedIn() async {
@@ -70,17 +81,29 @@ class AuthService {
   }
 
   Future<void> logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(AppConstants.prefToken);
-    await prefs.remove(AppConstants.prefUser);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(AppConstants.prefToken);
+      await prefs.remove(AppConstants.prefUser);
+    } catch (_) {}
   }
 
-  /// Authorization header for the endpoints that accept a token.
-  Future<Map<String, String>> authHeaders({bool json = false}) async {
+  /// Authorization and tenant headers (`Bearer` token + `X-Business-Id`, plus optional `X-Terminal-Id`).
+  Future<Map<String, String>> authHeaders({
+    bool json = false,
+    String? businessId,
+    int? terminalId,
+  }) async {
     final token = await getToken();
+    final explicitBiz = businessId?.trim();
+    final bizId = (explicitBiz != null && explicitBiz.isNotEmpty)
+        ? explicitBiz
+        : await getBusinessId();
     return {
       ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      if (bizId != null && bizId.isNotEmpty) 'X-Business-Id': bizId,
+      if (terminalId != null && terminalId > 0) 'X-Terminal-Id': '$terminalId',
     };
   }
 }
