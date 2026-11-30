@@ -79,7 +79,8 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // Check Cash Register status BEFORE finalizing terminal session / sockets.
     // Primary Terminal requires an active (or newly opened) Cash Register before
     // allowing access to /main.
-    final cashStatus = await CashFloatService.instance.checkStatus(terminalId: terminal.id);
+    final cashStatus =
+        await CashFloatService.instance.checkStatus(terminalId: terminal.id);
     if (!mounted) return;
 
     if (!cashStatus.requestSucceeded) {
@@ -90,7 +91,8 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            cashStatus.errorMessage ?? 'Unable to verify Cash Register status. Please check your connection.',
+            cashStatus.errorMessage ??
+                'Unable to verify Cash Register status. Please check your connection.',
             style: GoogleFonts.inter(fontWeight: FontWeight.w600),
           ),
           backgroundColor: AppConstants.posRed,
@@ -118,7 +120,8 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         _isSelecting = false;
         _pendingId = null;
       });
-      final opened = await OpenShiftDialog.show(context, barrierDismissible: false);
+      final opened =
+          await OpenShiftDialog.show(context, barrierDismissible: false);
       if (opened != true || !CashFloatService.instance.isOpen.value) {
         // User canceled or failed to open the Cash Register: roll back terminal
         // selection and block login into the POS app.
@@ -171,79 +174,112 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppConstants.posBackground,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildHeader(),
-                  const SizedBox(height: 32),
-                  _buildBody(),
-                  const SizedBox(height: 24),
-                  _buildFooter(),
-                ],
+      backgroundColor: const Color(0xFFF6FAF7),
+      body: Stack(
+        children: [
+          const Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _TerminalSelectionBackgroundPainter(),
               ),
             ),
           ),
-        ),
+          SafeArea(
+            child: Column(
+              children: [
+                _buildFixedHeader(context),
+                Expanded(
+                  child: _buildScrollableTerminalArea(context),
+                ),
+                _buildFixedFooter(),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildHeader() {
-    return Column(
-      children: [
-        Container(
-          width: 68,
-          height: 68,
-          decoration: BoxDecoration(
-            color: AppConstants.posGreenLight,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: AppConstants.posGreen, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: AppConstants.posGreen.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
+  Widget _buildFixedHeader(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).height < 640;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, compact ? 16 : 28, 24, compact ? 10 : 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: compact ? 58 : 68,
+            height: compact ? 58 : 68,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: AppConstants.posGreen.withValues(alpha: 0.45),
+                width: 1.4,
               ),
-            ],
+              boxShadow: [
+                BoxShadow(
+                  color: AppConstants.posGreen.withValues(alpha: 0.22),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Image.asset(
+              'assets/images/iq_logo_transparent_corners.png',
+              fit: BoxFit.contain,
+            ),
           ),
-          child: Center(
-            child: FractionallySizedBox(
-              widthFactor: 0.8,
-              heightFactor: 0.8,
-              child: Image.asset(
-                'assets/images/IQ.png',
-                fit: BoxFit.contain,
+          SizedBox(height: compact ? 12 : 18),
+          Text(
+            'Select Your Terminal',
+            style: GoogleFonts.inter(
+              fontSize: compact ? 24 : 29,
+              fontWeight: FontWeight.w800,
+              color: const Color(0xFF111827),
+              letterSpacing: -0.6,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Choose the station this device is running as',
+            style: GoogleFonts.inter(
+              fontSize: 14.5,
+              color: const Color(0xFF6B7280),
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScrollableTerminalArea(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, viewportConstraints) {
+        return ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: SingleChildScrollView(
+            key: const Key('terminal_list_scroll_view'),
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (viewportConstraints.maxHeight - 28)
+                    .clamp(0.0, double.infinity),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 860),
+                  child: _buildBody(),
+                ),
               ),
             ),
           ),
-        ),
-        const SizedBox(height: 20),
-        Text(
-          'Select Your Terminal',
-          style: GoogleFonts.inter(
-            fontSize: 28,
-            fontWeight: FontWeight.w800,
-            color: AppConstants.posTextDark,
-            letterSpacing: -0.5,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          'Choose the station this device is running as',
-          style: GoogleFonts.inter(
-            fontSize: 14.5,
-            color: AppConstants.posTextMedium,
-          ),
-          textAlign: TextAlign.center,
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -281,17 +317,15 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // One card per row on a phone-width window, two side by side once
-        // there is room — the cards stay legible instead of stretching.
         final columns = constraints.maxWidth < 560 ? 1 : 2;
         return Wrap(
-          spacing: 16,
-          runSpacing: 16,
+          spacing: 18,
+          runSpacing: 18,
           alignment: WrapAlignment.center,
           children: _terminals.map((terminal) {
             final width = columns == 1
                 ? constraints.maxWidth
-                : (constraints.maxWidth - 16) / 2;
+                : (constraints.maxWidth - 18) / 2;
             return SizedBox(
               width: width,
               child: _buildTerminalCard(terminal),
@@ -304,7 +338,13 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
 
   Widget _buildTerminalCard(TerminalModel terminal) {
     final isPrimary = terminal.isPrimary;
-    final accent = isPrimary ? AppConstants.posGreen : const Color(0xFF6366F1);
+    const primaryGreen = AppConstants.posGreen;
+    const subViolet = Color(0xFF6366F1);
+    final accent = isPrimary ? primaryGreen : subViolet;
+    final iconBg = isPrimary
+        ? const Color(0xFFDCFCE7)
+        : const Color(0xFFF3F0FF);
+    final iconColor = isPrimary ? const Color(0xFF16A34A) : subViolet;
     final isPending = _isSelecting && _pendingId == terminal.id;
 
     return MouseRegion(
@@ -315,97 +355,138 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         onTap: _isSelecting ? null : () => _select(terminal),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: AppConstants.posSurface,
-            borderRadius: BorderRadius.circular(16),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: isPending ? accent : const Color(0xFFE5E7EB),
-              width: isPending ? 2 : 1,
+              color: isPending
+                  ? accent
+                  : (isPrimary ? primaryGreen : const Color(0xFFE5E7EB)),
+              width: isPending ? 2 : (isPrimary ? 1.5 : 1),
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.05),
-                blurRadius: 16,
+                color: isPrimary
+                    ? primaryGreen.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.05),
+                blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
             ],
           ),
-          child: Row(
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
             children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  isPrimary
-                      ? Icons.point_of_sale_rounded
-                      : Icons.tablet_mac_rounded,
-                  color: accent,
-                  size: 26,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _TerminalCardCornerWavePainter(
+                      color: accent,
+                      isPrimary: isPrimary,
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                child: Row(
                   children: [
-                    Text(
-                      terminal.terminalName,
-                      style: GoogleFonts.inter(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      child: Icon(
+                        isPrimary
+                            ? Icons.point_of_sale_rounded
+                            : Icons.tablet_mac_rounded,
+                        color: iconColor,
+                        size: 27,
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        _buildTypeChip(terminal.terminalType, accent),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            terminal.terminalCode,
-                            style: GoogleFonts.robotoMono(
-                              fontSize: 12,
-                              color: AppConstants.posTextLight,
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            terminal.terminalName,
+                            style: GoogleFonts.inter(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF111827),
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              _buildTypeChip(terminal.terminalType),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  terminal.terminalCode,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: const Color(0xFF4B5563),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            isPrimary
+                                ? 'Printing, kitchen tickets and live order alerts'
+                                : 'Order entry station with direct receipt and kitchen printing',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: const Color(0xFF6B7280),
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      isPrimary
-                          ? 'Printing, kitchen tickets and live order alerts'
-                          : 'Order entry station with direct receipt and kitchen printing',
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        color: AppConstants.posTextMedium,
-                        height: 1.35,
+                    const SizedBox(width: 12),
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isPrimary
+                            ? const Color(0xFFDCFCE7)
+                            : const Color(0xFFF3F4F6),
+                      ),
+                      child: Center(
+                        child: isPending
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : Icon(
+                                Icons.chevron_right_rounded,
+                                size: 20,
+                                color: isPrimary
+                                    ? const Color(0xFF16A34A)
+                                    : const Color(0xFF374151),
+                              ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              if (isPending)
-                const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: AppConstants.posGreen),
-                )
-              else
-                Icon(Icons.arrow_forward_ios_rounded,
-                    size: 16, color: AppConstants.posTextLight),
             ],
           ),
         ),
@@ -413,19 +494,20 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     );
   }
 
-  Widget _buildTypeChip(String type, Color accent) {
+  Widget _buildTypeChip(String type) {
+    final isPrimary = type == TerminalModel.typePrimary;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.12),
+        color: isPrimary ? AppConstants.posGreen : const Color(0xFFEDE9FE),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
-        type == TerminalModel.typePrimary ? 'Primary' : 'Sub',
+        isPrimary ? 'Primary' : 'Sub',
         style: GoogleFonts.inter(
           fontSize: 11,
           fontWeight: FontWeight.w700,
-          color: accent,
+          color: isPrimary ? Colors.white : const Color(0xFF6366F1),
         ),
       ),
     );
@@ -445,8 +527,16 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         color: AppConstants.posSurface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 40, color: color),
           const SizedBox(height: 14),
@@ -476,8 +566,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
             style: ElevatedButton.styleFrom(
               backgroundColor: AppConstants.posGreen,
               foregroundColor: Colors.white,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
@@ -488,35 +577,186 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     );
   }
 
-  Widget _buildFooter() {
+  Widget _buildFixedFooter() {
     // Without this the screen is a dead end for anyone who signed in as the
     // wrong user — there is nothing else to navigate to from here.
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          _user == null ? 'Signed in' : 'Signed in as ${_user!.username} · ',
-          style: GoogleFonts.inter(
-            fontSize: 13.5,
-            color: AppConstants.posTextMedium,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 22),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 6,
+        children: [
+          Text(
+            _user == null ? 'Signed in' : 'Signed in as ${_user!.username}',
+            style: GoogleFonts.inter(
+              fontSize: 13.5,
+              color: const Color(0xFF4B5563),
+            ),
           ),
-        ),
-        MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            onTap: _logout,
-            child: Text(
-              'Sign out',
-              style: GoogleFonts.inter(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posGreen,
+          Container(
+            width: 1,
+            height: 15,
+            color: const Color(0xFFD1D5DB),
+          ),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: _logout,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.logout_rounded,
+                    size: 16,
+                    color: Color(0xFF16A34A),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Sign out',
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF16A34A),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
+}
+
+/// Paints the soft mint background wash and sweeping green corner curves.
+class _TerminalSelectionBackgroundPainter extends CustomPainter {
+  const _TerminalSelectionBackgroundPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+
+    final basePaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Color(0xFFEFF9F1),
+          Color(0xFFFCFDFC),
+          Color(0xFFEAF7EE),
+        ],
+        stops: [0.0, 0.5, 1.0],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), basePaint);
+
+    // Top-left soft outer glow wave
+    final topOuter = Path()
+      ..moveTo(0, 0)
+      ..lineTo(w * 0.28, 0)
+      ..cubicTo(w * 0.18, h * 0.16, w * 0.08, h * 0.14, 0, h * 0.34)
+      ..close();
+    canvas.drawPath(
+      topOuter,
+      Paint()
+        ..color = const Color(0xFF4ADE80).withValues(alpha: 0.20)
+        ..style = PaintingStyle.fill,
+    );
+
+    // Top-left vivid lime-green accent wave
+    final topInner = Path()
+      ..moveTo(0, 0)
+      ..lineTo(w * 0.16, 0)
+      ..cubicTo(w * 0.10, h * 0.10, w * 0.04, h * 0.10, 0, h * 0.20)
+      ..close();
+    canvas.drawPath(
+      topInner,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF84EA4A), Color(0xFF33BA37)],
+        ).createShader(Rect.fromLTWH(0, 0, w * 0.2, h * 0.25)),
+    );
+
+    // Bottom-right soft outer glow wave
+    final bottomOuter = Path()
+      ..moveTo(w * 0.56, h)
+      ..cubicTo(w * 0.72, h * 0.90, w * 0.85, h * 0.82, w, h * 0.62)
+      ..lineTo(w, h)
+      ..close();
+    canvas.drawPath(
+      bottomOuter,
+      Paint()
+        ..color = const Color(0xFF4ADE80).withValues(alpha: 0.22)
+        ..style = PaintingStyle.fill,
+    );
+
+    // Bottom-right vivid sweeping green wave
+    final bottomInner = Path()
+      ..moveTo(w * 0.66, h)
+      ..cubicTo(w * 0.78, h * 0.92, w * 0.90, h * 0.86, w, h * 0.72)
+      ..lineTo(w, h)
+      ..close();
+    canvas.drawPath(
+      bottomInner,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.bottomLeft,
+          end: Alignment.topRight,
+          colors: [Color(0xFF82E949), Color(0xFF2CB83A)],
+        ).createShader(Rect.fromLTWH(w * 0.6, h * 0.68, w * 0.4, h * 0.32)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Paints the subtle translucent corner wave inside each terminal card.
+class _TerminalCardCornerWavePainter extends CustomPainter {
+  final Color color;
+  final bool isPrimary;
+
+  const _TerminalCardCornerWavePainter({
+    required this.color,
+    required this.isPrimary,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+
+    final outer = Path()
+      ..moveTo(w * 0.58, h)
+      ..cubicTo(w * 0.74, h * 0.92, w * 0.87, h * 0.84, w, h * 0.66)
+      ..lineTo(w, h)
+      ..close();
+    canvas.drawPath(
+      outer,
+      Paint()
+        ..color = color.withValues(alpha: isPrimary ? 0.14 : 0.10)
+        ..style = PaintingStyle.fill,
+    );
+
+    final inner = Path()
+      ..moveTo(w * 0.72, h)
+      ..cubicTo(w * 0.83, h * 0.94, w * 0.92, h * 0.88, w, h * 0.76)
+      ..lineTo(w, h)
+      ..close();
+    canvas.drawPath(
+      inner,
+      Paint()
+        ..color = color.withValues(alpha: isPrimary ? 0.34 : 0.22)
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _TerminalCardCornerWavePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.isPrimary != isPrimary;
 }

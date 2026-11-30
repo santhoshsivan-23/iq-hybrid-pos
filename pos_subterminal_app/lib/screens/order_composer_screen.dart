@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import '../state/menu_layout_preference.dart';
 import '../state/product_catalog.dart';
 import '../utils/kitchen_delta.dart';
 import '../widgets/modifier_selection_dialogs.dart';
@@ -80,6 +81,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   /// waiter opening eight tables downloaded the menu eight times, and typing
   /// "chi" cost a round trip before anything appeared. All three are now local.
   final ProductCatalog _catalog = ProductCatalog.instance;
+  final MenuLayoutPreference _layoutPref = MenuLayoutPreference.instance;
 
   int? _selectedCategoryId = kAllCategories;
   bool _isSubmitting = false;
@@ -104,6 +106,8 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    _layoutPref.addListener(_onLayoutChanged);
+    _layoutPref.ensureLoaded();
     // Cache-first, and a no-op once the catalogue is loaded. Opening a second
     // table issues no product request at all.
     _catalog.ensureLoaded();
@@ -113,9 +117,15 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   @override
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
+    _layoutPref.removeListener(_onLayoutChanged);
     _searchCtrl.dispose();
     _customerCtrl.dispose();
     super.dispose();
+  }
+
+  void _onLayoutChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onCatalogChanged() {
@@ -459,6 +469,19 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         _cart[existing].quantity++;
       } else {
         _cart.add(incoming);
+      }
+    });
+  }
+
+  /// Decrements the most recently added cart line for [product] by 1,
+  /// removing it if quantity reaches 0. Used by the List View `-` stepper.
+  void _decrementProduct(ProductModel product) {
+    setState(() {
+      final idx = _cart.lastIndexWhere((i) => i.product.id == product.id);
+      if (idx < 0) return;
+      _cart[idx].quantity--;
+      if (_cart[idx].quantity <= 0) {
+        _cart.removeAt(idx);
       }
     });
   }
@@ -935,41 +958,114 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   Widget _buildSearch() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-      child: TextField(
-        controller: _searchCtrl,
-        onChanged: _onSearchChanged,
-        decoration: InputDecoration(
-          hintText: 'Search products…',
-          hintStyle: GoogleFonts.inter(
-            fontSize: 14,
-            color: AppConstants.textLight,
-          ),
-          prefixIcon: const Icon(
-            Icons.search_rounded,
-            size: 20,
-            color: AppConstants.textLight,
-          ),
-          suffixIcon: _searchCtrl.text.isEmpty
-              ? null
-              : IconButton(
-                  icon: const Icon(Icons.close_rounded, size: 18),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: _onSearchChanged,
+              decoration: InputDecoration(
+                hintText: 'Search products…',
+                hintStyle: GoogleFonts.inter(
+                  fontSize: 14,
                   color: AppConstants.textLight,
-                  onPressed: () => setState(_searchCtrl.clear),
                 ),
-          filled: true,
-          fillColor: AppConstants.surface,
-          contentPadding: const EdgeInsets.symmetric(vertical: 13),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(11),
-            borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                prefixIcon: const Icon(
+                  Icons.search_rounded,
+                  size: 20,
+                  color: AppConstants.textLight,
+                ),
+                suffixIcon: _searchCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        color: AppConstants.textLight,
+                        onPressed: () => setState(_searchCtrl.clear),
+                      ),
+                filled: true,
+                fillColor: AppConstants.surface,
+                contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  borderSide: const BorderSide(
+                    color: AppConstants.green,
+                    width: 1.5,
+                  ),
+                ),
+              ),
+            ),
           ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(11),
-            borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+          const SizedBox(width: 8),
+          _buildLayoutModeToggle(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLayoutModeToggle() {
+    final isGrid = _layoutPref.isGrid;
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppConstants.surface,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _layoutToggleIconButton(
+            key: const Key('menu_layout_grid_btn'),
+            icon: Icons.grid_view_rounded,
+            tooltip: 'Grid View',
+            selected: isGrid,
+            onTap: () => _layoutPref.setMode(MenuLayoutMode.grid),
           ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(11),
-            borderSide: const BorderSide(color: AppConstants.green, width: 1.5),
+          _layoutToggleIconButton(
+            key: const Key('menu_layout_list_btn'),
+            icon: Icons.view_list_rounded,
+            tooltip: 'List View',
+            selected: !isGrid,
+            onTap: () => _layoutPref.setMode(MenuLayoutMode.list),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _layoutToggleIconButton({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: 36,
+          height: 38,
+          decoration: BoxDecoration(
+            color: selected ? AppConstants.greenLight : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(
+            icon,
+            size: 19,
+            color: selected ? AppConstants.greenDark : AppConstants.textLight,
           ),
         ),
       ),
@@ -1069,16 +1165,160 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       );
     }
 
+    if (_layoutPref.isList) {
+      return ListView.separated(
+        key: const Key('product_list_view'),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+        itemCount: products.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 8),
+        itemBuilder: (_, index) => _buildProductListTile(products[index]),
+      );
+    }
+
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+      key: const Key('product_grid_view'),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 11,
-        mainAxisSpacing: 11,
-        childAspectRatio: 0.86,
+        crossAxisCount: 3,
+        crossAxisSpacing: 8,
+        mainAxisSpacing: 8,
+        childAspectRatio: 0.78,
       ),
       itemCount: products.length,
       itemBuilder: (_, index) => _buildProductCard(products[index]),
+    );
+  }
+
+  Widget _buildProductListTile(ProductModel product) {
+    final quantity = _quantityOf(product);
+    final isCombo = product.isCombo && product.comboItems.isNotEmpty;
+    final hasModifierSets =
+        _catalog.getModifierSetsForProduct(product).isNotEmpty;
+    final isModifier =
+        hasModifierSets || (product.isModifier && product.modifiers.isNotEmpty);
+
+    return OutOfStockOverlay(
+      isOutOfStock: product.isOutOfStock,
+      compact: true,
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppConstants.surface,
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(
+            color: quantity > 0
+                ? AppConstants.green
+                : const Color(0xFFE5E7EB),
+            width: quantity > 0 ? 1.6 : 1,
+          ),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+          child: InkWell(
+            onTap: () => _onProductTapped(product),
+            borderRadius: BorderRadius.circular(13),
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 64,
+                    height: 64,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: _buildProductImage(product),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                product.name,
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppConstants.textDark,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (isCombo || isModifier) ...[
+                              const SizedBox(width: 6),
+                              _buildTypeBadge(isCombo),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    AppConstants.money(product.price),
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppConstants.green,
+                                    ),
+                                  ),
+                                  if (isModifier) _buildCustomizeLabel(),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _qtyButton(
+                                  Icons.remove_rounded,
+                                  quantity > 0
+                                      ? () => _decrementProduct(product)
+                                      : null,
+                                ),
+                                SizedBox(
+                                  width: 28,
+                                  child: Text(
+                                    '$quantity',
+                                    textAlign: TextAlign.center,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: quantity > 0
+                                          ? AppConstants.textDark
+                                          : AppConstants.textLight,
+                                    ),
+                                  ),
+                                ),
+                                _qtyButton(
+                                  Icons.add_rounded,
+                                  product.isSellable
+                                      ? () => _onProductTapped(product)
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1095,11 +1335,11 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       compact: true,
       child: InkWell(
         onTap: () => _onProductTapped(product),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(13),
         child: Container(
           decoration: BoxDecoration(
             color: AppConstants.surface,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(13),
             border: Border.all(
               color: quantity > 0
                   ? AppConstants.green
@@ -1116,12 +1356,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                   children: [
                     ClipRRect(
                       borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(13),
+                        top: Radius.circular(12),
                       ),
                       child: _buildProductImage(product),
                     ),
-                    // What is inside the bundle, over the image — a combo whose
-                    // contents are invisible is just an unexplained price.
                     if (isCombo)
                       Positioned(
                         left: 0,
@@ -1131,18 +1369,18 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                       ),
                     if (isCombo || isModifier)
                       Positioned(
-                        top: 7,
-                        left: 7,
+                        top: 5,
+                        left: 5,
                         child: _buildTypeBadge(isCombo),
                       ),
                     if (quantity > 0)
                       Positioned(
-                        top: 7,
-                        right: 7,
+                        top: 5,
+                        right: 5,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                            horizontal: 7,
+                            vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
                             color: AppConstants.green,
@@ -1151,7 +1389,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                           child: Text(
                             '$quantity',
                             style: GoogleFonts.inter(
-                              fontSize: 11.5,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w800,
                               color: Colors.white,
                             ),
@@ -1162,32 +1400,30 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+                padding: const EdgeInsets.fromLTRB(7, 6, 7, 7),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       product.name,
                       style: GoogleFonts.inter(
-                        fontSize: 13,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: AppConstants.textDark,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 2),
                     Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // Flexible, not a fixed child followed by a Spacer: on a
-                        // narrow phone — or with the system font scaled up — a
-                        // four-figure price beside the Customize chip overflows
-                        // the tile. The price ellipsises instead.
                         Flexible(
+                          flex: 3,
                           child: Text(
                             AppConstants.money(product.price),
                             style: GoogleFonts.inter(
-                              fontSize: 13.5,
+                              fontSize: 12,
                               fontWeight: FontWeight.w800,
                               color: AppConstants.green,
                             ),
@@ -1195,11 +1431,16 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        // Says the tap will ask a question rather than silently
-                        // adding the item.
                         if (isModifier) ...[
-                          const SizedBox(width: 5),
-                          _buildCustomizeLabel(),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            flex: 4,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: _buildCustomizeLabel(),
+                            ),
+                          ),
                         ],
                       ],
                     ),
@@ -1215,7 +1456,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   Widget _buildTypeBadge(bool isCombo) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: isCombo ? AppConstants.amber : AppConstants.violet,
         borderRadius: BorderRadius.circular(999),
@@ -1223,7 +1464,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       child: Text(
         isCombo ? 'Combo' : 'Modifier',
         style: GoogleFonts.inter(
-          fontSize: 9.5,
+          fontSize: 8.5,
           fontWeight: FontWeight.w800,
           color: Colors.white,
           letterSpacing: 0.2,
@@ -1234,21 +1475,21 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   Widget _buildCustomizeLabel() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
         color: AppConstants.violetLight,
-        borderRadius: BorderRadius.circular(7),
+        borderRadius: BorderRadius.circular(6),
         border: Border.all(color: AppConstants.violet.withValues(alpha: 0.35)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.tune_rounded, size: 10, color: AppConstants.violet),
-          const SizedBox(width: 3),
+          const Icon(Icons.tune_rounded, size: 9, color: AppConstants.violet),
+          const SizedBox(width: 2),
           Text(
             'Customize',
             style: GoogleFonts.inter(
-              fontSize: 9.5,
+              fontSize: 8.5,
               fontWeight: FontWeight.w800,
               color: AppConstants.violet,
             ),

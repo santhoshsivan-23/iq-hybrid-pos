@@ -1013,8 +1013,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Modifier'), findsOneWidget);
-      expect(find.text('Customize'), findsOneWidget);
+      expect(find.text('Modifier'), findsNWidgets(2));
+      expect(find.text('Customize'), findsNWidgets(2));
 
       await tester.tap(find.text('Poke Bowl'));
       await tester.pumpAndSettle();

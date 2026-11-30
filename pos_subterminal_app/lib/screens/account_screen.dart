@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../services/auth_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
+import '../state/menu_layout_preference.dart';
 import '../widgets/refresh_products_button.dart';
 
 /// Who is signed in, which terminal this is, and the way out.
@@ -24,6 +25,7 @@ class _AccountScreenState extends State<AccountScreen> {
   @override
   void initState() {
     super.initState();
+    MenuLayoutPreference.instance.ensureLoaded();
     _load();
   }
 
@@ -90,6 +92,8 @@ class _AccountScreenState extends State<AccountScreen> {
           _buildProfileCard(),
           const SizedBox(height: 14),
           _buildProductSyncCard(),
+          const SizedBox(height: 14),
+          _buildMenuLayoutCard(),
           const SizedBox(height: 14),
           if (terminal != null) _buildTerminalCard(terminal),
           const SizedBox(height: 14),
@@ -216,6 +220,147 @@ class _AccountScreenState extends State<AccountScreen> {
           const SizedBox(width: 8),
           const RefreshProductsButton(),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMenuLayoutCard() {
+    return ListenableBuilder(
+      listenable: MenuLayoutPreference.instance,
+      builder: (context, _) {
+        final mode = MenuLayoutPreference.instance.mode;
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppConstants.surface,
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: AppConstants.green.withValues(alpha: 0.11),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      mode == MenuLayoutMode.grid
+                          ? Icons.grid_view_rounded
+                          : Icons.view_list_rounded,
+                      color: AppConstants.green,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 13),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Menu Layout',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.textDark,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Choose Grid View (3 columns) or List View',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: AppConstants.textMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildLayoutOption(
+                      key: const Key('account_layout_grid_btn'),
+                      label: 'Grid View',
+                      icon: Icons.grid_view_rounded,
+                      selected: mode == MenuLayoutMode.grid,
+                      onTap: () => MenuLayoutPreference.instance
+                          .setMode(MenuLayoutMode.grid),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _buildLayoutOption(
+                      key: const Key('account_layout_list_btn'),
+                      label: 'List View',
+                      icon: Icons.view_list_rounded,
+                      selected: mode == MenuLayoutMode.list,
+                      onTap: () => MenuLayoutPreference.instance
+                          .setMode(MenuLayoutMode.list),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLayoutOption({
+    required Key key,
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(11),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected ? AppConstants.greenLight : AppConstants.background,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? AppConstants.green : const Color(0xFFE5E7EB),
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: selected ? AppConstants.greenDark : AppConstants.textMedium,
+            ),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color:
+                      selected ? AppConstants.greenDark : AppConstants.textDark,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

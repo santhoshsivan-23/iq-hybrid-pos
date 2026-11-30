@@ -33,6 +33,7 @@ class AppConstants {
   static const String prefToken = 'auth_token';
   static const String prefUser = 'auth_user';
   static const String prefTerminal = 'selected_terminal';
+  static const String prefMenuLayout = 'menu_layout_mode';
 
   // ── Palette (matches the tablet POS light theme) ──
   static const Color green = Color(0xFF3DB83A);

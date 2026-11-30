@@ -8,11 +8,13 @@ import 'screens/login_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/pos_service.dart';
+import 'state/menu_layout_preference.dart';
 import 'state/product_catalog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  await MenuLayoutPreference.instance.ensureLoaded();
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   final terminal = await PosService.instance.loadStoredTerminal();
 
