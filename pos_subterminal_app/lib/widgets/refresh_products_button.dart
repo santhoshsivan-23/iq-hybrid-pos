@@ -67,7 +67,7 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _busyLocally = true);
 
-    final ok = await catalog.refresh();
+    final ok = await catalog.refresh(forceFull: true);
     if (ok) await widget.alsoRefresh?.call();
 
     if (!mounted) return;

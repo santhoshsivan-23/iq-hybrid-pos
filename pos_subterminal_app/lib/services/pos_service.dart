@@ -341,7 +341,11 @@ class PosService {
   }) async {
     final tid = _terminal?.id;
     if (tid == null || tid <= 0) {
-      return {'sync_required': false, 'pending_count': 0};
+      return {
+        'sync_required': false,
+        'pending_count': 0,
+        'reachable': true,
+      };
     }
 
     try {
@@ -358,20 +362,122 @@ class PosService {
           )
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
-        return {'sync_required': false, 'pending_count': 0};
+        return {
+          'sync_required': false,
+          'pending_count': 0,
+          'reachable': false,
+          'failure_reason': 'server_error',
+        };
       }
       final body = jsonDecode(response.body);
       if (body is Map<String, dynamic> && body['success'] == true) {
-        return body;
+        return {
+          ...body,
+          'reachable': true,
+        };
       }
-      return {'sync_required': false, 'pending_count': 0};
+      return {
+        'sync_required': false,
+        'pending_count': 0,
+        'reachable': false,
+        'failure_reason': 'server_error',
+      };
     } catch (_) {
-      return {'sync_required': false, 'pending_count': 0};
+      return {
+        'sync_required': false,
+        'pending_count': 0,
+        'reachable': false,
+        'failure_reason': 'offline',
+      };
     }
   }
 
-  /// Fetches ONLY newly added, updated, and deleted products pending for this
-  /// Sub-Terminal from `GET /api/products/sync-delta?terminal_id=<id>`.
+  /// Fetches a single product by ID from `GET /api/products/:id`.
+  Future<ProductModel?> getProduct(int id, {String? businessId}) async {
+    try {
+      final tid = _terminal?.id;
+      final bizId = await _resolveBusinessId(businessId);
+      final uri = _buildUri(
+        '/api/products/$id',
+        query: {
+          if (tid != null && tid > 0) 'terminal_id': '$tid',
+        },
+        businessId: bizId,
+      );
+      final response = await client
+          .get(
+            uri,
+            headers: await _requestHeaders(businessId: bizId, terminalId: tid),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(response.body);
+      final productMap = (body is Map && body['product'] is Map)
+          ? body['product']
+          : (body is Map && body['data'] is Map ? body['data'] : null);
+      if (body is Map && body['success'] == true && productMap is Map) {
+        return ProductModel.fromJson(Map<String, dynamic>.from(productMap));
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches the full active/non-deleted Modifier & Modifier Set catalog bundle
+  /// (`GET /api/modifiers/sync-bundle`) for initial or manual full catalog sync.
+  Future<ModifierSyncBundle?> getModifierSyncBundle({
+    String? businessId,
+  }) async {
+    final bizId = await _resolveBusinessId(businessId);
+    if (bizId.isEmpty) return const ModifierSyncBundle();
+
+    try {
+      final uri = _buildUri('/api/modifiers/sync-bundle', businessId: bizId);
+      final response = await client
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              terminalId: _terminal?.id,
+            ),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 404) {
+        return const ModifierSyncBundle();
+      }
+      if (response.statusCode != 200) {
+        return null;
+      }
+      final body = jsonDecode(response.body);
+      if (body is! Map || body['success'] != true) return null;
+
+      final mods = (body['modifiers'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((m) => ModifierModel.fromJson(Map<String, dynamic>.from(m)))
+          .where((m) => m.id > 0)
+          .toList(growable: false);
+
+      final sets = (body['modifier_sets'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((s) => ModifierSetModel.fromJson(Map<String, dynamic>.from(s)))
+          .where((s) => s.id > 0)
+          .toList(growable: false);
+
+      return ModifierSyncBundle(
+        modifiers: mods,
+        modifierSets: sets,
+        serverTime: body['server_time']?.toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches ONLY newly added, updated, and deleted products, modifiers, and
+  /// modifier sets pending for this Sub-Terminal from
+  /// `GET /api/products/sync-delta?terminal_id=<id>`.
   Future<Map<String, dynamic>> fetchProductSyncDelta({
     String? businessId,
   }) async {
@@ -407,10 +513,12 @@ class PosService {
   }
 
   /// Confirms to the backend that THIS Sub-Terminal has fetched the latest
-  /// products from the Product API AND updated its local SQLite database.
+  /// products/modifiers from the API AND updated its local SQLite database.
   /// Removes ONLY this Sub-Terminal's ID from `product_sync_tracking`.
   Future<bool> acknowledgeProductSync({
     List<int>? productIds,
+    List<int>? modifierIds,
+    List<int>? modifierSetIds,
     String? syncedBefore,
     String? businessId,
   }) async {
@@ -419,6 +527,11 @@ class PosService {
 
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final hasExplicit =
+          (productIds != null && productIds.isNotEmpty) ||
+          (modifierIds != null && modifierIds.isNotEmpty) ||
+          (modifierSetIds != null && modifierSetIds.isNotEmpty);
+
       final uri = _buildUri('/api/products/sync-ack', businessId: bizId);
       final response = await client
           .post(
@@ -431,8 +544,10 @@ class PosService {
             body: jsonEncode({
               if (bizId.isNotEmpty) 'business_id': bizId,
               'terminal_id': tid,
-              if (productIds != null && productIds.isNotEmpty)
-                'product_ids': productIds,
+              if (hasExplicit) 'product_ids': productIds ?? const <int>[],
+              if (hasExplicit) 'modifier_ids': modifierIds ?? const <int>[],
+              if (hasExplicit)
+                'modifier_set_ids': modifierSetIds ?? const <int>[],
               if (syncedBefore != null && syncedBefore.trim().isNotEmpty)
                 'synced_before': syncedBefore.trim(),
             }),

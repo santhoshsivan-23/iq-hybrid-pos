@@ -11,22 +11,63 @@ enum SubTerminalSyncGateResult {
   cancelled,
 }
 
+List<int> _parseIntList(dynamic raw) {
+  if (raw is! List) return const [];
+  final ids = <int>[];
+  for (final item in raw) {
+    final parsed = item is int ? item : int.tryParse('$item');
+    if (parsed != null && parsed > 0) {
+      ids.add(parsed);
+    }
+  }
+  return List.unmodifiable(ids);
+}
+
 Future<SubTerminalSyncGateResult> checkSubTerminalProductSync(
   BuildContext context, {
   int? pendingCount,
   String? message,
+  List<int>? pendingProductIds,
+  List<int>? pendingModifierIds,
+  List<int>? pendingModifierSetIds,
   bool forcePrompt = false,
 }) async {
   int count = pendingCount ?? 0;
   String? promptMessage = message;
+  List<int> productIds = pendingProductIds ?? const [];
+  bool hasModifierChanges =
+      (pendingModifierIds?.isNotEmpty ?? false) ||
+      (pendingModifierSetIds?.isNotEmpty ?? false);
 
   if (!forcePrompt) {
     final status = await PosService.instance.checkProductSyncStatus();
+    if (status['reachable'] == false &&
+        (PosService.instance.terminal?.id ?? 0) > 0) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              status['failure_reason']?.toString().isNotEmpty == true
+                  ? status['failure_reason'].toString()
+                  : 'Unable to reach Primary POS to check product updates.',
+            ),
+            backgroundColor: AppConstants.red,
+          ),
+        );
+      }
+      return SubTerminalSyncGateResult.cancelled;
+    }
+
     if (status['sync_required'] != true) {
       return SubTerminalSyncGateResult.upToDate;
     }
+
     count = int.tryParse('${status['pending_count'] ?? 0}') ?? 0;
     promptMessage = status['message']?.toString();
+    productIds = _parseIntList(status['pending_product_ids']);
+    final modIds = _parseIntList(status['pending_modifier_ids']);
+    final setIds = _parseIntList(status['pending_modifier_set_ids']);
+    hasModifierChanges = modIds.isNotEmpty || setIds.isNotEmpty;
   }
 
   if (!context.mounted) return SubTerminalSyncGateResult.cancelled;
@@ -37,6 +78,8 @@ Future<SubTerminalSyncGateResult> checkSubTerminalProductSync(
     builder: (_) => _SubTerminalProductSyncDialog(
       pendingCount: count,
       message: promptMessage,
+      pendingProductIds: productIds,
+      hasModifierChanges: hasModifierChanges,
     ),
   );
 
@@ -48,10 +91,14 @@ Future<SubTerminalSyncGateResult> checkSubTerminalProductSync(
 class _SubTerminalProductSyncDialog extends StatefulWidget {
   final int pendingCount;
   final String? message;
+  final List<int> pendingProductIds;
+  final bool hasModifierChanges;
 
   const _SubTerminalProductSyncDialog({
     this.pendingCount = 0,
     this.message,
+    this.pendingProductIds = const [],
+    this.hasModifierChanges = false,
   });
 
   @override
@@ -71,7 +118,15 @@ class _SubTerminalProductSyncDialogState
       _error = null;
     });
 
-    final ok = await ProductCatalog.instance.refresh();
+    final useTargetedProducts =
+        !widget.hasModifierChanges && widget.pendingProductIds.isNotEmpty;
+
+    final ok = useTargetedProducts
+        ? await ProductCatalog.instance.syncUpdatedProducts(
+            widget.pendingProductIds,
+          )
+        : await ProductCatalog.instance.syncPendingUpdates();
+
     if (!mounted) return;
 
     if (ok) {
@@ -154,7 +209,7 @@ class _SubTerminalProductSyncDialogState
           Text(
             widget.message?.trim().isNotEmpty == true
                 ? widget.message!
-                : 'Some products have been updated in the Admin Panel. Please synchronize the latest product information before proceeding with payment.',
+                : 'Some products or modifiers have been updated in the Admin Panel. Please synchronize the latest changes before submitting the order.',
             style: GoogleFonts.inter(
               fontSize: 13.5,
               height: 1.45,

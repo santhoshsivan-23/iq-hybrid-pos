@@ -4,7 +4,9 @@ import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../state/product_catalog.dart';
 import '../utils/kitchen_delta.dart';
+import '../widgets/modifier_selection_dialogs.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_image.dart';
 import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/refresh_products_button.dart';
 
@@ -159,32 +161,136 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       final quantity = AppConstants.parseInt(line['quantity']);
       if (quantity <= 0) continue;
 
+      final rawType = line['product_type']?.toString();
+      final rawBasePrice = line['base_price'] != null
+          ? AppConstants.parseDouble(line['base_price'])
+          : null;
+
+      final parsedModifierEntries = <SelectedModifierEntry>[];
+      if (line['modifiers'] is List) {
+        for (final rawMod in line['modifiers'] as List) {
+          if (rawMod is Map) {
+            final entry = SelectedModifierEntry.fromJson(
+              Map<String, dynamic>.from(rawMod),
+            );
+            if (entry.modifierName.isNotEmpty) {
+              parsedModifierEntries.add(entry);
+            }
+          }
+        }
+      }
+
+      final parsedComboSelections = <SelectedComboItemConfig>[];
+      final rawCombos = line['combo_selections'] ?? line['combo_items'];
+      if (rawCombos is List) {
+        for (final rawCombo in rawCombos) {
+          if (rawCombo is! Map) continue;
+          final cm = Map<String, dynamic>.from(rawCombo);
+          final incId = AppConstants.parseInt(
+            cm['included_product_id'] ?? cm['product_id'] ?? cm['id'],
+          );
+          final incName =
+              (cm['included_product_name'] ??
+                      cm['product_name'] ??
+                      cm['name'] ??
+                      '')
+                  .toString()
+                  .trim();
+          if (incName.isEmpty) continue;
+          final incPrice = AppConstants.parseDouble(
+            cm['included_product_price'] ?? cm['price'],
+          );
+          final liveInc = _catalog.productById(incId) ??
+              ProductModel(id: incId, name: incName, price: incPrice);
+          final incMods = <SelectedModifierEntry>[];
+          if (cm['modifiers'] is List) {
+            for (final rm in cm['modifiers'] as List) {
+              if (rm is Map) {
+                final me = SelectedModifierEntry.fromJson(
+                  Map<String, dynamic>.from(rm),
+                );
+                if (me.modifierName.isNotEmpty) incMods.add(me);
+              }
+            }
+          }
+          parsedComboSelections.add(
+            SelectedComboItemConfig(
+              includedProduct: liveInc,
+              selectedModifiers: incMods,
+            ),
+          );
+        }
+      }
+
       final match = productId == null ? null : _catalog.productById(productId);
 
       if (match == null) {
-        // A dish that has since left the catalogue is still on the table and
-        // still has to be cookable. The stored name already carries its
-        // sub-lines, so it round-trips unchanged with no modifiers attached.
         _cart.add(
           CartItem(
             product: ProductModel(
               id: productId ?? 0,
               name: storedName,
-              price: price,
+              price: rawBasePrice ?? price,
+              productType: rawType ?? 'normal',
             ),
             quantity: quantity,
+            customPrice: price,
+            explicitBasePrice: rawBasePrice,
+            isHistoricalSnapshot: true,
+            historicalFormattedName: storedName,
           ),
         );
         continue;
       }
 
-      _cart.add(
-        CartItem(
-          product: match,
-          quantity: quantity,
-          selectedModifiers: _modifiersFromStoredName(match, storedName),
-        ),
+      if (parsedComboSelections.isNotEmpty) {
+        _cart.add(
+          CartItem(
+            product: match,
+            quantity: quantity,
+            customPrice: price,
+            comboSelections: parsedComboSelections,
+            explicitBasePrice: rawBasePrice,
+          ),
+        );
+        continue;
+      }
+
+      if (parsedModifierEntries.isNotEmpty) {
+        _cart.add(
+          CartItem(
+            product: match,
+            quantity: quantity,
+            customPrice: price,
+            modifierEntries: parsedModifierEntries,
+            explicitBasePrice: rawBasePrice,
+          ),
+        );
+        continue;
+      }
+
+      final legacyMods = _modifiersFromStoredName(match, storedName);
+      final candidate = CartItem(
+        product: match,
+        quantity: quantity,
+        selectedModifiers: legacyMods,
       );
+      if (candidate.formattedName != storedName ||
+          (candidate.unitPrice - price).abs() >= 0.005) {
+        _cart.add(
+          CartItem(
+            product: match,
+            quantity: quantity,
+            customPrice: price,
+            selectedModifiers: legacyMods,
+            explicitBasePrice: rawBasePrice,
+            isHistoricalSnapshot: true,
+            historicalFormattedName: storedName,
+          ),
+        );
+      } else {
+        _cart.add(candidate);
+      }
     }
   }
 
@@ -266,9 +372,49 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   bool get _hasPendingKitchenWork =>
       hasPendingKitchenChanges(_kitchenCurrent, _kitchenSent);
 
-  /// Tapping a plain product adds it; tapping one with modifiers has to ask
-  /// what the customer wants first.
-  void _onProductTapped(ProductModel product) {
+  /// Tapping a combo opens combo configuration; tapping a product with centralized
+  /// Modifier Sets or legacy modifiers opens customization; plain products add
+  /// directly. Stock limits are enforced before adding.
+  Future<void> _onProductTapped(ProductModel product) async {
+    if (!product.isSellable) return;
+    if (product.trackStock &&
+        _quantityOf(product) >= product.availableQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Only ${product.availableQuantity} available in stock for ${product.name}',
+          ),
+          backgroundColor: AppConstants.red,
+        ),
+      );
+      return;
+    }
+
+    if (product.isCombo && product.comboItems.isNotEmpty) {
+      final result = await ComboModifierSelectionDialog.show(
+        context,
+        comboProduct: product,
+        catalog: _catalog,
+      );
+      if (result != null && mounted) {
+        _addToCart(product, comboSelections: result);
+      }
+      return;
+    }
+
+    final modifierSets = _catalog.getModifierSetsForProduct(product);
+    if (modifierSets.isNotEmpty) {
+      final result = await ProductModifierSelectionDialog.show(
+        context,
+        product: product,
+        modifierSets: modifierSets,
+      );
+      if (result != null && mounted) {
+        _addToCart(product, modifierEntries: result);
+      }
+      return;
+    }
+
     if (product.isModifier && product.modifiers.isNotEmpty) {
       _openModifierPopup(product);
     } else {
@@ -277,25 +423,33 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   void _addToCart(
-    ProductModel product, [
+    ProductModel product, {
     List<ProductModifierModel>? chosenModifiers,
-  ]) {
-    // The overlay already blocks the tap; this is the guarantee. The modifier
-    // popup lands here too, so a dish that sold out while it was open cannot
-    // slip onto the ticket.
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+  }) {
     if (!product.isSellable) return;
+    if (product.trackStock &&
+        _quantityOf(product) >= product.availableQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Only ${product.availableQuantity} available in stock for ${product.name}',
+          ),
+          backgroundColor: AppConstants.red,
+        ),
+      );
+      return;
+    }
+
     setState(() {
-      // Build the line this tap would create, then look for one that already
-      // matches it. Two coffees with different extras are different things to
-      // make and still keep their own lines — but the *same* configuration now
-      // stacks. The old check only topped up `isNormal` products, so every
-      // combo and every modifier product appended a fresh line of quantity 1,
-      // and one order reached Sales History as N duplicated rows.
       final incoming = CartItem(
         product: product,
         selectedModifiers:
             chosenModifiers ??
             (product.isModifier ? List.of(product.modifiers) : null),
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
       );
 
       final existing = _cart.indexWhere(
@@ -462,7 +616,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                       chosen.add(mod);
                     }
                   }
-                  _addToCart(product, chosen);
+                  _addToCart(product, chosenModifiers: chosen);
                 },
                 icon: const Icon(
                   Icons.add_shopping_cart_rounded,
@@ -555,6 +709,15 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     );
   }
 
+  List<int> _parseSyncIds(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e is int ? e : int.tryParse('$e'))
+        .whereType<int>()
+        .where((id) => id > 0)
+        .toList(growable: false);
+  }
+
   bool _reconcileCartWithCatalog() {
     bool changed = false;
     final byId = {
@@ -567,15 +730,38 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         changed = true;
         continue;
       }
-      if ((fresh.price - item.product.price).abs() >= 0.005 ||
-          fresh.name != item.product.name) {
+      var nextQty = item.quantity;
+      if (fresh.trackStock && nextQty > fresh.availableQuantity) {
+        nextQty = fresh.availableQuantity;
         changed = true;
       }
+      if (nextQty <= 0) {
+        changed = true;
+        continue;
+      }
+      final baseChanged = (fresh.price - item.product.price).abs() >= 0.005;
+      if (baseChanged || fresh.name != item.product.name) {
+        changed = true;
+      }
+      final updatedPrice = item.isHistoricalSnapshot
+          ? item.unitPrice
+          : (baseChanged
+                ? (item.unitPrice + (fresh.price - item.product.price))
+                : item.unitPrice);
+
       nextCart.add(
         CartItem(
           product: fresh,
-          quantity: item.quantity,
+          quantity: nextQty,
+          customPrice: updatedPrice,
           selectedModifiers: List.from(item.selectedModifiers),
+          modifierEntries: List.from(item.modifierEntries),
+          comboSelections: List.from(item.comboSelections),
+          isHistoricalSnapshot: item.isHistoricalSnapshot,
+          historicalFormattedName: item.historicalFormattedName,
+          explicitBasePrice: item.isHistoricalSnapshot
+              ? item.explicitBasePrice
+              : fresh.price,
         ),
       );
     }
@@ -644,6 +830,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         forcePrompt: true,
         pendingCount: int.tryParse('${result['pending_count'] ?? 0}') ?? 0,
         message: result['message']?.toString(),
+        pendingProductIds: _parseSyncIds(result['pending_product_ids']),
+        pendingModifierIds: _parseSyncIds(result['pending_modifier_ids']),
+        pendingModifierSetIds:
+            _parseSyncIds(result['pending_modifier_set_ids']),
       );
       if (mounted && gate == SubTerminalSyncGateResult.synced) {
         _reconcileCartWithCatalog();
@@ -895,7 +1085,10 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   Widget _buildProductCard(ProductModel product) {
     final quantity = _quantityOf(product);
     final isCombo = product.isCombo && product.comboItems.isNotEmpty;
-    final isModifier = product.isModifier && product.modifiers.isNotEmpty;
+    final hasModifierSets =
+        _catalog.getModifierSetsForProduct(product).isNotEmpty;
+    final isModifier =
+        hasModifierSets || (product.isModifier && product.modifiers.isNotEmpty);
 
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
@@ -1116,28 +1309,13 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   Widget _buildProductImage(ProductModel product) {
-    final url = product.absoluteImageUrl;
-    if (url == null) {
-      return Container(
-        color: AppConstants.background,
-        child: const Icon(
-          Icons.fastfood_rounded,
-          size: 30,
-          color: AppConstants.textLight,
-        ),
-      );
-    }
-
-    return Image.network(
-      url,
-      headers: AppConstants.apiHeaders,
+    return ProductImage(
+      product: product,
       fit: BoxFit.cover,
-      // A broken image must not blank the tile — the name and price still
-      // have to be tappable.
-      errorBuilder: (_, _, _) => Container(
+      fallback: Container(
         color: AppConstants.background,
-        child: const Icon(
-          Icons.fastfood_rounded,
+        child: Icon(
+          product.isCombo ? Icons.layers_rounded : Icons.fastfood_rounded,
           size: 30,
           color: AppConstants.textLight,
         ),
@@ -1419,10 +1597,6 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     void Function(VoidCallback) update,
     BuildContext sheetContext,
   ) {
-    final combos = item.product.isCombo
-        ? item.product.comboItems
-        : <ProductModel>[];
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       child: Row(
@@ -1450,40 +1624,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                   ),
                 ),
 
-                // The same sub-lines the kitchen ticket will carry, so what the
-                // waiter confirms on screen is what the kitchen reads.
-                ...combos.map(
-                  (c) => Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 2),
-                    child: Text(
-                      '> ${c.name}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.amber,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                ...item.modifierCounts.entries.map(
-                  (entry) => Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 2),
-                    child: Text(
-                      entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})'
-                          : '• ${entry.key}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.violet,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
+                CartCustomizationLinesView(item: item),
               ],
             ),
           ),
@@ -1508,7 +1649,21 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
               ),
             ),
           ),
-          _qtyButton(Icons.add_rounded, () => update(() => item.quantity++)),
+          _qtyButton(Icons.add_rounded, () {
+            if (item.product.trackStock &&
+                _quantityOf(item.product) >= item.product.availableQuantity) {
+              ScaffoldMessenger.of(sheetContext).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Only ${item.product.availableQuantity} available in stock for ${item.product.name}',
+                  ),
+                  backgroundColor: AppConstants.red,
+                ),
+              );
+              return;
+            }
+            update(() => item.quantity++);
+          }),
           SizedBox(
             width: 74,
             child: Text(
