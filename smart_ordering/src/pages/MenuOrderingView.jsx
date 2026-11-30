@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { HiMagnifyingGlass, HiXMark, HiShoppingCart, HiExclamationTriangle } from 'react-icons/hi2';
 import { resetPageScroll } from '../utils/scroll';
@@ -37,6 +37,26 @@ export default function MenuOrderingView({
 }) {
   const isSearchActive = searchQuery.trim().length > 0;
   const productLayout = config?.product_layout || 'layout_1';
+  const headlineLines = [
+    {
+      key: 'heading_1',
+      className: 'menu-headline-1',
+      text: typeof config?.heading_1 === 'string' ? config.heading_1.trim() : '',
+      color: config?.color_1 || '#111827',
+    },
+    {
+      key: 'heading_2',
+      className: 'menu-headline-2',
+      text: typeof config?.heading_2 === 'string' ? config.heading_2.trim() : '',
+      color: config?.color_2 || '#16a34a',
+    },
+  ].filter((line) => line.text.length > 0);
+  const hasBanners = Array.isArray(banners) && banners.length > 0;
+
+  // Enforce independent page navigation: always open from top
+  useEffect(() => {
+    resetPageScroll();
+  }, []);
 
   // ── Initial Loading State: ONLY show loader (no search, no categories, no banners) ──
   if (isLoadingProducts && groupedProducts.length === 0 && !menuError) {
@@ -127,11 +147,6 @@ export default function MenuOrderingView({
     );
   }
 
-  // Enforce independent page navigation: always open from top
-  useEffect(() => {
-    resetPageScroll();
-  }, []);
-
   return (
     <div
       className="animate-fade-in menu-ordering-view"
@@ -156,10 +171,41 @@ export default function MenuOrderingView({
         </div>
       )}
 
-      {/* 6. UPLOADED BANNER CAROUSEL (Only rendered if business has active uploaded banners; no dummy promo banner or static headings) */}
-      {banners && banners.length > 0 && (
-        <div className="menu-banner-carousel-wrapper" style={{ marginBottom: '12px' }}>
-          <BannerCarousel banners={banners} />
+      {/* ── TOP HERO SECTION: CONFIGURED HEADLINES & UPLOADED BANNERS ── */}
+      {(headlineLines.length > 0 || hasBanners) && (
+        <div
+          className="collapsible-hero-section expanded"
+          style={{
+            paddingTop: activeOrder ? '0px' : '12px',
+            maxHeight: 'none',
+          }}
+        >
+          {headlineLines.length > 0 && (
+            <div className="menu-headline-wrapper" style={{ marginBottom: '14px', lineHeight: 1.15 }}>
+              {headlineLines.map((line) => (
+                <span
+                  key={line.key}
+                  className={line.className}
+                  style={{
+                    display: 'block',
+                    fontSize: '30px',
+                    fontWeight: 900,
+                    letterSpacing: '-0.6px',
+                    color: line.color,
+                    transition: 'color 0.2s ease',
+                  }}
+                >
+                  {line.text}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {hasBanners && (
+            <div className="menu-banner-carousel-wrapper" style={{ marginBottom: '12px' }}>
+              <BannerCarousel banners={banners} />
+            </div>
+          )}
         </div>
       )}
 
