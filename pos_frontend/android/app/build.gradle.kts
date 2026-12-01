@@ -49,3 +49,11 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation(files("libs/NeptuneLiteApi_V4.09.00_20240909.jar"))
+    implementation(files("libs/iminPrinterSDK-15_V1.3.2_2505261539.jar"))
+    implementation("com.sunmi:printerlibrary:1.0.24")
+    implementation("com.sunmi:printerx:1.0.18")
+    implementation("com.github.iminsoftware:IminPrinterLibrary:V2.0.0.18")
+}

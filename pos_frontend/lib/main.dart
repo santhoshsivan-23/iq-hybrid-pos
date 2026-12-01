@@ -9,6 +9,7 @@ import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
+import 'printing/inbuilt_printer.dart';
 import 'services/auth_service.dart';
 import 'services/business_module_service.dart';
 import 'services/cash_float_service.dart';
@@ -29,6 +30,10 @@ void main() async {
   // Initialize local image storage directory before rendering the first frame
   // so cached product images load directly from Android storage with zero network calls.
   await ImageSyncService.instance.initialize();
+
+  // Automatically detect and initialize supported built-in printers (SUNMI, iMin, PAX)
+  // on Android without blocking startup or requiring manual setup.
+  unawaited(InbuiltPrinterManager.instance.autoDetectAndInitialize());
 
   // Enable immersive sticky full-screen mode when the app launches:
   // Hides the Android status bar and navigation bar by default, while allowing

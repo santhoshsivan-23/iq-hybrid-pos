@@ -14,10 +14,12 @@ import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
 import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
+import '../printing/inbuilt_printer.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
+import 'business_module_service.dart';
 import 'upload_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -1111,8 +1113,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   }
 
   /// Whether [role] will put paper out anywhere.
-  Future<bool> isRoleActive(ReceiptRole role) async =>
-      (await printersForRole(role)).isNotEmpty;
+  Future<bool> isRoleActive(ReceiptRole role) async {
+    if ((await printersForRole(role)).isNotEmpty) return true;
+    if (role == ReceiptRole.orderReceipt) {
+      return InbuiltPrinterManager.instance.shouldPrintOrderReceipt();
+    }
+    return false;
+  }
 
   /// Why a document is or is not printing, phrased for the person configuring
   /// it.
@@ -1123,11 +1130,24 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   /// second is usually a machine somebody forgot to turn back on.
   Future<String> describeRole(ReceiptRole role) async {
     final printers = await list();
-    if (printers.isEmpty) return 'No printers are set up.';
-
     final active = printers.where((p) => p.printsNow(role)).toList();
-    if (active.isNotEmpty) {
-      return 'Printing to ${active.map((p) => p.printerName).join(', ')}.';
+    final inbuiltReady = role == ReceiptRole.orderReceipt &&
+        await InbuiltPrinterManager.instance.shouldPrintOrderReceipt();
+
+    if (active.isNotEmpty || inbuiltReady) {
+      final names = <String>[
+        ...active.map((p) => p.printerName),
+        if (inbuiltReady) InbuiltPrinterManager.instance.currentInfo.displayName,
+      ];
+      return 'Printing to ${names.join(', ')}.';
+    }
+
+    if (printers.isEmpty) {
+      final info = InbuiltPrinterManager.instance.currentInfo;
+      if (role == ReceiptRole.orderReceipt && info.isReady) {
+        return 'Off — ${info.displayName} Order Receipt is switched off.';
+      }
+      return 'No printers are set up.';
     }
 
     final inactive = printers.where((p) => p.prints(role)).toList();
@@ -1333,11 +1353,208 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         : printOrderReceipt(receiptData);
   }
 
-  /// The customer's copy, to every printer with Order Receipt switched on.
-  Future<PrintResult> printOrderReceipt(ReceiptData receiptData) {
-    return _printForRole(
-      ReceiptRole.orderReceipt,
-      receiptData.copyWith(document: PrintDocument.receipt),
+  /// Resolves store branding & paper size for the built-in printer so a
+  /// SUNMI/iMin/PAX device prints identical Order Receipt content even when no
+  /// manual LAN/USB printer has been configured yet.
+  Future<ReceiptData> _buildInbuiltOrderReceiptPayload(
+    ReceiptData base,
+    InbuiltPrinterInfo inbuilt,
+  ) async {
+    final printers = await list();
+    final defaultPrinter = await getDefaultPrinterInfo();
+    final enabledOrderPrinters =
+        printers.where((p) => p.printsNow(ReceiptRole.orderReceipt)).toList();
+    final brandingSource = defaultPrinter ??
+        (enabledOrderPrinters.isNotEmpty ? enabledOrderPrinters.first : null);
+
+    final bizConfig = BusinessModuleService.instance.currentConfig;
+    final storedUser = await AuthService.instance.getStoredUser();
+
+    String? pickNonEmpty(List<String?> candidates) {
+      for (final c in candidates) {
+        final trimmed = c?.trim() ?? '';
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+      return null;
+    }
+
+    final resolvedBusinessName = pickNonEmpty([
+          base.businessName,
+          brandingSource?.businessName,
+          bizConfig.companyName,
+          storedUser?.companyName,
+        ]) ??
+        'Store';
+
+    final addrLine1 = pickNonEmpty([
+      base.addrLine1,
+      brandingSource?.addrLine1,
+      bizConfig.addrLine1,
+      storedUser?.addrLine1,
+      bizConfig.address,
+      storedUser?.address,
+    ]);
+    final addrLine2 = pickNonEmpty([
+      base.addrLine2,
+      brandingSource?.addrLine2,
+      bizConfig.addrLine2,
+      storedUser?.addrLine2,
+    ]);
+    final addrLine3 = pickNonEmpty([base.addrLine3, brandingSource?.addrLine3]);
+    final addrLine4 = pickNonEmpty([base.addrLine4, brandingSource?.addrLine4]);
+    final phoneNumber = pickNonEmpty([
+      base.phoneNumber,
+      brandingSource?.phoneNumber,
+      bizConfig.phone,
+      storedUser?.phone,
+    ]);
+
+    Uint8List? logoBytes = base.logoBytes;
+    if (logoBytes == null || logoBytes.isEmpty) {
+      final logoPath = pickNonEmpty([
+        brandingSource?.storeLogoPath,
+        bizConfig.logoPath,
+        bizConfig.logoUrl,
+        storedUser?.logoPath,
+      ]);
+      logoBytes = await readLogoBytes(logoPath);
+    }
+
+    return ReceiptData(
+      businessName: resolvedBusinessName,
+      logoBytes: logoBytes,
+      addrLine1: addrLine1,
+      addrLine2: addrLine2,
+      addrLine3: addrLine3,
+      addrLine4: addrLine4,
+      phoneNumber: phoneNumber,
+      order: base.order,
+      items: base.items,
+      paperSize: inbuilt.paperSize,
+      document: base.document,
+      voidedItems: base.voidedItems,
+      kitchenAmendment: base.kitchenAmendment,
+    );
+  }
+
+  /// Sends a test Order Receipt to the detected built-in printer (SUNMI/iMin/PAX)
+  /// using the exact same ESC/POS Order Receipt builder used by LAN & USB.
+  Future<PrintResult> testPrintInbuilt() async {
+    final info = await InbuiltPrinterManager.instance
+        .autoDetectAndInitialize(forceRefresh: true);
+    if (!info.isReady) {
+      return PrintResult(
+        success: false,
+        error: info.statusText.isNotEmpty
+            ? info.statusText
+            : 'No supported built-in printer detected on this device.',
+      );
+    }
+
+    final sampleReceipt = ReceiptData(
+      businessName: '',
+      order: const ReceiptOrder(
+        orderNumber: 'TEST-0001',
+        status: 'test print',
+        subtotal: 100,
+        discount: 0,
+        total: 100,
+      ),
+      items: const [
+        ReceiptItem(
+          cartItemId: 0,
+          quantity: 1,
+          name: 'Sample item',
+          lineTotal: 100,
+        ),
+      ],
+      document: PrintDocument.receipt,
+      paperSize: info.paperSize,
+    );
+
+    try {
+      final payload = await _buildInbuiltOrderReceiptPayload(sampleReceipt, info);
+      final buffer = await buildReceiptBuffer(payload);
+      await InbuiltPrinterManager.instance.printRawEscPos(
+        buffer,
+        paperSize: payload.paperSize,
+      );
+      return PrintResult(success: true, printerName: info.displayName);
+    } catch (err) {
+      return PrintResult(
+        success: false,
+        error: 'Test print failed: ${_message(err)}',
+      );
+    }
+  }
+
+  /// The customer's copy, to every printer with Order Receipt switched on
+  /// plus an active built-in thermal printer (SUNMI, iMin, PAX) when present.
+  Future<PrintResult> printOrderReceipt(ReceiptData receiptData) async {
+    final base = receiptData.copyWith(document: PrintDocument.receipt);
+    final orderPrinters = await printersForRole(ReceiptRole.orderReceipt);
+    final inbuiltActive =
+        await InbuiltPrinterManager.instance.shouldPrintOrderReceipt();
+
+    if (orderPrinters.isEmpty && !inbuiltActive) {
+      return PrintResult(
+        success: false,
+        error: await describeRole(ReceiptRole.orderReceipt),
+      );
+    }
+
+    // Preserve exact legacy return path when no built-in printer is active.
+    if (!inbuiltActive) {
+      return _printForRole(ReceiptRole.orderReceipt, base);
+    }
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    final inbuilt = InbuiltPrinterManager.instance.currentInfo;
+    try {
+      final inbuiltPayload =
+          await _buildInbuiltOrderReceiptPayload(base, inbuilt);
+      final buffer = await buildReceiptBuffer(inbuiltPayload);
+      await InbuiltPrinterManager.instance.printRawEscPos(
+        buffer,
+        paperSize: inbuiltPayload.paperSize,
+      );
+      printed.add(inbuilt.displayName);
+    } catch (err) {
+      failures.add('${inbuilt.displayName}: ${_message(err)}');
+    }
+
+    if (orderPrinters.isNotEmpty) {
+      final roleResult = await _printForRole(ReceiptRole.orderReceipt, base);
+      if (roleResult.success &&
+          roleResult.printerName != null &&
+          roleResult.printerName!.trim().isNotEmpty) {
+        for (final name in roleResult.printerName!.split(',')) {
+          final trimmed = name.trim();
+          if (trimmed.isNotEmpty && !printed.contains(trimmed)) {
+            printed.add(trimmed);
+          }
+        }
+      }
+      if (roleResult.error != null && roleResult.error!.trim().isNotEmpty) {
+        failures.add(roleResult.error!);
+      }
+    }
+
+    if (printed.isEmpty) {
+      return PrintResult(
+        success: false,
+        error: failures.isNotEmpty
+            ? 'Printing failed on ${failures.join('; ')}'
+            : await describeRole(ReceiptRole.orderReceipt),
+      );
+    }
+
+    return PrintResult(
+      success: true,
+      printerName: printed.join(', '),
+      error: failures.isEmpty ? null : failures.join('; '),
     );
   }
 
@@ -1679,7 +1896,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   /// document no printer takes says so instead of quietly printing anyway.
   Future<PrintResult> testPrintRole(ReceiptRole role) async {
     final printers = await printersForRole(role);
-    if (printers.isEmpty) {
+    final inbuiltActive = role == ReceiptRole.orderReceipt &&
+        await InbuiltPrinterManager.instance.shouldPrintOrderReceipt();
+    if (printers.isEmpty && !inbuiltActive) {
       return PrintResult(success: false, error: await describeRole(role));
     }
 
@@ -1689,6 +1908,15 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
     final failures = <String>[];
     var anySucceeded = false;
+    if (inbuiltActive) {
+      final res = await testPrintInbuilt();
+      if (res.success) {
+        anySucceeded = true;
+      } else {
+        failures.add(res.error ?? 'Built-in test print failed');
+      }
+    }
+
     for (final printer in printers) {
       final result = await testPrint(printer.id, document: document);
       if (result.success) {

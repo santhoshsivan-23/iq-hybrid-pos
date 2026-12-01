@@ -26,6 +26,14 @@ class MainActivity : FlutterActivity() {
             UsbPrinterChannel.EVENT_CHANNEL
         ).setStreamHandler(usbPrinter)
 
+        // Built-in thermal printers (SUNMI, iMin, PAX). Registered on
+        // applicationContext cleanly alongside USB without interfering with
+        // existing LAN/USB printer workflows or non-matching hardware.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            InbuiltPrinterChannel.METHOD_CHANNEL
+        ).setMethodCallHandler(InbuiltPrinterChannel(applicationContext))
+
         // Barcode scanners. Held as a field because it has to be handed the
         // permission callback, which arrives on the activity — unlike the
         // printer channel, which only ever talks to the application context.

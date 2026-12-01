@@ -44,6 +44,10 @@
          no Bluetooth radio still runs the POS with a USB scanner. -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
 
+    <!-- Built-in thermal printer support on PAX terminals; benign on non-PAX
+         hardware where the service is never queried or bound. -->
+    <uses-permission android:name="com.pax.permission.PRINTER"/>
+
     <!-- Exported barcode sheets go to Downloads/IQ POS/Barcode PDF, where the
          File Manager can find them. Android 10 and up reach that folder through
          MediaStore, which needs no permission at all — this is only for the
@@ -110,5 +114,11 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Built-in POS printer background services (Android 11+ visibility). -->
+        <package android:name="woyou.aidlservice.jiuiv5"/>
+        <package android:name="com.imin.printerservice"/>
+        <package android:name="com.pax.daemon"/>
+        <package android:name="com.pax.us.neptune"/>
+        <package android:name="com.pax.neptunelite.service"/>
     </queries>
 </manifest>

@@ -13,6 +13,7 @@ import '../models/receipt_model.dart' show PrintDocument;
 import '../models/receipt_routing_model.dart';
 import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
+import '../printing/inbuilt_printer.dart';
 import '../services/auth_service.dart';
 import '../services/printer_service.dart';
 import '../widgets/app_dropdown.dart';
@@ -60,11 +61,19 @@ class _PrintersScreenState extends State<PrintersScreen> {
   List<SystemPrinter> _detectedUsb = [];
   StreamSubscription<String>? _usbWatch;
 
+  InbuiltPrinterInfo _inbuiltInfo = InbuiltPrinterInfo.notDetected;
+  bool _inbuiltOrderReceiptEnabled = true;
+  bool _inbuiltLoading = true;
+  String? _inbuiltTestStatus;
+
   @override
   void initState() {
     super.initState();
     _loadPrinters();
     _loadBusinessName();
+    _loadInbuiltPrinter();
+    InbuiltPrinterManager.instance.infoNotifier
+        .addListener(_onInbuiltInfoChanged);
 
     if (_usesDirectUsb) {
       _loadDetectedUsb();
@@ -74,8 +83,48 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
   @override
   void dispose() {
+    InbuiltPrinterManager.instance.infoNotifier
+        .removeListener(_onInbuiltInfoChanged);
     _usbWatch?.cancel();
     super.dispose();
+  }
+
+  void _onInbuiltInfoChanged() {
+    if (!mounted) return;
+    setState(() {
+      _inbuiltInfo = InbuiltPrinterManager.instance.currentInfo;
+    });
+  }
+
+  Future<void> _loadInbuiltPrinter() async {
+    final enabled =
+        await InbuiltPrinterManager.instance.isOrderReceiptEnabled();
+    final info = await InbuiltPrinterManager.instance.autoDetectAndInitialize(
+      forceRefresh: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _inbuiltOrderReceiptEnabled = enabled;
+      _inbuiltInfo = info;
+      _inbuiltLoading = false;
+    });
+  }
+
+  Future<void> _handleToggleInbuiltOrderReceipt(bool enabled) async {
+    await InbuiltPrinterManager.instance.setOrderReceiptEnabled(enabled);
+    if (!mounted) return;
+    setState(() => _inbuiltOrderReceiptEnabled = enabled);
+  }
+
+  Future<void> _handleTestInbuiltPrinter() async {
+    setState(() => _inbuiltTestStatus = 'testing');
+    final result = await PrinterService.instance.testPrintInbuilt();
+    if (!mounted) return;
+    setState(() => _inbuiltTestStatus = result.success ? 'ok' : result.error);
+    Future.delayed(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() => _inbuiltTestStatus = null);
+    });
   }
 
   Future<void> _loadDetectedUsb() async {
@@ -392,6 +441,20 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 icon: const Icon(Icons.menu_rounded,
                     color: AppConstants.posTextDark),
               ),
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppConstants.posGreen,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: const Icon(
+                Icons.print_rounded,
+                size: 22,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -399,7 +462,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
                   Text('Printers',
                       style: GoogleFonts.inter(
                           fontSize: 20,
-                          fontWeight: FontWeight.w700,
+                          fontWeight: FontWeight.w800,
                           color: AppConstants.posTextDark)),
                   Text('Manage your active printing hardware.',
                       style: GoogleFonts.inter(
@@ -416,6 +479,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppConstants.posGreen,
                 foregroundColor: Colors.white,
+                elevation: 0,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10)),
                 padding:
@@ -423,20 +487,43 @@ class _PrintersScreenState extends State<PrintersScreen> {
               ),
               label: Text('Add printer',
                   style: GoogleFonts.inter(
-                      fontSize: 13, fontWeight: FontWeight.w700)),
+                      fontSize: 13.5, fontWeight: FontWeight.w700)),
             ),
           ],
         ),
         const SizedBox(height: 20),
 
         if (!_loading) ...[
-          _buildCoverageCard(),
-          const SizedBox(height: 14),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth >= 780) {
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 38, child: _buildInbuiltPrintCard()),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 62, child: _buildCoverageCard()),
+                    ],
+                  ),
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildInbuiltPrintCard(),
+                  const SizedBox(height: 14),
+                  _buildCoverageCard(),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
         ],
 
         if (_usesDirectUsb && _detectedUsb.isNotEmpty) ...[
           _buildDetectedUsbCard(),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
         ],
 
         if (_loading)
@@ -451,7 +538,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppConstants.posBorder),
+              border: Border.all(color: AppConstants.posBorderMedium),
             ),
             child: Text(
               _usesDirectUsb
@@ -466,22 +553,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
             ),
           )
         else
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppConstants.posBorder),
-            ),
-            child: Column(
-              children: [
-                for (var i = 0; i < _printers.length; i++) ...[
-                  if (i > 0)
-                    const Divider(height: 1, color: AppConstants.posBorder),
-                  _buildPrinterRow(_printers[i]),
-                ],
-              ],
-            ),
-          ),
+          _buildPrintersGrid(),
 
         const SizedBox(height: 16),
         _buildHelpCard(),
@@ -489,37 +561,265 @@ class _PrintersScreenState extends State<PrintersScreen> {
     );
   }
 
+  Widget _buildPrintersGrid() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 780) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < _printers.length; i++) ...[
+                if (i > 0) const SizedBox(height: 14),
+                _buildPrinterRow(_printers[i]),
+              ],
+            ],
+          );
+        }
+
+        final rows = <Widget>[];
+        for (var i = 0; i < _printers.length; i += 2) {
+          if (i > 0) rows.add(const SizedBox(height: 14));
+          final left = _printers[i];
+          final right = (i + 1 < _printers.length) ? _printers[i + 1] : null;
+          rows.add(
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _buildPrinterRow(left)),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: right != null
+                        ? _buildPrinterRow(right)
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: rows,
+        );
+      },
+    );
+  }
+
+  // ── INBUILT PRINT TESTING ───────────────────────────────────
+
+  Widget _buildInbuiltPrintCard() {
+    final isReady = _inbuiltInfo.isReady;
+    final statusLabel = _inbuiltLoading
+        ? 'Detecting Printer…'
+        : (isReady ? 'Printer Detected' : 'No Inbuilt Printer');
+
+    return Container(
+      key: const Key('inbuilt_print_testing_card'),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isReady ? AppConstants.posGreen : AppConstants.posGreenBorder,
+          width: 1.4,
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Icon(
+                  Icons.print_rounded,
+                  size: 19,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Inbuilt Print Testing',
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      "Control and test the device's inbuilt printer.",
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: isReady
+                  ? const Color(0xFFEDF8EF)
+                  : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Order Receipt',
+                    style: GoogleFonts.inter(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                ),
+                Switch(
+                  key: const Key('inbuilt_order_receipt_switch'),
+                  value: _inbuiltOrderReceiptEnabled,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: AppConstants.posGreen,
+                  onChanged:
+                      isReady ? _handleToggleInbuiltOrderReceipt : null,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Column(
+            children: [
+              Center(
+                child: Tooltip(
+                  message: isReady
+                      ? 'Tap to send test print to ${_inbuiltInfo.displayName}'
+                      : 'Tap to re-scan for built-in thermal printer',
+                  child: InkWell(
+                    key: const Key('inbuilt_printer_status_pill'),
+                    onTap: _inbuiltLoading
+                        ? null
+                        : (isReady
+                            ? _handleTestInbuiltPrinter
+                            : _loadInbuiltPrinter),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: isReady
+                            ? AppConstants.posGreenLight
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isReady
+                              ? AppConstants.posGreenBorder
+                              : AppConstants.posBorderMedium,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.04),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isReady
+                                ? Icons.check_circle_rounded
+                                : Icons.print_disabled_rounded,
+                            size: 17,
+                            color: isReady
+                                ? AppConstants.posGreen
+                                : AppConstants.posTextLight,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            statusLabel,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: isReady
+                                  ? AppConstants.posTextDark
+                                  : AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (_inbuiltTestStatus != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    _inbuiltTestStatus == 'testing'
+                        ? 'Sending test print…'
+                        : _inbuiltTestStatus == 'ok'
+                            ? 'Test print sent to ${_inbuiltInfo.displayName}.'
+                            : _inbuiltTestStatus!,
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _inbuiltTestStatus == 'ok'
+                          ? AppConstants.posGreen
+                          : _inbuiltTestStatus == 'testing'
+                              ? AppConstants.posTextMedium
+                              : AppConstants.posRed,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   // ── RECEIPT COVERAGE ────────────────────────────────────────
-  //
-  // Where each document is going, across every printer at once.
-  //
-  // The switches themselves live on the printer rows below, which is the right
-  // place to change one machine and the wrong place to answer "will receipts
-  // print at all?" while looking at a list of six. This card answers that, and
-  // is the only thing on the screen that can notice a document nobody is
-  // printing — the state a till discovers at the worst possible moment.
 
   Widget _buildCoverageCard() {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppConstants.posBorder),
+        border: Border.all(color: AppConstants.posBorderMedium),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
                   color: AppConstants.posGreenLight,
                   borderRadius: BorderRadius.circular(9),
                 ),
-                child: const Icon(Icons.receipt_long_rounded,
+                child: const Icon(Icons.description_rounded,
                     size: 18, color: AppConstants.posGreen),
               ),
               const SizedBox(width: 11),
@@ -527,58 +827,68 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Receipt coverage',
+                    Text('Receipt Coverage',
                         style: GoogleFonts.inter(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
                             color: AppConstants.posTextDark)),
                     Text(
-                      'Each printer below carries its own pair of switches. Any '
-                      'number of printers can take a document, or none.',
+                      'Each printer below carries its own set of switches. Any '
+                      'number of printers can take a receipt, or none.',
                       style: GoogleFonts.inter(
-                          fontSize: 12, color: AppConstants.posTextMedium),
+                          fontSize: 11.5, color: AppConstants.posTextMedium),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                onPressed: _isSyncingPrinters ? null : _handleSyncPrinters,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: const Color(0xFFE5E7EB),
-                  disabledForegroundColor: AppConstants.posTextLight,
-                  elevation: 0,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
-                icon: _isSyncingPrinters
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
+              const SizedBox(width: 10),
+              Tooltip(
+                message: 'Sync LAN printer settings',
+                child: InkWell(
+                  onTap: _isSyncingPrinters ? null : _handleSyncPrinters,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppConstants.posBorderMedium),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isSyncingPrinters)
+                          const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppConstants.posGreen,
+                            ),
+                          )
+                        else
+                          const Icon(Icons.sync_rounded,
+                              size: 15, color: AppConstants.posGreen),
+                        const SizedBox(width: 5),
+                        Text(
+                          _isSyncingPrinters ? 'Syncing...' : 'Sync',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextDark,
+                          ),
                         ),
-                      )
-                    : const Icon(Icons.sync_rounded, size: 16),
-                label: Text(
-                  _isSyncingPrinters ? 'Syncing...' : 'Sync',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                      ],
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           for (final role in ReceiptRole.values) ...[
-            if (role != ReceiptRole.values.first) const SizedBox(height: 8),
+            if (role != ReceiptRole.values.first) const SizedBox(height: 9),
             _buildCoverageRow(role),
           ],
         ],
@@ -587,20 +897,25 @@ class _PrintersScreenState extends State<PrintersScreen> {
   }
 
   Widget _buildCoverageRow(ReceiptRole role) {
-    // Only printers that are switched on as devices count. A machine nobody
-    // has turned on prints exactly as much as one with the toggle off, and
-    // counting it here would let the card report coverage that does not exist.
     final active =
         _printers.where((p) => p.printsNow(role)).toList();
     final configuredButOff =
         _printers.where((p) => p.prints(role) && !p.isEnabled).toList();
+    final inbuiltCoversRole = role == ReceiptRole.orderReceipt &&
+        _inbuiltInfo.isReady &&
+        _inbuiltOrderReceiptEnabled;
 
     final status = _testStatus[_roleStatusKey(role)];
 
+    final bool hasCoverage = active.isNotEmpty || inbuiltCoversRole;
     final String detail;
     final Color tint;
-    if (active.isNotEmpty) {
-      detail = active.map((p) => p.printerName).join(', ');
+    if (hasCoverage) {
+      final names = <String>[
+        ...active.map((p) => p.printerName),
+        if (inbuiltCoversRole) _inbuiltInfo.displayName,
+      ];
+      detail = names.join(', ');
       tint = AppConstants.posGreen;
     } else if (configuredButOff.isNotEmpty) {
       detail =
@@ -615,15 +930,21 @@ class _PrintersScreenState extends State<PrintersScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.05),
+        color: hasCoverage
+            ? const Color(0xFFF6FBF7)
+            : AppConstants.posRedLight.withValues(alpha: 0.7),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: tint.withValues(alpha: 0.22)),
+        border: Border.all(
+          color: hasCoverage
+              ? const Color(0xFFE3F2E5)
+              : AppConstants.posRed.withValues(alpha: 0.22),
+        ),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Icon(
-            active.isNotEmpty
+            hasCoverage
                 ? Icons.check_circle_rounded
                 : Icons.error_outline_rounded,
             size: 17,
@@ -634,20 +955,19 @@ class _PrintersScreenState extends State<PrintersScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('${role.label}  →  ',
                         style: GoogleFonts.inter(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                             color: AppConstants.posTextDark)),
-                    Expanded(
-                      child: Text(detail,
-                          style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: tint)),
-                    ),
+                    Text(detail,
+                        style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: tint)),
                   ],
                 ),
                 if (status != null)
@@ -671,10 +991,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
               ],
             ),
           ),
-          // Offered only when it would do something. A test button on a
-          // document nothing is printing would fail every time and teach
-          // nothing.
-          if (active.isNotEmpty) ...[
+          if (hasCoverage) ...[
             const SizedBox(width: 8),
             _smallButton('Test', () => _handleTestRole(role)),
           ],
@@ -683,114 +1000,183 @@ class _PrintersScreenState extends State<PrintersScreen> {
     );
   }
 
-  /// One printer, laid out over two lines.
-  ///
-  /// Line one is identity only — name, connection type, address, paper width —
-  /// so the "which printer is this?" question is answered by a single glance
-  /// along one row. Every control lives on line two, below it: crowding the
-  /// toggles and four buttons onto the identity line pushed the IP address into
-  /// an ellipsis on narrower terminals, which is the one thing an operator
-  /// actually needs to read when a LAN printer stops answering.
+  /// One printer card matching the grid layout: identity header + DEFAULT/menu,
+  /// four switches, summary text, and action buttons.
   Widget _buildPrinterRow(PrinterSettings printer) {
     final status = _testStatus[printer.id];
     final isLan = printer.connectionType == 'lan';
+    final badgeBg =
+        isLan ? AppConstants.posGreenLight : const Color(0xFFEEF2FF);
+    final badgeFg =
+        isLan ? AppConstants.posGreen : const Color(0xFF4F46E5);
 
     return Opacity(
       opacity: printer.isEnabled ? 1 : 0.65,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: printer.isDefault
+                ? AppConstants.posGreen
+                : AppConstants.posBorderMedium,
+            width: printer.isDefault ? 1.4 : 1.0,
+          ),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            // ── LINE 1 — printer name · LAN · IP address · MM ──
+            // ── TOP IDENTITY ROW ──
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: 42,
+                  height: 42,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
                     color: printer.isEnabled
                         ? AppConstants.posGreenLight
                         : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(Icons.print_rounded,
-                      size: 20,
+                      size: 21,
                       color: printer.isEnabled
                           ? AppConstants.posGreen
                           : AppConstants.posTextLight),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        Text(printer.printerName,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 7,
+                        runSpacing: 4,
+                        children: [
+                          Text(printer.printerName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppConstants.posTextDark)),
+                          _chip(printer.connectionType.toUpperCase(),
+                              badgeBg, badgeFg),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            isLan
+                                ? '${printer.ipAddress}:${printer.port}'
+                                : (_usesDirectUsb
+                                    ? (printer.usbDeviceKey ?? 'USB')
+                                    : 'USB / OS-installed'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppConstants.posTextDark)),
-                        _chip(printer.connectionType.toUpperCase(),
-                            AppConstants.posGreenLight, AppConstants.posGreen),
-                        Text(
-                          isLan
-                              ? '${printer.ipAddress}:${printer.port}'
-                              // On Android the USB address is the printer's
-                              // identity on the bus; on Windows it is the
-                              // spooler entry, which the name already shows.
-                              : (_usesDirectUsb
-                                  ? (printer.usbDeviceKey ?? 'USB')
-                                  : 'USB / OS-installed'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.robotoMono(
-                              fontSize: 11.5,
-                              color: AppConstants.posTextMedium),
-                        ),
-                        _chip(
+                            style: GoogleFonts.robotoMono(
+                                fontSize: 11.5,
+                                color: AppConstants.posTextMedium),
+                          ),
+                          _chip(
                             printer.paperSize == PaperSize.mm58
                                 ? '58MM'
                                 : '80MM',
                             const Color(0xFFF1F5F9),
-                            AppConstants.posTextMedium),
-                        if (printer.isDefault)
-                          _chip('DEFAULT', const Color(0xFFECFDF5),
-                              const Color(0xFF10B981)),
-                        if (printer.effectivePrinterGroups.isNotEmpty)
-                          for (final g in printer.effectivePrinterGroups)
-                            _chip(
-                              'GROUP: ${(g.name.isNotEmpty ? g.name : 'GROUP #${g.id}').toUpperCase()} (${g.assignmentType.toUpperCase()})',
-                              const Color(0xFFEFF6FF),
-                              const Color(0xFF2563EB),
-                            )
-                        else
-                          _chip(
-                            'ALL PRODUCTS',
-                            const Color(0xFFF1F5F9),
-                            AppConstants.posTextMedium),
+                            AppConstants.posTextMedium,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (printer.isDefault)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDCFCE7),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          'DEFAULT',
+                          style: GoogleFonts.inter(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppConstants.posGreenDark,
+                          ),
+                        ),
+                      ),
+                    PopupMenuButton<String>(
+                      icon: const Icon(Icons.more_vert_rounded,
+                          size: 19, color: AppConstants.posTextMedium),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 160),
+                      color: Colors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                      onSelected: (value) {
+                        if (value == 'default') {
+                          _handleSetDefault(printer.id);
+                        } else if (value == 'groups') {
+                          _handleEditPrinterGroups(printer);
+                        } else if (value == 'edit') {
+                          setState(() {
+                            _isAdding = false;
+                            _editingPrinter = printer;
+                          });
+                        } else if (value == 'delete') {
+                          _handleDelete(printer.id);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (!printer.isDefault)
+                          const PopupMenuItem(
+                            value: 'default',
+                            child: Text('Make default'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'groups',
+                          child: Text('Edit Printer Group'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: Text('Edit'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Delete',
+                              style: TextStyle(color: AppConstants.posRed)),
+                        ),
                       ],
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
 
             if (status != null)
               Padding(
-                padding: const EdgeInsets.only(left: 52, top: 6),
+                padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   status == 'testing'
                       ? 'Sending test print…'
                       : status == 'ok'
                           ? 'Test print sent.'
                           : status,
+                  textAlign: TextAlign.center,
                   style: GoogleFonts.inter(
                       fontSize: 11,
                       color: status == 'ok'
@@ -801,17 +1187,13 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 ),
               ),
 
-            // ── LINE 2 — this printer's three switches ──
-            //
-            // Three deliberately separate questions. ACTIVE is whether the
-            // machine is in service at all; the other two are what it prints
-            // while it is. Folding them together is what made switching a
-            // printer off for the night also silence the kitchen.
+            // ── FOUR TOGGLE SWITCHES ──
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 8),
+              padding: const EdgeInsets.only(top: 14),
               child: Wrap(
+                alignment: WrapAlignment.spaceEvenly,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 6,
+                spacing: 8,
                 runSpacing: 8,
                 children: [
                   _rowSwitch(
@@ -824,10 +1206,6 @@ class _PrintersScreenState extends State<PrintersScreen> {
                   for (final role in ReceiptRole.values)
                     _rowSwitch(
                       value: printer.prints(role),
-                      // Left live on an inactive printer on purpose: a manager
-                      // setting a machine up before plugging it in should not
-                      // have to switch it on first, and the summary line below
-                      // already says nothing will print meanwhile.
                       onChanged: (v) =>
                           _handleToggleRole(printer.id, role, v),
                       onLabel: role == ReceiptRole.orderReceipt
@@ -845,50 +1223,71 @@ class _PrintersScreenState extends State<PrintersScreen> {
                     onChanged: (v) => _handleTogglePrintReports(printer.id, v),
                     onLabel: 'REPORTS ON',
                     offLabel: 'REPORTS OFF',
-                    onColor: const Color(0xFF6366F1),
+                    onColor: const Color(0xFF4F46E5),
                   ),
                 ],
               ),
             ),
 
-            // ── LINE 3 — what this printer will actually produce ──
+            // ── SUMMARY LINE & GROUPS ──
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 6),
-              child: _printerSummary(printer),
+              padding: const EdgeInsets.only(top: 10),
+              child: Column(
+                children: [
+                  _printerSummary(printer),
+                  if (printer.effectivePrinterGroups.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final g in printer.effectivePrinterGroups)
+                          _chip(
+                            'GROUP: ${(g.name.isNotEmpty ? g.name : 'GROUP #${g.id}').toUpperCase()} (${g.assignmentType.toUpperCase()})',
+                            const Color(0xFFEFF6FF),
+                            const Color(0xFF2563EB),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
             ),
 
-            // ── LINE 4 — actions ──
+            // ── BOTTOM ACTION BUTTONS ──
             Padding(
-              padding: const EdgeInsets.only(left: 52, top: 8),
+              padding: const EdgeInsets.only(top: 12),
               child: Wrap(
+                alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 6,
                 runSpacing: 8,
                 children: [
-                  if (!printer.isDefault)
-                    _smallButton(
-                        'Make default', () => _handleSetDefault(printer.id)),
-                  _smallButton('Test print', () => _handleTestPrint(printer.id)),
-                  // Offered only where it proves something: the kitchen layout
-                  // uses different column widths and double-width dish lines,
-                  // so a receipt test on a pass printer proves the cable and
-                  // nothing else.
+                  _smallButton('Test print', () => _handleTestPrint(printer.id),
+                      icon: Icons.print_outlined),
                   if (printer.kitchenReceiptEnabled)
                     _smallButton(
-                        'Test kitchen',
-                        () => _handleTestPrint(printer.id,
-                            document: PrintDocument.kitchenTicket)),
+                      'Test kitchen',
+                      () => _handleTestPrint(printer.id,
+                          document: PrintDocument.kitchenTicket),
+                      icon: Icons.restaurant_rounded,
+                    ),
                   _smallButton(
                     'Edit Printer Group',
                     () => _handleEditPrinterGroups(printer),
+                    icon: Icons.group_outlined,
                   ),
                   _smallButton(
-                      'Edit', () => setState(() {
-                        _isAdding = false;
-                        _editingPrinter = printer;
-                      })),
+                    'Edit',
+                    () => setState(() {
+                      _isAdding = false;
+                      _editingPrinter = printer;
+                    }),
+                    icon: Icons.edit_outlined,
+                  ),
                   _smallButton('Delete', () => _handleDelete(printer.id),
-                      danger: true),
+                      danger: true, icon: Icons.delete_outline_rounded),
                 ],
               ),
             ),
@@ -899,12 +1298,6 @@ class _PrintersScreenState extends State<PrintersScreen> {
   }
 
   /// What this printer will actually produce, in one line.
-  ///
-  /// Says the outcome rather than repeating the switches directly above it.
-  /// The two cases worth spelling out are the ones the switches alone cannot
-  /// show: a printer configured for both documents but switched off as a
-  /// device, and a printer that is on but set to print neither. Both are
-  /// legitimate, and both are silent — this is where they stop being silent.
   Widget _printerSummary(PrinterSettings printer) {
     final roles = ReceiptRole.values.where(printer.prints).toList();
     final List<String> roleLabels = roles.map((r) => r.label).toList();
@@ -934,7 +1327,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
         groupText =
             ' · Routing: ${g.name} (${g.assignmentType == 'Category' ? '${g.categoryIds.length} categories' : '${g.productIds.length} products'})';
       } else {
-        groupText = ' · Routing: All products';
+        groupText = ' · All products';
       }
       text = 'Prints: $roleText$groupText';
       tint = AppConstants.posGreen;
@@ -942,6 +1335,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
     return Text(
       text,
+      textAlign: TextAlign.center,
       style: GoogleFonts.inter(
         fontSize: 11,
         fontWeight: FontWeight.w600,
@@ -1082,24 +1476,41 @@ class _PrintersScreenState extends State<PrintersScreen> {
       );
 
   Widget _smallButton(String label, VoidCallback onTap,
-          {bool danger = false}) =>
+          {bool danger = false, IconData? icon}) =>
       InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
-            color: danger ? AppConstants.posRedLight : const Color(0xFFF8FAFC),
+            color: danger ? AppConstants.posRedLight : Colors.white,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppConstants.posBorderMedium),
+            border: Border.all(
+              color: danger
+                  ? AppConstants.posRed.withValues(alpha: 0.25)
+                  : AppConstants.posBorderMedium,
+            ),
           ),
-          child: Text(label,
-              style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: danger
-                      ? AppConstants.posRed
-                      : AppConstants.posTextDark)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 13.5,
+                  color: danger ? AppConstants.posRed : AppConstants.posTextDark,
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(label,
+                  style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: danger
+                          ? AppConstants.posRed
+                          : AppConstants.posTextDark)),
+            ],
+          ),
         ),
       );
 
