@@ -9,6 +9,7 @@ class AppConstants {
   static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
+  static const String validateSessionEndpoint = '/api/auth/validate-session';
 
   /// Files a license renewal request. Reached from the License Expired popup,
   /// so it is authorised by the short-lived token that popup was handed rather

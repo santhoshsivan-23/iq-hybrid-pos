@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
+import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import 'auth_service.dart';
 
@@ -30,9 +31,17 @@ class AccountService {
 
   /// Mirrors the freshly saved account into local storage so the header,
   /// sidebar and any later cold start read the updated details.
-  Future<void> _cacheUser(UserModel user) async {
+  Future<void> _cacheUser(UserModel user, {Map<String, dynamic>? rawUser}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.prefUser, user.toJsonString());
+    final token = await AuthService.instance.getToken();
+    if (token != null && token.isNotEmpty) {
+      await UserSqlite.instance.upsertUser(
+        user,
+        sessionToken: token,
+        rawUserJson: rawUser,
+      );
+    }
   }
 
   /// Wraps a response body into the `{success, message, user?}` shape the
@@ -41,8 +50,9 @@ class AccountService {
     final body = jsonDecode(response.body) as Map<String, dynamic>;
 
     if (body['success'] == true && body['user'] != null) {
-      final user = UserModel.fromJson(body['user'] as Map<String, dynamic>);
-      await _cacheUser(user);
+      final rawMap = Map<String, dynamic>.from(body['user'] as Map);
+      final user = UserModel.fromJson(rawMap);
+      await _cacheUser(user, rawUser: rawMap);
       return {
         'success': true,
         'message': body['message'] ?? '',

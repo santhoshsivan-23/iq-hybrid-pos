@@ -60,6 +60,12 @@ class PrinterService {
     _cachedPrinterGroups = const [];
   }
 
+  /// Clears runtime caches when ending or switching a POS user session.
+  void clearSessionCache() {
+    _cachedPrinterGroups = const [];
+    _migration = null;
+  }
+
   /// Fetches printer groups from `/api/printer-groups`.
   /// Persists in SharedPreferences for offline resilience and refreshes any
   /// locally saved USB/LAN printers linked to those groups.

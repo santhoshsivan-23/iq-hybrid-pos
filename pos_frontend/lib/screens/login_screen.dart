@@ -5,13 +5,21 @@ import '../data/business_details_sqlite.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/business_module_service.dart';
+import '../services/session.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/license_expired_dialog.dart';
 import '../widgets/primary_button.dart';
 import 'registration_pending_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final String? initialErrorMessage;
+  final String? initialIdentifier;
+
+  const LoginScreen({
+    super.key,
+    this.initialErrorMessage,
+    this.initialIdentifier,
+  });
 
   /// Resets the static startup popup flag for testing.
   @visibleForTesting
@@ -31,6 +39,7 @@ class _LoginScreenState extends State<LoginScreen>
   final _passwordCtrl = TextEditingController();
 
   bool _isLoading = false;
+  bool _appliedRouteArgs = false;
   String? _errorMessage;
   String? _expirationDate;
   UserModel? _storedUser;
@@ -42,6 +51,11 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   void initState() {
     super.initState();
+    _errorMessage = widget.initialErrorMessage;
+    if (widget.initialIdentifier != null &&
+        widget.initialIdentifier!.trim().isNotEmpty) {
+      _identifierCtrl.text = widget.initialIdentifier!.trim();
+    }
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 700),
@@ -56,6 +70,26 @@ class _LoginScreenState extends State<LoginScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkLicenseState();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_appliedRouteArgs) return;
+    _appliedRouteArgs = true;
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map) {
+      final notice = args['noticeMessage']?.toString().trim();
+      if (notice != null && notice.isNotEmpty) {
+        _errorMessage = notice;
+      }
+      final prefill = args['initialIdentifier']?.toString().trim();
+      if (prefill != null &&
+          prefill.isNotEmpty &&
+          _identifierCtrl.text.trim().isEmpty) {
+        _identifierCtrl.text = prefill;
+      }
+    }
   }
 
   Future<void> _checkLicenseState() async {
@@ -91,6 +125,7 @@ class _LoginScreenState extends State<LoginScreen>
       } catch (_) {}
     }
 
+    if (!mounted) return;
     await LicenseExpiredDialog.show(
       context,
       response: {
@@ -130,14 +165,23 @@ class _LoginScreenState extends State<LoginScreen>
 
     if (result['success'] == true) {
       final userMap = result['user'] as Map<String, dynamic>?;
-      final bizId = userMap?['business_id']?.toString() ?? '';
-      if (bizId.isNotEmpty) {
-        await BusinessModuleService.instance.initializeForSession(bizId);
+      final token = result['token']?.toString() ?? '';
+      if (userMap != null && token.isNotEmpty) {
+        await activateAuthenticatedUser(
+          user: UserModel.fromJson(userMap),
+          token: token,
+          rawUserJson: userMap,
+        );
+      } else {
+        final bizId = userMap?['business_id']?.toString() ?? '';
+        if (bizId.isNotEmpty) {
+          await BusinessModuleService.instance.initializeForSession(bizId);
+        }
       }
       if (!mounted) return;
       // Terminal selection, not the dashboard: the device has to say which
       // station it is before it can print or place an attributable order.
-      Navigator.of(context).pushReplacementNamed('/terminal');
+      Navigator.of(context).pushNamedAndRemoveUntil('/terminal', (_) => false);
       return;
     }
 
@@ -340,33 +384,56 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _buildRegisterLink() {
+    final canGoBack = Navigator.of(context).canPop();
     // Wraps rather than a Row: on a narrow screen the prompt and the link move
     // onto two lines instead of overflowing.
-    return Wrap(
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          "Don't have an account? ",
-          style: GoogleFonts.inter(
-            color: AppConstants.posTextMedium,
-            fontSize: 14,
-          ),
-        ),
-        MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            onTap: () => Navigator.of(context).pushNamed('/register'),
-            child: Text(
-              'Create Account',
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              "Don't have an account? ",
               style: GoogleFonts.inter(
-                color: AppConstants.posGreen,
+                color: AppConstants.posTextMedium,
                 fontSize: 14,
-                fontWeight: FontWeight.w700,
               ),
             ),
-          ),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => Navigator.of(context).pushNamed('/register'),
+                child: Text(
+                  'Create Account',
+                  style: GoogleFonts.inter(
+                    color: AppConstants.posGreen,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
+        if (canGoBack) ...[
+          const SizedBox(height: 14),
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: Text(
+              'Back to Saved Users',
+              style: GoogleFonts.inter(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: AppConstants.posTextMedium,
+            ),
+          ),
+        ],
       ],
     );
   }

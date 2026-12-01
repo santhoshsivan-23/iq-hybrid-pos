@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/user_sqlite.dart';
 import '../models/terminal_model.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
@@ -167,8 +168,12 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
 
   Future<void> _logout() async {
     await signOut();
+    final hasUsers = await UserSqlite.instance.hasUsers();
     if (!mounted) return;
-    Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+    Navigator.of(context).pushNamedAndRemoveUntil(
+      hasUsers ? '/user-selection' : '/login',
+      (_) => false,
+    );
   }
 
   @override

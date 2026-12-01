@@ -6,6 +6,7 @@ const {
   passwordPolicyError,
 } = require('../utils/validators');
 const { toDateString, isExpired, daysRemaining } = require('../utils/license');
+const { passwordFingerprint } = require('./authController');
 
 // ─────────────────────────────────────────
 // The only columns ever sent back to a client. `password` is deliberately
@@ -130,6 +131,37 @@ async function findAccountById(id) {
 // ─────────────────────────────────────────
 async function getAccount(req, res) {
   try {
+    if (req.user && req.user.id) {
+      const [authRows] = await db.execute(
+        'SELECT password, status FROM users WHERE id = ? LIMIT 1',
+        [req.user.id]
+      );
+      if (!authRows || authRows.length === 0) {
+        return res.status(401).json({
+          success: false,
+          code: 'USER_NOT_FOUND',
+          message: 'Your password has been changed in the Admin Panel. Please sign in again.',
+        });
+      }
+      if (authRows[0].status === 'Inactive') {
+        return res.status(403).json({
+          success: false,
+          code: 'ACCOUNT_INACTIVE',
+          message: 'Your password has been changed in the Admin Panel. Please sign in again.',
+        });
+      }
+      if (
+        req.user.pwd_fp &&
+        req.user.pwd_fp !== passwordFingerprint(authRows[0].password)
+      ) {
+        return res.status(401).json({
+          success: false,
+          code: 'PASSWORD_CHANGED',
+          message: 'Your password has been changed in the Admin Panel. Please sign in again.',
+        });
+      }
+    }
+
     const account = await findAccountById(req.user.id);
 
     if (!account) {

@@ -3,8 +3,34 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
+import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import 'business_module_service.dart';
+
+/// Outcome of validating a stored SQLite user's session against the backend API.
+class SessionValidationResult {
+  final bool isValid;
+  final bool credentialsInvalid;
+  final bool isLicenseExpired;
+  final bool isNetworkError;
+  final UserModel? user;
+  final String? token;
+  final Map<String, dynamic>? rawUserJson;
+  final Map<String, dynamic>? responsePayload;
+  final String message;
+
+  const SessionValidationResult({
+    this.isValid = false,
+    this.credentialsInvalid = false,
+    this.isLicenseExpired = false,
+    this.isNetworkError = false,
+    this.user,
+    this.token,
+    this.rawUserJson,
+    this.responsePayload,
+    this.message = '',
+  });
+}
 
 /// Service layer for all authentication-related API calls.
 class AuthService {
@@ -137,11 +163,17 @@ class AuthService {
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
-      if (body['success'] == true) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(AppConstants.prefToken, body['token'] as String);
-        final user = UserModel.fromJson(body['user'] as Map<String, dynamic>);
-        await prefs.setString(AppConstants.prefUser, user.toJsonString());
+      if (body['success'] == true &&
+          body['token'] is String &&
+          body['user'] is Map<String, dynamic>) {
+        final token = body['token'] as String;
+        final userMap = body['user'] as Map<String, dynamic>;
+        final user = UserModel.fromJson(userMap);
+        await activateSession(
+          user: user,
+          token: token,
+          rawUserJson: userMap,
+        );
       }
 
       return body;
@@ -151,6 +183,136 @@ class AuthService {
         'message': 'Unable to connect to the server. Please try again.',
       };
     }
+  }
+
+  /// Persists the active session credentials in [SharedPreferences] and upserts
+  /// the authenticated user record in the local SQLite `users` table.
+  Future<void> activateSession({
+    required UserModel user,
+    required String token,
+    Map<String, dynamic>? rawUserJson,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefToken, token);
+    await prefs.setString(AppConstants.prefUser, user.toJsonString());
+    await UserSqlite.instance.upsertUser(
+      user,
+      sessionToken: token,
+      rawUserJson: rawUserJson,
+    );
+  }
+
+  /// Validates a locally stored user's saved session token against the backend
+  /// authentication API to confirm the account is still active and its password
+  /// has not been changed or revoked in the Admin Panel.
+  Future<SessionValidationResult> validateStoredUser(
+    StoredUserRecord record,
+  ) async {
+    const passwordChangedMsg =
+        'Your password has been changed in the Admin Panel. Please sign in again.';
+    final cleanToken = record.sessionToken.trim();
+    if (cleanToken.isEmpty) {
+      return const SessionValidationResult(
+        credentialsInvalid: true,
+        message: passwordChangedMsg,
+      );
+    }
+
+    try {
+      final headers = AppConstants.authedHeaders(
+        token: cleanToken,
+        businessId: record.user.businessId,
+        isJson: true,
+      );
+      final validateUri = Uri.parse(
+        '${AppConstants.baseUrl}${AppConstants.validateSessionEndpoint}',
+      );
+      var response = await client
+          .post(
+            validateUri,
+            headers: headers,
+            body: jsonEncode({
+              'user_id': record.user.id,
+              'business_id': record.user.businessId,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      Map<String, dynamic> body = _tryDecodeMap(response.body);
+
+      // Compatibility fallback if an un-updated server lacks /api/auth/validate-session
+      if (response.statusCode == 404 && body['code'] != 'USER_NOT_FOUND') {
+        final accountUri = Uri.parse(
+          '${AppConstants.baseUrl}${AppConstants.accountEndpoint}',
+        );
+        response = await client
+            .get(accountUri, headers: headers)
+            .timeout(const Duration(seconds: 15));
+        body = _tryDecodeMap(response.body);
+      }
+
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          body['success'] == true &&
+          body['user'] is Map) {
+        final rawUser = Map<String, dynamic>.from(body['user'] as Map);
+        final refreshedUser = UserModel.fromJson(rawUser);
+        if (refreshedUser.status.toLowerCase() == 'inactive') {
+          return const SessionValidationResult(
+            credentialsInvalid: true,
+            message: passwordChangedMsg,
+          );
+        }
+        final returnedToken = body['token']?.toString().trim() ?? '';
+        final effectiveToken =
+            returnedToken.isNotEmpty ? returnedToken : cleanToken;
+        return SessionValidationResult(
+          isValid: true,
+          user: refreshedUser,
+          token: effectiveToken,
+          rawUserJson: rawUser,
+          responsePayload: body,
+        );
+      }
+
+      if (body['code'] == 'LICENSE_EXPIRED') {
+        return SessionValidationResult(
+          isLicenseExpired: true,
+          responsePayload: body,
+          message: body['message']?.toString() ?? 'License expired.',
+        );
+      }
+
+      if (response.statusCode == 401 ||
+          response.statusCode == 403 ||
+          response.statusCode == 404) {
+        return const SessionValidationResult(
+          credentialsInvalid: true,
+          message: passwordChangedMsg,
+        );
+      }
+
+      return SessionValidationResult(
+        isNetworkError: true,
+        message: body['message']?.toString() ??
+            'Unable to verify account right now. Please try again.',
+      );
+    } catch (_) {
+      return const SessionValidationResult(
+        isNetworkError: true,
+        message:
+            'Unable to connect to the server to validate this account. Please check your connection.',
+      );
+    }
+  }
+
+  static Map<String, dynamic> _tryDecodeMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return <String, dynamic>{};
   }
 
   // ── Session helpers ───────────────────────────────

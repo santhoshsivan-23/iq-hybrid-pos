@@ -4,25 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
+import 'data/user_sqlite.dart';
 import 'screens/app_restart_loading_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
 import 'screens/terminal_selection_screen.dart';
+import 'screens/user_selection_screen.dart';
 import 'printing/inbuilt_printer.dart';
 import 'services/auth_service.dart';
-import 'services/business_module_service.dart';
-import 'services/cash_float_service.dart';
-import 'services/kitchen_auto_print.dart';
 import 'services/license_reminder_service.dart';
-import 'services/notification_center.dart';
-import 'services/receipt_auto_print.dart';
 import 'services/image_sync_service.dart';
-import 'services/socket_service.dart';
+import 'services/session.dart';
 import 'services/startup_license_service.dart';
-import 'services/terminal_service.dart';
-import 'state/floor_plan_state.dart';
-import 'state/product_catalog.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -42,65 +36,9 @@ void main() async {
 
   // Validate license on startup (calls POS Modules API, updates locally stored expiration date)
   final licenseResult = await StartupLicenseService.instance.validateStartupLicense();
-
-  final isLoggedIn = await AuthService.instance.isLoggedIn();
-  if (licenseResult.isExpired && isLoggedIn) {
-    // Prevent access to POS if license has expired
-    await AuthService.instance.logout();
-  } else if (isLoggedIn) {
-    final user = await AuthService.instance.getStoredUser();
-    if (user != null && user.businessId.isNotEmpty) {
-      await BusinessModuleService.instance.initializeForSession(user.businessId);
-    }
-  }
-
-  // Restore the terminal before the first frame: printing and the live order
-  // feed both read it, and a screen that renders before it is loaded would
-  // briefly behave like an unidentified device.
-  final terminal = await TerminalService.instance.loadStoredTerminal();
-
-  // A signed-in session that has not picked a terminal resumes at the picker,
-  // not the dashboard — the POS is unusable until the device knows what it is.
-  final String initialRoute;
-  if (licenseResult.isExpired || !isLoggedIn) {
-    initialRoute = '/login';
-  } else if (terminal == null) {
-    initialRoute = '/terminal';
-  } else {
-    final cashStatus = await CashFloatService.instance.checkStatus(terminalId: terminal.id);
-    if (cashStatus.requestSucceeded && !cashStatus.isOpen) {
-      // Neither Primary nor Subterminals may enter /main without an open Cash Register.
-      await TerminalService.instance.clearTerminal();
-      initialRoute = '/terminal';
-    } else {
-      initialRoute = '/main';
-      if (cashStatus.isOpen) {
-        unawaited(CashFloatService.instance.fetchCurrentShift());
-      }
-      await SocketService.instance.connect();
-      // Started alongside the socket, not from a screen: an order arriving from
-      // a handheld has to reach the kitchen printer whatever section the cashier
-      // happens to have open.
-      KitchenAutoPrint.instance.start();
-      // Companion receipt auto-print: prints customer receipts on this device
-      // when Sub terminals complete orders (Primary Terminal only; the service
-      // checks PrintGate.allowed on every event and skips silently otherwise).
-      ReceiptAutoPrint.instance.start();
-      // Same reason, for the header's bell: an order landing while the cashier
-      // is in Inventory still has to show up in the list when they come back.
-      await NotificationCenter.instance.start();
-
-      // Deliberately not awaited. The stored catalogue is read while the first
-      // frame is drawn, so Quick Sale opens onto a menu instead of a spinner —
-      // but a slow disk, or an empty cache that has to download 5,000 products,
-      // must never be the thing standing between the cashier and a running till.
-      unawaited(ProductCatalog.instance.ensureLoaded());
-
-      // Same pattern for the floor plan. Dine-In opens onto the cached floor
-      // map rather than showing a spinner while tables are fetched.
-      unawaited(FloorPlanState.instance.ensureLoaded());
-    }
-  }
+  final initialRoute = await resolveStartupRoute(
+    licenseExpired: licenseResult.isExpired,
+  );
 
   runApp(
     RestartWidget(
@@ -108,6 +46,43 @@ void main() async {
       builder: (route) => POSApp(initialRoute: route),
     ),
   );
+}
+
+/// Resolves which authentication entry screen the app opens onto.
+///
+/// Opens `/user-selection` whenever local SQLite holds previously
+/// authenticated users (after clearing any leftover runtime session/terminal),
+/// or `/login` on first-time launch or license expiry.
+Future<String> resolveStartupRoute({required bool licenseExpired}) async {
+  final isLoggedIn = await AuthService.instance.isLoggedIn();
+  var hasStoredUsers = await UserSqlite.instance.hasUsers();
+
+  // Backfill any pre-existing active user into SQLite on first upgrade.
+  if (!hasStoredUsers && isLoggedIn) {
+    final storedUser = await AuthService.instance.getStoredUser();
+    final storedToken = await AuthService.instance.getToken();
+    if (storedUser != null && storedToken != null && storedToken.isNotEmpty) {
+      await UserSqlite.instance.upsertUser(
+        storedUser,
+        sessionToken: storedToken,
+      );
+      hasStoredUsers = true;
+    }
+  }
+
+  if (licenseExpired) {
+    if (isLoggedIn) {
+      await signOut();
+    }
+    return '/login';
+  }
+
+  if (hasStoredUsers) {
+    await signOut();
+    return '/user-selection';
+  }
+
+  return '/login';
 }
 
 /// Root application widget that enables completely restarting the app lifecycle
@@ -223,6 +198,7 @@ class _POSAppState extends State<POSApp> {
       initialRoute: widget.initialRoute,
       routes: {
         '/login': (_) => const LoginScreen(),
+        '/user-selection': (_) => const UserSelectionScreen(),
         '/register': (_) => const RegisterScreen(),
         '/terminal': (_) => const TerminalSelectionScreen(),
         '/main': (_) => const MainScreen(),

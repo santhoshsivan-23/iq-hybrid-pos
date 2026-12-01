@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
+import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import '../models/business_module_config.dart';
 import '../services/auth_service.dart';
@@ -118,8 +119,12 @@ class _AppHeaderState extends State<AppHeader> {
     if (confirmed != true) return;
 
     await signOut();
+    final hasUsers = await UserSqlite.instance.hasUsers();
     if (!mounted) return;
-    Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
+    Navigator.of(context).pushNamedAndRemoveUntil(
+      hasUsers ? '/user-selection' : '/login',
+      (route) => false,
+    );
   }
 
   // ── Build ─────────────────────────────────────────────────

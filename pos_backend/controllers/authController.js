@@ -1,4 +1,5 @@
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 const registry = require('../services/customerRegistry');
@@ -55,6 +56,14 @@ function publicUser(user, expirationDate, companyNameOverride) {
   };
 }
 
+function passwordFingerprint(passwordHash) {
+  return crypto
+    .createHmac('sha256', process.env.JWT_SECRET || 'secret')
+    .update(String(passwordHash || ''))
+    .digest('hex')
+    .slice(0, 24);
+}
+
 function signSession(user) {
   return jwt.sign(
     {
@@ -62,6 +71,7 @@ function signSession(user) {
       business_id: user.business_id,
       username: user.username,
       role: user.role,
+      pwd_fp: passwordFingerprint(user.password),
     },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN }
@@ -685,4 +695,149 @@ async function registrationStatus(req, res) {
   }
 }
 
-module.exports = { register, login, renewLicense, registrationStatus };
+/**
+ * POST / GET /api/auth/validate-session
+ *
+ * Validates a stored user's signed session token against live MySQL state:
+ * verifies JWT integrity, confirms the user row still exists and is Active,
+ * checks that the stored password hash still matches the token's fingerprint
+ * (detecting Admin Panel / self-service password resets), validates business
+ * status and license, and returns a refreshed token + user payload.
+ */
+async function validateSession(req, res) {
+  const passwordChangedMsg =
+    'Your password has been changed in the Admin Panel. Please sign in again.';
+  try {
+    const authHeader = req.headers.authorization || '';
+    const [scheme, headerToken] = authHeader.split(' ');
+    const token =
+      (scheme === 'Bearer' && headerToken ? headerToken : null) ||
+      req.body?.token ||
+      req.query?.token;
+
+    if (!token || typeof token !== 'string' || !token.trim()) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_MISSING',
+        message: passwordChangedMsg,
+      });
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token.trim(), process.env.JWT_SECRET || 'secret', {
+        ignoreExpiration: true,
+      });
+    } catch (_) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_INVALID',
+        message: passwordChangedMsg,
+      });
+    }
+
+    // Reject tokens issued for non-session purposes or older than 90 days.
+    if (!payload || !payload.id || payload.purpose === 'license_renewal') {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_INVALID',
+        message: passwordChangedMsg,
+      });
+    }
+    if (typeof payload.iat === 'number') {
+      const ageSeconds = Math.floor(Date.now() / 1000) - payload.iat;
+      if (ageSeconds > 90 * 24 * 60 * 60) {
+        return res.status(401).json({
+          success: false,
+          code: 'SESSION_EXPIRED',
+          message: passwordChangedMsg,
+        });
+      }
+    }
+
+    const [rows] = await db.execute('SELECT * FROM users WHERE id = ? LIMIT 1', [
+      payload.id,
+    ]);
+    if (!rows || rows.length === 0) {
+      return res.status(401).json({
+        success: false,
+        code: 'USER_NOT_FOUND',
+        message: passwordChangedMsg,
+      });
+    }
+
+    const user = rows[0];
+
+    if (
+      payload.business_id != null &&
+      String(payload.business_id) !== String(user.business_id)
+    ) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_INVALID',
+        message: passwordChangedMsg,
+      });
+    }
+
+    if (payload.pwd_fp && payload.pwd_fp !== passwordFingerprint(user.password)) {
+      return res.status(401).json({
+        success: false,
+        code: 'PASSWORD_CHANGED',
+        message: passwordChangedMsg,
+      });
+    }
+
+    if (user.status === 'Inactive') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_INACTIVE',
+        message: passwordChangedMsg,
+      });
+    }
+
+    const license = await licenseService.evaluate(user.business_id);
+    if (!license.valid) return expiredResponse(res, user, license);
+
+    let businessCompanyName = user.company_name;
+    try {
+      const [bizRows] = await db.execute(
+        'SELECT status, company_name FROM businesses WHERE business_id = ? LIMIT 1',
+        [user.business_id]
+      );
+      if (bizRows && bizRows.length > 0) {
+        if (bizRows[0].status === 'Inactive') {
+          return res.status(403).json({
+            success: false,
+            code: 'BUSINESS_INACTIVE',
+            message: 'This business account is inactive. Please contact support.',
+          });
+        }
+        if (bizRows[0].company_name) {
+          businessCompanyName = bizRows[0].company_name;
+        }
+      }
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      message: 'Session validated.',
+      token: signSession(user),
+      user: publicUser(user, license.expirationDate, businessCompanyName),
+    });
+  } catch (error) {
+    console.error('validateSession error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error. Please try again.',
+    });
+  }
+}
+
+module.exports = {
+  register,
+  login,
+  validateSession,
+  renewLicense,
+  registrationStatus,
+  passwordFingerprint,
+};

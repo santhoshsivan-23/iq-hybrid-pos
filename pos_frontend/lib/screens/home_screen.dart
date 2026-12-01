@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
@@ -76,8 +77,12 @@ class _HomeScreenState extends State<HomeScreen>
 
     if (confirmed == true) {
       await signOut();
+      final hasUsers = await UserSqlite.instance.hasUsers();
       if (!mounted) return;
-      Navigator.of(context).pushReplacementNamed('/login');
+      Navigator.of(context).pushNamedAndRemoveUntil(
+        hasUsers ? '/user-selection' : '/login',
+        (_) => false,
+      );
     }
   }
 
