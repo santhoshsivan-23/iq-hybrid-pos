@@ -172,7 +172,7 @@ void main() {
       expect(find.text('Open'), findsOneWidget);
     });
 
-    testWidgets('long-pressing a table marks it movable and allows dragging to reposition', (tester) async {
+    testWidgets('tables are fixed and non-movable on long-press and drag', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -185,24 +185,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Table T-01 is initially Available, not Movable
+      // Table T-01 is initially Available and non-movable
       expect(find.text('✋ Movable'), findsNothing);
 
       final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
 
-      // Long press table T-01 on canvas
+      // Long press table T-01 does NOT activate Movable mode
       await tester.longPress(table01Card);
       await tester.pumpAndSettle();
+      expect(find.text('✋ Movable'), findsNothing);
 
-      // T-01 is now marked Movable
-      expect(find.text('✋ Movable'), findsOneWidget);
-
-      // Dragging table T-01 repositions it (50 + delta snapped to 20px grid)
-      await tester.timedDrag(table01Card, const Offset(60, 60), const Duration(milliseconds: 200));
+      // Dragging table T-01 does NOT reposition it (X and Y remain 50)
+      await tester.timedDrag(table01Card, const Offset(80, 80), const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
 
-      // Coordinates in inspector are updated with grid snap (80)
-      expect(find.text('80'), findsWidgets);
+      expect(find.widgetWithText(TextField, '50'), findsWidgets);
     });
 
     testWidgets('tapping table displays + and - buttons; clicking + increases size, clicking - decreases size without altering position', (tester) async {
@@ -283,9 +280,9 @@ void main() {
       expect(find.byKey(const Key('green_expand_btn_102')), findsNothing);
     });
 
-    testWidgets('toolbar buttons (Zoom, Auto Arrange, Align) respond properly to clicks', (tester) async {
+    testWidgets('toolbar Auto Arrange and Align respond properly and canvas fits full screen width with vertical-only scroll', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1024, 720);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -296,13 +293,26 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Tap Zoom buttons
-      await tester.tap(find.text('+ Zoom'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('- Zoom'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Reset View'));
-      await tester.pumpAndSettle();
+      // No InteractiveViewer and no horizontal Zoom buttons on canvas
+      expect(find.byType(InteractiveViewer), findsNothing);
+      expect(find.text('+ Zoom'), findsNothing);
+      expect(find.text('- Zoom'), findsNothing);
+      expect(find.text('Reset View'), findsNothing);
+
+      // Canvas uses vertical-only SingleChildScrollView matching full available width
+      final scrollFinder = find.byKey(const Key('floor_plan_editor_vertical_scroll'));
+      expect(scrollFinder, findsOneWidget);
+      final scrollWidget = tester.widget<SingleChildScrollView>(scrollFinder);
+      expect(scrollWidget.scrollDirection, Axis.vertical);
+      final scrollBox = tester.getSize(scrollFinder);
+      expect(scrollBox.width, closeTo(1024.0, 1.0));
+
+      // All tables remain within viewport width (zero horizontal overflow)
+      for (final name in ['T-01', 'T-02', 'T-03']) {
+        final rect = tester.getRect(find.descendant(of: find.byType(AnimatedPositioned), matching: find.text(name)));
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(1024.0));
+      }
 
       // Select table T-01 on canvas
       final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));

@@ -17,6 +17,7 @@ import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
 import 'receipt_auto_print.dart';
+import 'settings_service.dart';
 import 'terminal_service.dart';
 
 /// What one Kitchen In press actually did.
@@ -372,7 +373,23 @@ class ReceiptService {
     // must not consume the claim, or the first terminal to see the order would
     // permanently mark it printed and a later Kitchen In — after someone
     // switches a printer back on — would produce nothing.
-    if (!await PrinterService.instance.hasKitchenPrinter()) return null;
+    final hasKitchen = await PrinterService.instance.hasKitchenPrinter();
+    if (!hasKitchen) {
+      if (await PrinterService.instance.hasActiveUsbLabelPrinter()) {
+        final full = await fetchFullOrder(order);
+        final resolvedName = businessName ?? await resolveBusinessName();
+        return PrinterService.instance.printProductLabels(
+          ReceiptData(
+            businessName: resolvedName,
+            order: ReceiptOrder.fromOrderMap(full),
+            items: ReceiptData.itemsFromOrderMap(full),
+            paperSize: PaperSize.mm80,
+            document: PrintDocument.receipt,
+          ),
+        );
+      }
+      return null;
+    }
 
     if (requireServerClaim &&
         !await OrderService.instance.claimKitchenPrint(orderId)) {
@@ -428,6 +445,24 @@ class ReceiptService {
     }
 
     if (!await PrinterService.instance.hasKitchenPrinter()) {
+      if (await PrinterService.instance.hasActiveUsbLabelPrinter()) {
+        final full = await fetchFullOrder(order);
+        final resolvedName = businessName ?? await resolveBusinessName();
+        final labelRes = await PrinterService.instance.printProductLabels(
+          ReceiptData(
+            businessName: resolvedName,
+            order: ReceiptOrder.fromOrderMap(full),
+            items: ReceiptData.itemsFromOrderMap(full),
+            paperSize: PaperSize.mm80,
+            document: PrintDocument.receipt,
+          ),
+        );
+        return KitchenDeltaResult(
+          printed: labelRes.success,
+          newCount: labelRes.success ? ReceiptData.itemsFromOrderMap(full).length : 0,
+          error: labelRes.error,
+        );
+      }
       return const KitchenDeltaResult.noPrinter();
     }
 
@@ -467,6 +502,7 @@ class ReceiptService {
           paperSize: PaperSize.mm80,
           document: PrintDocument.kitchenTicket,
         ),
+        isIncrementalDelta: true,
       );
 
       printed = result.success;
@@ -835,12 +871,16 @@ class ReceiptService {
     required List<Map<String, dynamic>> categories,
     required Map<String, dynamic> summary,
     String? printedAt,
+    bool? showProductWithModifier,
   }) async {
     if (!canPrintHere) {
       return PrintResult(success: false, error: PrintGate.reason);
     }
     try {
       final header = await resolveReportHeaderInfo();
+      final splitModifiers = showProductWithModifier ??
+          (await SettingsService.instance.getOrderReceiptDisplaySettings())
+              .showProductWithModifier;
       Uint8List? prebuiltLogo;
       if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
         try {
@@ -859,6 +899,7 @@ class ReceiptService {
         paperSize: header.paperSize,
         printedAt: printedAt,
         prebuiltLogoEscPos: prebuiltLogo,
+        showProductWithModifier: splitModifiers,
       );
       return await PrinterService.instance.sendReportRawBytes(
         reportBytes,
@@ -876,12 +917,14 @@ class ReceiptService {
     required List<Map<String, dynamic>> categories,
     required Map<String, dynamic> summary,
     String? printedAt,
+    bool? showProductWithModifier,
   }) async {
     final res = await printProductReportResult(
       targetDate: targetDate,
       categories: categories,
       summary: summary,
       printedAt: printedAt,
+      showProductWithModifier: showProductWithModifier,
     );
     return res.success;
   }
@@ -995,67 +1038,6 @@ class ReceiptService {
     final res = await printHourlyReportResult(
       targetDate: targetDate,
       hours: hours,
-      summary: summary,
-      printedAt: printedAt,
-    );
-    return res.success;
-  }
-
-  /// Prints Product with Modifier Report and returns the [PrintResult].
-  static Future<PrintResult> printProductWithModifierReportResult({
-    required String targetDate,
-    required List<Map<String, dynamic>> normalProducts,
-    List<Map<String, dynamic>> comboProducts = const [],
-    required Map<String, dynamic> summary,
-    String? printedAt,
-  }) async {
-    if (!canPrintHere) {
-      return PrintResult(success: false, error: PrintGate.reason);
-    }
-    try {
-      final header = await resolveReportHeaderInfo();
-      Uint8List? prebuiltLogo;
-      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
-        try {
-          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
-        } catch (_) {}
-      }
-      final reportBytes = buildProductWithModifierReport(
-        businessName: header.businessName,
-        address: header.address,
-        addrLine1: header.addrLine1,
-        addrLine2: header.addrLine2,
-        phoneNumber: header.phoneNumber,
-        targetDate: targetDate,
-        normalProducts: normalProducts,
-        comboProducts: comboProducts,
-        summary: summary,
-        paperSize: header.paperSize,
-        printedAt: printedAt,
-        prebuiltLogoEscPos: prebuiltLogo,
-      );
-      return await PrinterService.instance.sendReportRawBytes(
-        reportBytes,
-        reportName: 'Product with Modifier Report',
-      );
-    } catch (e) {
-      debugPrint('printProductWithModifierReport error: $e');
-      return PrintResult(success: false, error: e.toString());
-    }
-  }
-
-  /// Prints Product with Modifier Report on thermal printer.
-  static Future<bool> printProductWithModifierReport({
-    required String targetDate,
-    required List<Map<String, dynamic>> normalProducts,
-    List<Map<String, dynamic>> comboProducts = const [],
-    required Map<String, dynamic> summary,
-    String? printedAt,
-  }) async {
-    final res = await printProductWithModifierReportResult(
-      targetDate: targetDate,
-      normalProducts: normalProducts,
-      comboProducts: comboProducts,
       summary: summary,
       printedAt: printedAt,
     );

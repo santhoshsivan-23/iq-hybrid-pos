@@ -173,26 +173,5 @@ class ReportService {
       fallbackError: 'Failed to load Category Report.',
     );
   }
-
-  /// Fetches dedicated Product with Modifier Report for a selected [date].
-  Future<Map<String, dynamic>> fetchProductWithModifierReport({
-    String? date,
-    String? startDate,
-    String? endDate,
-  }) {
-    final targetDate = (date != null && date.isNotEmpty)
-        ? date
-        : (startDate != null && startDate.isNotEmpty)
-            ? startDate
-            : formatLocalDate(DateTime.now());
-    final query = <String, String>{
-      'date': targetDate,
-    };
-    return _get(
-      '/api/reports/product-modifiers',
-      queryParameters: query,
-      fallbackError: 'Failed to load Product with Modifier Report.',
-    );
-  }
 }
 

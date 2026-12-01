@@ -295,6 +295,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 
   Future<void> _handleOrderDetailsPrintPressed(Map<String, dynamic> order) async {
+    PrinterService.instance
+        .clearOrderLabelHistory(order['order_number']?.toString());
     final orderEnabled =
         await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
     final kitchenEnabled =

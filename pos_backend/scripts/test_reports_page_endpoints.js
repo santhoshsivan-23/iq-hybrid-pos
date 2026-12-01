@@ -13,7 +13,6 @@ const {
   getTodaysReport,
   getProductReport,
   getHourlyReport,
-  getProductWithModifierReport,
 } = require('../controllers/reportController');
 
 function mockRes() {
@@ -382,17 +381,6 @@ async function main() {
     assert.strictEqual(cz.round_off, 0.05);
     assert.strictEqual(cz.total_collection, 184.05);
     assert.strictEqual(exCombinedRes.body.summary.total_collection, 184.05);
-
-    // Test 5: Dedicated Product with Modifier Report endpoint
-    const pmRes = mockRes();
-    await getProductWithModifierReport(
-      { user: { business_id: BIZ }, query: { date: todayStr } },
-      pmRes
-    );
-    assert.strictEqual(pmRes.body.success, true);
-    assert.strictEqual(pmRes.body.date, todayStr);
-    assert(Array.isArray(pmRes.body.normal_products));
-    assert(pmRes.body.summary && typeof pmRes.body.summary.grand_total === 'number');
 
     console.log('✅ All backend Reports Page endpoint checks passed!');
   } finally {

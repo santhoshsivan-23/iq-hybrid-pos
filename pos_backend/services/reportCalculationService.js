@@ -668,6 +668,69 @@ async function calculateTodaysReportData(
 }
 
 /**
+ * Extracts modifier breakdown from legacy multiline `product_name` text when
+ * `order_item_modifiers` rows are absent.
+ */
+function parseLegacyInlineModifiers(rawName, netQty, maxLineNet) {
+  const lines = String(rawName || '').split(/\r?\n/).slice(1);
+  if (lines.length === 0 || netQty <= 0) return [];
+
+  let activeComboItem = '';
+  const parsed = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('>')) {
+      activeComboItem = trimmed.replace(/^>\s*/, '').trim();
+      continue;
+    }
+    if (!trimmed.startsWith('•') && !trimmed.startsWith('*')) continue;
+
+    let body = trimmed.replace(/^[•*]\s*/, '').trim();
+    let perUnitAmount = 0;
+    const priceMatch = body.match(/\(\+[^0-9]*([0-9]+(?:\.[0-9]+)?)\)\s*$/);
+    if (priceMatch) {
+      perUnitAmount = round2(parseFloat(priceMatch[1]) || 0);
+      body = body.slice(0, priceMatch.index).trim();
+    }
+
+    let perUnitQty = 1;
+    const qtyParenMatch = body.match(/\(x(\d+)\)\s*$/i);
+    if (qtyParenMatch) {
+      perUnitQty = Math.max(1, parseInt(qtyParenMatch[1], 10) || 1);
+      body = body.slice(0, qtyParenMatch.index).trim();
+    } else {
+      const qtyPlainMatch = body.match(/\sx(\d+)\s*$/i);
+      if (qtyPlainMatch) {
+        perUnitQty = Math.max(1, parseInt(qtyPlainMatch[1], 10) || 1);
+        body = body.slice(0, qtyPlainMatch.index).trim();
+      }
+    }
+
+    if (!body) continue;
+    const displayName =
+      activeComboItem && rawLine.startsWith('  ')
+        ? `${activeComboItem} - ${body}`
+        : body;
+    parsed.push({
+      modifier_name: displayName,
+      qty: perUnitQty * netQty,
+      amount: round2(perUnitAmount * netQty),
+    });
+  }
+
+  const totalParsedAmt = round2(parsed.reduce((s, m) => s + m.amount, 0));
+  if (totalParsedAmt > maxLineNet + 0.01 && maxLineNet >= 0) {
+    return parsed.map((m) => ({
+      ...m,
+      amount:
+        totalParsedAmt > 0 ? round2((m.amount / totalParsedAmt) * maxLineNet) : 0,
+    }));
+  }
+  return parsed;
+}
+
+/**
  * Calculates Product Report & Category Report data (shared structure) in keyset batches.
  */
 async function calculateProductReportData(
@@ -739,6 +802,35 @@ async function calculateProductReportData(
           idChunk
         );
 
+        const modsByOrderItemId = new Map();
+        if (itemRows.length > 0) {
+          const oiIds = itemRows.map((r) => Number(r.id)).filter((id) => id > 0);
+          for (let j = 0; j < oiIds.length; j += 1000) {
+            const oiChunk = oiIds.slice(j, j + 1000);
+            const oiPh = oiChunk.map(() => '?').join(',');
+            try {
+              const [modRows] = await db.query(
+                `SELECT order_item_id,
+                        included_product_name,
+                        modifier_name,
+                        unit_price,
+                        quantity
+                   FROM order_item_modifiers
+                  WHERE order_item_id IN (${oiPh})
+                  ORDER BY id ASC`,
+                oiChunk
+              );
+              for (const m of modRows) {
+                const oiId = Number(m.order_item_id);
+                if (!modsByOrderItemId.has(oiId)) modsByOrderItemId.set(oiId, []);
+                modsByOrderItemId.get(oiId).push(m);
+              }
+            } catch (_) {
+              // Fallback safely if order_item_modifiers is unavailable in isolated test DBs
+            }
+          }
+        }
+
         for (const row of itemRows) {
           const pid = row.product_id != null ? Number(row.product_id) : null;
           const rawName = String(row.product_name || 'Product');
@@ -792,6 +884,8 @@ async function calculateProductReportData(
               refund_qty: 0,
               net_qty: 0,
               net_amount: 0,
+              base_net_amount: 0,
+              _modsMap: new Map(),
             });
             totalProducts += 1;
           }
@@ -801,6 +895,59 @@ async function calculateProductReportData(
           prodEntry.refund_qty += refQty;
           prodEntry.net_qty += netQty;
           prodEntry.net_amount = round2(prodEntry.net_amount + lineNet);
+
+          let itemModsList = [];
+          if (netQty > 0) {
+            const structuredMods = modsByOrderItemId.get(Number(row.id)) || [];
+            if (structuredMods.length > 0) {
+              itemModsList = structuredMods.map((m) => {
+                const perUnitQty = Math.max(1, parseInt(m.quantity, 10) || 1);
+                const modQty = perUnitQty * netQty;
+                const modAmt = round2((Number(m.unit_price) || 0) * modQty);
+                const incName = m.included_product_name
+                  ? String(m.included_product_name).trim()
+                  : '';
+                const modName =
+                  String(m.modifier_name || 'Modifier').trim() || 'Modifier';
+                return {
+                  modifier_name: incName ? `${incName} - ${modName}` : modName,
+                  qty: modQty,
+                  amount: modAmt,
+                };
+              });
+            } else {
+              itemModsList = parseLegacyInlineModifiers(rawName, netQty, lineNet);
+            }
+          }
+
+          const rawModsSum = round2(itemModsList.reduce((s, m) => s + m.amount, 0));
+          const cappedModsSum = Math.min(lineNet, rawModsSum);
+          const lineBaseNet = round2(Math.max(0, lineNet - cappedModsSum));
+          prodEntry.base_net_amount = round2(prodEntry.base_net_amount + lineBaseNet);
+
+          if (itemModsList.length > 0) {
+            const scaleFactor =
+              rawModsSum > 0 && rawModsSum > cappedModsSum
+                ? cappedModsSum / rawModsSum
+                : 1;
+            for (const m of itemModsList) {
+              const modKey = m.modifier_name.toLowerCase();
+              if (!prodEntry._modsMap.has(modKey)) {
+                prodEntry._modsMap.set(modKey, {
+                  modifier_name: m.modifier_name,
+                  qty_sold: 0,
+                  net_qty: 0,
+                  net_amount: 0,
+                });
+              }
+              const modEntry = prodEntry._modsMap.get(modKey);
+              modEntry.qty_sold += m.qty;
+              modEntry.net_qty += m.qty;
+              modEntry.net_amount = round2(
+                modEntry.net_amount + round2(m.amount * scaleFactor)
+              );
+            }
+          }
 
           catEntry.total_qty += qty;
           catEntry.total_refund_qty += refQty;
@@ -818,9 +965,21 @@ async function calculateProductReportData(
 
   const categories = Array.from(categoryMap.values())
     .map((c) => {
-      const products = Array.from(c.productsMap.values()).sort((a, b) =>
-        a.product_name.localeCompare(b.product_name)
-      );
+      const products = Array.from(c.productsMap.values())
+        .map((p) => {
+          const modifiers = Array.from(p._modsMap.values());
+          return {
+            product_id: p.product_id,
+            product_name: p.product_name,
+            qty_sold: p.qty_sold,
+            refund_qty: p.refund_qty,
+            net_qty: p.net_qty,
+            net_amount: p.net_amount,
+            base_net_amount: p.base_net_amount,
+            modifiers,
+          };
+        })
+        .sort((a, b) => a.product_name.localeCompare(b.product_name));
       const catTotal = round2(c.total_amount);
       const share =
         totalProductSales > 0 ? round2((catTotal / totalProductSales) * 100) : 0;

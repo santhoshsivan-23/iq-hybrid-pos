@@ -5,7 +5,6 @@ const {
   getTodaysReport,
   getProductReport,
   getHourlyReport,
-  getProductWithModifierReport,
 } = require('../controllers/reportController');
 
 router.use(attachUser);
@@ -15,8 +14,6 @@ router.get('/products', getProductReport);
 router.get('/category', getProductReport);
 router.get('/categories', getProductReport);
 router.get('/hourly', getHourlyReport);
-router.get('/product-modifiers', getProductWithModifierReport);
-router.get('/product-with-modifiers', getProductWithModifierReport);
 
 module.exports = router;
 

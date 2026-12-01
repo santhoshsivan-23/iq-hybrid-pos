@@ -11,6 +11,7 @@ import '../services/auth_service.dart';
 import '../services/barcode_label_print_service.dart';
 import '../services/barcode_pdf_service.dart';
 import '../services/barcode_scanner_service.dart';
+import '../services/printer_service.dart';
 import '../services/product_lookup_service.dart';
 import '../utils/currency.dart';
 import '../widgets/barcode_product_picker.dart';
@@ -63,6 +64,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   BarcodeScanEvent? _lastScan;
 
   bool _isLookingUp = false;
+  bool _hasActiveUsbLabelPrinter = false;
 
   // ── Product search (right column) ──
   final TextEditingController _searchCtrl = TextEditingController();
@@ -77,6 +79,8 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   void initState() {
     super.initState();
     _scanner.addListener(_onScannerChanged);
+    PrinterService.instance.printersRevision
+        .addListener(_onPrintersConfigChanged);
     _scanSub = _scanner.scans.listen(_onScan);
     _scanner.startWatchingDevices();
     // Asked here rather than at launch: Android 12+ needs a runtime permission
@@ -84,6 +88,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     // screen explaining what it is for is one an operator can answer. Refresh
     // is chained inside it, so the list is read once the answer is in.
     _scanner.ensureScannerPermissions().then((_) => _scanner.refreshDevices());
+    _refreshUsbLabelPrinterAvailability();
     // Zero Product API calls here: search queries directly from local SQLite.
   }
 
@@ -92,10 +97,24 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     _searchDebounce?.cancel();
     _scanSub?.cancel();
     _scanner.removeListener(_onScannerChanged);
+    PrinterService.instance.printersRevision
+        .removeListener(_onPrintersConfigChanged);
     _scanner.stopWatchingDevices();
     _searchCtrl.dispose();
     _manualCtrl.dispose();
     super.dispose();
+  }
+
+  void _onPrintersConfigChanged() {
+    _refreshUsbLabelPrinterAvailability();
+  }
+
+  Future<void> _refreshUsbLabelPrinterAvailability() async {
+    final active = await PrinterService.instance.hasActiveUsbLabelPrinter();
+    if (!mounted) return;
+    if (_hasActiveUsbLabelPrinter != active) {
+      setState(() => _hasActiveUsbLabelPrinter = active);
+    }
   }
 
   void _onScannerChanged() {
@@ -212,7 +231,64 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   // toggles, goes through `printReceipt`, or touches receipt routing.
 
   bool _printing = false;
+  bool _printingLabel = false;
   bool _exporting = false;
+
+  Future<void> _openPrintLabelPicker() async {
+    final labelPrinters =
+        await BarcodeLabelPrintService.instance.availableUsbLabelPrinters();
+    if (!mounted) return;
+
+    if (labelPrinters.isEmpty) {
+      _toast(
+        'No USB Label Printer is configured. Switch a USB printer to Label Printer mode in Printers Settings.',
+        isError: true,
+      );
+      return;
+    }
+
+    final fallback =
+        await BarcodeLabelPrintService.instance.defaultUsbLabelPrinter();
+    final initial = labelPrinters.firstWhere(
+      (p) => p.id == fallback?.id,
+      orElse: () => labelPrinters.first,
+    );
+    if (!mounted) return;
+
+    final cachedProducts = await _loadCachedProductsForPicker();
+    if (!mounted) return;
+
+    final selection = await showBarcodeProductPicker(
+      context: context,
+      mode: BarcodePickerMode.label,
+      products: cachedProducts,
+      printers: labelPrinters,
+      initialPrinter: initial,
+    );
+    if (selection == null || !mounted) return;
+
+    setState(() => _printingLabel = true);
+    final result = await BarcodeLabelPrintService.instance.printLabelStickers(
+      items: selection.itemsWithQuantities,
+      printer: selection.printer,
+      labelSize: selection.labelSize,
+    );
+    if (!mounted) return;
+    setState(() => _printingLabel = false);
+
+    if (result.error != null) {
+      _toast(result.error!, isError: true);
+      return;
+    }
+
+    final stickers = result.stickerCount;
+    final sz = selection.labelSize ?? selection.printer?.resolvedLabelSize;
+    final sizeTag = sz != null ? ' (${sz.name} · ${sz.dimensionsLabel})' : '';
+    _toast(
+      'Printed $stickers product barcode label${stickers == 1 ? '' : 's'}$sizeTag.'
+      '${result.hasSkipped ? ' ${result.skipped.length} skipped — no SKU.' : ''}',
+    );
+  }
 
   Future<void> _openPrintPicker() async {
     final printers = await BarcodeLabelPrintService.instance.availablePrinters();
@@ -414,22 +490,40 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             ),
           ),
           const SizedBox(width: 14),
-          // Print sits left of Export. Both open their own product picker and
-          // share nothing downstream — one drives a printer, the other writes a
-          // file, and neither can affect the other or any order printing.
-          _headerButton(
-            label: 'Print Barcode',
-            icon: Icons.print_rounded,
-            busy: _printing,
-            onPressed: _printing ? null : _openPrintPicker,
-          ),
-          const SizedBox(width: 10),
-          _headerButton(
-            label: 'Export Barcode',
-            icon: Icons.picture_as_pdf_rounded,
-            busy: _exporting,
-            filled: false,
-            onPressed: _exporting ? null : _openExportPicker,
+          // Print Label drives USB Label Printers only; Print Barcode and
+          // Export Barcode remain unchanged for standard ESC/POS strips and PDFs.
+          Flexible(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (_hasActiveUsbLabelPrinter)
+                    _headerButton(
+                      label: 'Print Label',
+                      icon: Icons.label_outline_rounded,
+                      busy: _printingLabel,
+                      onPressed: _printingLabel ? null : _openPrintLabelPicker,
+                    ),
+                  _headerButton(
+                    label: 'Print Barcode',
+                    icon: Icons.print_rounded,
+                    busy: _printing,
+                    onPressed: _printing ? null : _openPrintPicker,
+                  ),
+                  _headerButton(
+                    label: 'Export Barcode',
+                    icon: Icons.picture_as_pdf_rounded,
+                    busy: _exporting,
+                    filled: false,
+                    onPressed: _exporting ? null : _openExportPicker,
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),

@@ -10,6 +10,7 @@ import '../services/auth_service.dart';
 import '../services/cash_float_service.dart';
 import '../services/floor_table_service.dart';
 import '../services/order_service.dart';
+import '../services/printer_service.dart';
 import '../services/product_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
@@ -399,6 +400,8 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0 || _printingIds.contains(orderId)) return;
 
+    PrinterService.instance
+        .clearOrderLabelHistory(order['order_number']?.toString());
     setState(() => _printingIds.add(orderId));
     try {
       await ReceiptService.printOrderReceipt(

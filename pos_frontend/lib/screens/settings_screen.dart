@@ -276,6 +276,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool get _isViewOrdersDirty => _draftViewOrdersMode != _savedViewOrdersMode;
 
+  // Print Receipt Settings (local terminal receipt display options)
+  bool _isLoadingPrintReceipt = true;
+  bool _isSavingPrintReceipt = false;
+  bool _savedReceiptShowUserName = false;
+  bool _savedReceiptShowUserRole = false;
+  bool _savedReceiptShowCustomerName = false;
+  bool _savedReceiptShowProductWithModifier = false;
+  bool _draftReceiptShowUserName = false;
+  bool _draftReceiptShowUserRole = false;
+  bool _draftReceiptShowCustomerName = false;
+  bool _draftReceiptShowProductWithModifier = false;
+  _CardFeedback? _printReceiptFeedback;
+
+  bool get _isPrintReceiptDirty =>
+      _draftReceiptShowUserName != _savedReceiptShowUserName ||
+      (_draftReceiptShowUserName && _draftReceiptShowUserRole) !=
+          (_savedReceiptShowUserName && _savedReceiptShowUserRole) ||
+      _draftReceiptShowCustomerName != _savedReceiptShowCustomerName ||
+      _draftReceiptShowProductWithModifier !=
+          _savedReceiptShowProductWithModifier;
+
   @override
   void initState() {
     super.initState();
@@ -284,6 +305,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // Independent section loads — changing one card never refetches the others.
     _loadSyncSettingsStatus();
     _loadGridSettings();
+    _loadPrintReceiptSettings();
     _loadViewOrdersSettings();
     _loadFloors();
     _loadTaxSettings();
@@ -296,6 +318,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
+    _loadPrintReceiptSettings();
     _loadRoundOffSettings();
     _loadPointsSettings();
     _loadViewOrdersSettings();
@@ -542,6 +565,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
       await showApiErrorPopupFromResult(context, ApiErrorHelper.fromException(e));
     }
+  }
+
+  // ══════════════════════════════════════════════════
+  //  PRINT RECEIPT SETTINGS (ORDER RECEIPT FIELDS)
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadPrintReceiptSettings() async {
+    final cfg =
+        await SettingsService.instance.getOrderReceiptDisplaySettings();
+    if (!mounted) return;
+    setState(() {
+      _savedReceiptShowUserName = cfg.showUserName;
+      _savedReceiptShowUserRole = cfg.effectiveShowUserRole;
+      _savedReceiptShowCustomerName = cfg.showCustomerName;
+      _savedReceiptShowProductWithModifier = cfg.showProductWithModifier;
+      _draftReceiptShowUserName = cfg.showUserName;
+      _draftReceiptShowUserRole = cfg.effectiveShowUserRole;
+      _draftReceiptShowCustomerName = cfg.showCustomerName;
+      _draftReceiptShowProductWithModifier = cfg.showProductWithModifier;
+      _isLoadingPrintReceipt = false;
+    });
+  }
+
+  Future<void> _savePrintReceiptSettings() async {
+    setState(() {
+      _isSavingPrintReceipt = true;
+      _printReceiptFeedback = null;
+    });
+
+    final effectiveRole = _draftReceiptShowUserName && _draftReceiptShowUserRole;
+    final ok = await SettingsService.instance.setOrderReceiptDisplaySettings(
+      showUserName: _draftReceiptShowUserName,
+      showUserRole: effectiveRole,
+      showCustomerName: _draftReceiptShowCustomerName,
+      showProductWithModifier: _draftReceiptShowProductWithModifier,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSavingPrintReceipt = false;
+      if (ok) {
+        _savedReceiptShowUserName = _draftReceiptShowUserName;
+        _savedReceiptShowUserRole = effectiveRole;
+        _savedReceiptShowCustomerName = _draftReceiptShowCustomerName;
+        _savedReceiptShowProductWithModifier =
+            _draftReceiptShowProductWithModifier;
+        _draftReceiptShowUserRole = effectiveRole;
+        _printReceiptFeedback = const _CardFeedback(
+          'Print Receipt settings saved locally on this terminal.',
+        );
+      } else {
+        _printReceiptFeedback = const _CardFeedback(
+          'Could not save Print Receipt settings. Please try again.',
+          isError: true,
+        );
+      }
+    });
   }
 
   // ══════════════════════════════════════════════════
@@ -1565,6 +1645,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _buildProductGridSettingsCard(),
+            const SizedBox(height: 24),
+            _buildPrintReceiptSettingsCard(),
             const SizedBox(height: 24),
             _buildViewOrdersSettingsCard(),
           ],
@@ -3194,6 +3276,230 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 color: AppConstants.posTextMedium,
                 height: 1.4,
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 1C — PRINT RECEIPT SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildPrintReceiptSettingsCard() {
+    final effectiveDraftRole =
+        _draftReceiptShowUserName && _draftReceiptShowUserRole;
+
+    return _configCard(
+      icon: Icons.receipt_long_rounded,
+      title: 'Print Receipt Settings',
+      subtitle:
+          'Configure optional user, customer, and Product Report modifier display settings.',
+      child: _isLoadingPrintReceipt
+          ? _cardLoader()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildReceiptToggleTile(
+                  switchKey: const Key('receipt_setting_user_name_switch'),
+                  title: 'User Name',
+                  subtitle: _draftReceiptShowUserName
+                      ? 'Enabled · Prints the logged-in user name centered above receipt date & time.'
+                      : 'Disabled · Logged-in user name and User Role are hidden on receipts.',
+                  value: _draftReceiptShowUserName,
+                  onChanged: (val) => setState(() {
+                    _draftReceiptShowUserName = val;
+                    if (!val) {
+                      _draftReceiptShowUserRole = false;
+                    }
+                    _printReceiptFeedback = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                _buildReceiptToggleTile(
+                  switchKey: const Key('receipt_setting_user_role_switch'),
+                  title: 'User Role',
+                  subtitle: !_draftReceiptShowUserName
+                      ? 'Automatically disabled while User Name is OFF.'
+                      : (effectiveDraftRole
+                          ? 'Enabled · Displays role beside user name (e.g. Santhosh (Admin)).'
+                          : 'Disabled · Displays only the user name without role.'),
+                  value: effectiveDraftRole,
+                  enabled: _draftReceiptShowUserName,
+                  onChanged: _draftReceiptShowUserName
+                      ? (val) => setState(() {
+                            _draftReceiptShowUserRole = val;
+                            _printReceiptFeedback = null;
+                          })
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                _buildReceiptToggleTile(
+                  switchKey: const Key('receipt_setting_customer_name_switch'),
+                  title: 'Customer Name',
+                  subtitle: _draftReceiptShowCustomerName
+                      ? 'Enabled · Prints Customer Name & Phone line by line left-aligned below user details.'
+                      : 'Disabled · Customer details are omitted from Order Receipts.',
+                  value: _draftReceiptShowCustomerName,
+                  onChanged: (val) => setState(() {
+                    _draftReceiptShowCustomerName = val;
+                    _printReceiptFeedback = null;
+                  }),
+                ),
+                const SizedBox(height: 12),
+                _buildReceiptToggleTile(
+                  switchKey:
+                      const Key('receipt_setting_product_with_modifier_switch'),
+                  title: 'Product with Modifier',
+                  subtitle: _draftReceiptShowProductWithModifier
+                      ? 'Enabled · Product Report displays modifiers separately below each product with quantity sold and amount.'
+                      : 'Disabled · Product Report displays products and modifiers together as a combined product entry.',
+                  value: _draftReceiptShowProductWithModifier,
+                  onChanged: (val) => setState(() {
+                    _draftReceiptShowProductWithModifier = val;
+                    _printReceiptFeedback = null;
+                  }),
+                ),
+                if (_draftReceiptShowUserName ||
+                    _draftReceiptShowCustomerName) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Receipt Header Preview',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextMedium,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        if (_draftReceiptShowUserName)
+                          Text(
+                            effectiveDraftRole
+                                ? 'Santhosh (Admin)'
+                                : 'Santhosh',
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.robotoMono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        if (_draftReceiptShowCustomerName) ...[
+                          if (_draftReceiptShowUserName)
+                            const SizedBox(height: 4),
+                          Text(
+                            'Customer: Customer Name\nPhone: Customer Phone Number',
+                            textAlign: TextAlign.left,
+                            style: GoogleFonts.robotoMono(
+                              fontSize: 11.5,
+                              color: AppConstants.posTextDark,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+      footer: _isLoadingPrintReceipt
+          ? null
+          : _cardFooter(
+              isDirty: _isPrintReceiptDirty,
+              isSaving: _isSavingPrintReceipt,
+              onSave: _savePrintReceiptSettings,
+              feedback: _printReceiptFeedback,
+              label: 'Save Print Receipt Settings',
+            ),
+    );
+  }
+
+  Widget _buildReceiptToggleTile({
+    required Key switchKey,
+    required String title,
+    required String subtitle,
+    required bool value,
+    bool enabled = true,
+    required ValueChanged<bool>? onChanged,
+  }) {
+    final activeHighlight = enabled && value;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.65,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: activeHighlight
+              ? AppConstants.posGreen.withValues(alpha: 0.06)
+              : const Color(0xFFF9FAFB),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: activeHighlight
+                ? AppConstants.posGreen.withValues(alpha: 0.35)
+                : const Color(0xFFE5E7EB),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            Switch(
+              key: switchKey,
+              value: value,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              thumbColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return Colors.white.withValues(alpha: 0.9);
+                }
+                return Colors.white;
+              }),
+              trackColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return const Color(0xFFE2E8F0);
+                }
+                if (states.contains(WidgetState.selected)) {
+                  return AppConstants.posGreen;
+                }
+                return const Color(0xFFCBD5E1);
+              }),
+              trackOutlineColor:
+                  const WidgetStatePropertyAll(Colors.transparent),
+              onChanged: onChanged,
             ),
           ],
         ),

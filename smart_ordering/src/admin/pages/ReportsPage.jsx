@@ -12,8 +12,6 @@ import {
   FiBarChart2,
   FiFolder,
   FiBox,
-  FiSliders,
-  FiPrinter,
   FiEye,
   FiLoader,
   FiFilter,
@@ -82,7 +80,6 @@ const REPORT_TYPE_LABELS = {
   products: 'Product Report',
   category: 'Category Report',
   hourly: 'Hourly Report',
-  'product-modifiers': 'Product with Modifier Report',
 };
 
 const OVER_TEN_DAYS_POPUP_MESSAGE =
@@ -97,7 +94,6 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
   const [startDate, setStartDate] = useState(() => formatLocalDate(new Date()));
   const [endDate, setEndDate] = useState(() => formatLocalDate(new Date()));
   const [hourlyDate, setHourlyDate] = useState(() => formatLocalDate(new Date()));
-  const [selectedDate, setSelectedDate] = useState(() => formatLocalDate(new Date()));
   const [appliedRange, setAppliedRange] = useState(null);
   const [businessInfo, setBusinessInfo] = useState(null);
   const [reportData, setReportData] = useState(null);
@@ -117,7 +113,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
   }, []);
 
   const fetchReport = useCallback(
-    async (type = reportType, sDate = startDate, eDate = endDate, singleDt = selectedDate) => {
+    async (type = reportType, sDate = startDate, eDate = endDate) => {
       if (!effectiveBizId) {
         setError('Business ID is missing from session.');
         setLoading(false);
@@ -126,12 +122,9 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
       setLoading(true);
       setError('');
       try {
-        const qs =
-          type === 'product-modifiers'
-            ? `?date=${encodeURIComponent(singleDt)}&business_id=${encodeURIComponent(effectiveBizId)}`
-            : `?startDate=${encodeURIComponent(sDate)}&endDate=${encodeURIComponent(
-                eDate
-              )}&business_id=${encodeURIComponent(effectiveBizId)}`;
+        const qs = `?startDate=${encodeURIComponent(sDate)}&endDate=${encodeURIComponent(
+          eDate
+        )}&business_id=${encodeURIComponent(effectiveBizId)}`;
         const res = await AdminApi.get(`/api/reports/${encodeURIComponent(type)}${qs}`);
         setReportData(res);
       } catch (err) {
@@ -141,7 +134,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
         setLoading(false);
       }
     },
-    [effectiveBizId, reportType, startDate, endDate, selectedDate]
+    [effectiveBizId, reportType, startDate, endDate]
   );
 
   const handlePresetChange = (key) => {
@@ -172,7 +165,6 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
   const isRangeReport =
     reportType === 'today' || reportType === 'products' || reportType === 'category';
   const isHourlyReport = reportType === 'hourly';
-  const isModifierReport = reportType === 'product-modifiers';
 
   const inclusiveDays = getInclusiveDaysCount(startDate, endDate);
   const isAsyncBackgroundRange = isRangeReport && inclusiveDays > 10;
@@ -283,34 +275,18 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
       await loadScript(`${ADMIN_API_BASE}/portal/js/vendor/jspdf.plugin.autotable.min.js`);
       if (!window.jspdf?.jsPDF) throw new Error('jsPDF unavailable');
 
-      const activeRangeLabel = isModifierReport
-        ? formatDisplayDate(selectedDate)
-        : formatRangeDisplay(startDate, endDate);
-
       buildAndDownloadDirectPdf({
         reportType,
         reportData,
         bizDisplayName,
         startDate,
         endDate,
-        selectedDate,
-        activeRangeLabel,
+        activeRangeLabel: formatRangeDisplay(startDate, endDate),
         generatedByName: generatedByDisplay,
       });
       toast('Report PDF downloaded successfully.');
     } catch (err) {
       toast(err.message || 'Failed to generate PDF.', 'error');
-    }
-  };
-
-  const handlePrintProductModifierReceipt = () => {
-    document.body.classList.add('printing-pm-receipt');
-    try {
-      window.print();
-    } finally {
-      setTimeout(() => {
-        document.body.classList.remove('printing-pm-receipt');
-      }, 300);
     }
   };
 
@@ -325,9 +301,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
     if (nextType === 'hourly') {
       const todayStr = formatLocalDate(new Date());
       setHourlyDate(todayStr);
-      fetchReport('hourly', todayStr, todayStr, selectedDate);
-    } else if (nextType === 'product-modifiers') {
-      fetchReport('product-modifiers', startDate, endDate, selectedDate);
+      fetchReport('hourly', todayStr, todayStr);
     } else {
       // Today's Report, Product Report, Category Report load only after clicking Apply
       setLoading(false);
@@ -344,7 +318,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           <div>
             <h1>Business Reports</h1>
             <p>
-              Generate, analyze, and export sales, product, category, hourly, and product with modifier reports.
+              Generate, analyze, and export sales, product, category, and hourly reports.
             </p>
           </div>
         </div>
@@ -356,7 +330,6 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           { key: 'products', label: 'Product Report' },
           { key: 'category', label: 'Category Report' },
           { key: 'hourly', label: 'Hourly Report' },
-          { key: 'product-modifiers', label: 'Product with Modifier Report' },
         ].map((tab) => (
           <button
             key={tab.key}
@@ -374,7 +347,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           <span className="rep-filter-heading-icon">
             <FiFileText />
           </span>
-          {isHourlyReport || isModifierReport
+          {isHourlyReport
             ? 'SELECT REPORT & REPORT DATE'
             : 'SELECT REPORT & DATE RANGE'}
         </div>
@@ -390,7 +363,6 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
               <option value="products">Product Report</option>
               <option value="category">Category Report</option>
               <option value="hourly">Hourly Report</option>
-              <option value="product-modifiers">Product with Modifier Report</option>
             </select>
           </div>
 
@@ -452,7 +424,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
                 <FiFilter /> Apply
               </button>
             </>
-          ) : isHourlyReport ? (
+          ) : (
             <div className="rep-form-group" style={{ minWidth: 185 }}>
               <label htmlFor="rep-hourly-date">Report Date</label>
               <AdminDatePicker
@@ -463,37 +435,13 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
                 onChange={(val) => {
                   const next = val || formatLocalDate(new Date());
                   setHourlyDate(next);
-                  fetchReport('hourly', next, next, selectedDate);
-                }}
-              />
-            </div>
-          ) : (
-            <div className="rep-form-group" style={{ minWidth: 185 }}>
-              <label htmlFor="rep-single-date">Report Date</label>
-              <AdminDatePicker
-                id="rep-single-date"
-                size="sm"
-                value={selectedDate}
-                placeholder="Select date"
-                onChange={(val) => {
-                  const next = val || formatLocalDate(new Date());
-                  setSelectedDate(next);
-                  fetchReport('product-modifiers', startDate, endDate, next);
+                  fetchReport('hourly', next, next);
                 }}
               />
             </div>
           )}
 
           <div className="rep-download-wrap">
-            {isModifierReport && (
-              <button
-                type="button"
-                className="adm-btn adm-btn-secondary"
-                onClick={handlePrintProductModifierReceipt}
-              >
-                <FiPrinter /> Print Receipt
-              </button>
-            )}
             {!isHourlyReport && (
               <button
                 type="button"
@@ -505,7 +453,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
                 {submittingJob ? 'Starting...' : 'Generate Report'}
               </button>
             )}
-            {!isModifierReport && onNavigate && (
+            {onNavigate && (
               <button
                 type="button"
                 className="rep-btn rep-btn-view-reports"
@@ -593,15 +541,6 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
               res={reportData}
               bizName={bizDisplayName}
               rangeLabel={formatDisplayDate(hourlyDate)}
-            />
-          )}
-          {reportType === 'product-modifiers' && (
-            <ProductWithModifierReportView
-              res={reportData}
-              bizName={bizDisplayName}
-              bizInfo={businessInfo}
-              selectedDateLabel={formatDisplayDate(selectedDate)}
-              onPrintReceipt={handlePrintProductModifierReceipt}
             />
           )}
         </>
@@ -1001,294 +940,6 @@ function TodayReportView({ res, bizName, rangeLabel }) {
           </div>
         </div>
       </section>
-    </>
-  );
-}
-
-function ProductWithModifierReportView({
-  res,
-  bizName,
-  bizInfo,
-  selectedDateLabel,
-  onPrintReceipt,
-}) {
-  const normalProds = res?.normal_products || [];
-  const comboProds = res?.combo_products || [];
-  const sum = res?.summary || {};
-  const productSales = parseFloat(sum.product_sales ?? sum.base_products_total) || 0;
-  const modifierSales = parseFloat(sum.modifier_sales ?? sum.modifiers_total) || 0;
-  const grandTotal = parseFloat(sum.grand_total ?? productSales + modifierSales) || 0;
-  const totalProdQty = parseInt(sum.total_product_qty, 10) || 0;
-  const totalModQty = parseInt(sum.total_modifier_qty, 10) || 0;
-  const hasRows = normalProds.length > 0 || comboProds.length > 0;
-
-  const bizAddr = bizInfo?.address || bizInfo?.addr_line1 || '';
-  const bizPhone = bizInfo?.phone || '';
-
-  return (
-    <>
-      <section className="rep-banner">
-        <div className="rep-banner-left">
-          <div className="rep-banner-icon">
-            <FiSliders />
-          </div>
-          <div className="rep-banner-content">
-            <h2>Product with Modifier Report</h2>
-            <p>
-              {bizName} • Report Date: {selectedDateLabel}
-            </p>
-          </div>
-        </div>
-        <div className="rep-banner-right">
-          <div className="rep-banner-badge open-badge">
-            Report Date: {selectedDateLabel}
-          </div>
-          <div className="rep-banner-badge">
-            <FiClock /> Generated: {formatTimestamp()}
-          </div>
-        </div>
-      </section>
-
-      <section className="rep-stats-grid">
-        <div className="rep-card rep-stat-card">
-          <div className="rep-stat-content">
-            <p>Product Sales</p>
-            <h2>{formatMoneyIN(productSales)}</h2>
-            <small>{formatInt(totalProdQty)} product units sold</small>
-          </div>
-          <div className="rep-stat-icon" style={{ color: '#18bd83' }}>
-            <FiBox />
-          </div>
-        </div>
-
-        <div className="rep-card rep-stat-card net-sales">
-          <div className="rep-stat-content">
-            <p>Modifier Sales</p>
-            <h2>{formatMoneyIN(modifierSales)}</h2>
-            <small>{formatInt(totalModQty)} modifier selections</small>
-          </div>
-          <div className="rep-stat-icon" style={{ color: '#8b5cf6' }}>
-            <FiSliders />
-          </div>
-        </div>
-
-        <div className="rep-card rep-stat-card orders">
-          <div className="rep-stat-content">
-            <p>Grand Total</p>
-            <h2>{formatMoneyIN(grandTotal)}</h2>
-            <small>Overall product &amp; modifier sales</small>
-          </div>
-          <div className="rep-stat-icon" style={{ color: '#f59e0b' }}>
-            <FiDollarSign />
-          </div>
-        </div>
-      </section>
-
-      <div className="pm-report-layout">
-        <div className="rep-card rep-breakdown-card pm-main-table-card" style={{ marginBottom: 0 }}>
-          <div className="rep-section-header">
-            <div className="rep-section-title">
-              <span className="rep-section-title-icon">
-                <FiBarChart2 />
-              </span>
-              Product and Modifier Breakdown
-            </div>
-            <span className="rep-count-badge">{selectedDateLabel}</span>
-          </div>
-
-          {!hasRows ? (
-            <div className="rep-empty-state">
-              No product or modifier sales recorded for {selectedDateLabel}.
-            </div>
-          ) : (
-            <div className="rep-table-wrap">
-              <table className="rep-table">
-                <thead>
-                  <tr>
-                    <th>Product / Modifier</th>
-                    <th className="text-center">Qty</th>
-                    <th className="text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {normalProds.map((p, idx) => (
-                    <React.Fragment key={`pm-np-${idx}`}>
-                      <tr>
-                        <td><strong>{p.product_name}</strong></td>
-                        <td className="text-center"><strong>{formatInt(p.net_qty)}</strong></td>
-                        <td className="text-right"><strong>{formatMoneyIN(p.base_net_total)}</strong></td>
-                      </tr>
-                      {(p.modifiers || []).map((m, mIdx) => (
-                        <tr key={`pm-np-${idx}-m-${mIdx}`} style={{ background: '#f8fafc' }}>
-                          <td style={{ paddingLeft: 28, color: '#475569', fontSize: 12.5 }}>
-                            ↳ {m.modifier_name}
-                          </td>
-                          <td className="text-center" style={{ color: '#475569', fontSize: 12.5 }}>
-                            {formatInt(m.qty)}
-                          </td>
-                          <td className="text-right" style={{ color: '#475569', fontSize: 12.5 }}>
-                            {formatMoneyIN(m.total)}
-                          </td>
-                        </tr>
-                      ))}
-                    </React.Fragment>
-                  ))}
-
-                  {comboProds.map((c, idx) => (
-                    <React.Fragment key={`pm-cp-${idx}`}>
-                      <tr>
-                        <td><strong>[Combo] {c.combo_name}</strong></td>
-                        <td className="text-center"><strong>{formatInt(c.net_qty)}</strong></td>
-                        <td className="text-right"><strong>{formatMoneyIN(c.base_net_total)}</strong></td>
-                      </tr>
-                      {(c.included_items || []).map((inc, iIdx) =>
-                        (inc.modifiers || []).map((m, mIdx) => (
-                          <tr key={`pm-cp-${idx}-inc-${iIdx}-m-${mIdx}`} style={{ background: '#f8fafc' }}>
-                            <td style={{ paddingLeft: 28, color: '#475569', fontSize: 12.5 }}>
-                              ↳ {inc.included_product_name ? `${inc.included_product_name} · ` : ''}{m.modifier_name}
-                            </td>
-                            <td className="text-center" style={{ color: '#475569', fontSize: 12.5 }}>
-                              {formatInt(m.qty)}
-                            </td>
-                            <td className="text-right" style={{ color: '#475569', fontSize: 12.5 }}>
-                              {formatMoneyIN(m.total)}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </React.Fragment>
-                  ))}
-
-                  <tr className="rep-total-row">
-                    <td>Product Sales</td>
-                    <td className="text-center">{formatInt(totalProdQty)}</td>
-                    <td className="text-right">{formatMoneyIN(productSales)}</td>
-                  </tr>
-                  <tr className="rep-total-row">
-                    <td>Modifier Sales</td>
-                    <td className="text-center">{formatInt(totalModQty)}</td>
-                    <td className="text-right">{formatMoneyIN(modifierSales)}</td>
-                  </tr>
-                  <tr className="rep-net-row">
-                    <td>Grand Total</td>
-                    <td className="text-center" />
-                    <td className="text-right">{formatMoneyIN(grandTotal)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        <div className="rep-card rep-breakdown-card pm-receipt-card" style={{ marginBottom: 0 }}>
-          <div className="rep-section-header pm-receipt-actions">
-            <div className="rep-section-title">Report Receipt</div>
-            <button
-              type="button"
-              className="adm-btn adm-btn-secondary adm-btn-sm"
-              onClick={onPrintReceipt}
-            >
-              <FiPrinter /> Print Receipt
-            </button>
-          </div>
-          <div style={{ padding: 16, background: '#f8fafc' }}>
-            <div className="pm-receipt-paper">
-              <div className="pm-receipt-center">
-                <div style={{ fontSize: 14, fontWeight: 800 }}>{bizName}</div>
-                {bizAddr ? <div style={{ fontSize: 11, color: '#475569' }}>{bizAddr}</div> : null}
-                {bizPhone ? <div style={{ fontSize: 11, color: '#475569' }}>Tel: {bizPhone}</div> : null}
-              </div>
-              <div className="pm-receipt-divider-double" />
-              <div className="pm-receipt-center" style={{ fontWeight: 800, fontSize: 12.5 }}>
-                PRODUCT WITH MODIFIER REPORT
-              </div>
-              <div className="pm-receipt-divider" />
-              <div className="pm-receipt-meta-row">
-                <span>Report Date:</span>
-                <strong>{selectedDateLabel}</strong>
-              </div>
-              <div className="pm-receipt-meta-row">
-                <span>Generated:</span>
-                <span>{formatTimestamp()}</span>
-              </div>
-              <div className="pm-receipt-divider" />
-
-              <table className="pm-receipt-table">
-                <thead>
-                  <tr>
-                    <th>Product / Modifier</th>
-                    <th className="num">Qty</th>
-                    <th className="num">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {!hasRows ? (
-                    <tr>
-                      <td colSpan={3} style={{ textAlign: 'center', padding: '18px 4px', color: '#64748b' }}>
-                        No sales for {selectedDateLabel}
-                      </td>
-                    </tr>
-                  ) : (
-                    <>
-                      {normalProds.map((p, idx) => (
-                        <React.Fragment key={`rc-np-${idx}`}>
-                          <tr>
-                            <td><strong>{p.product_name}</strong></td>
-                            <td className="num"><strong>{formatInt(p.net_qty)}</strong></td>
-                            <td className="num"><strong>{formatMoneyPdf(p.base_net_total)}</strong></td>
-                          </tr>
-                          {(p.modifiers || []).map((m, mIdx) => (
-                            <tr key={`rc-np-${idx}-m-${mIdx}`} className="mod-sub-row">
-                              <td style={{ paddingLeft: 14 }}>↳ {m.modifier_name}</td>
-                              <td className="num">{formatInt(m.qty)}</td>
-                              <td className="num">{formatMoneyPdf(m.total)}</td>
-                            </tr>
-                          ))}
-                        </React.Fragment>
-                      ))}
-                      {comboProds.map((c, idx) => (
-                        <React.Fragment key={`rc-cp-${idx}`}>
-                          <tr>
-                            <td><strong>[Combo] {c.combo_name}</strong></td>
-                            <td className="num"><strong>{formatInt(c.net_qty)}</strong></td>
-                            <td className="num"><strong>{formatMoneyPdf(c.base_net_total)}</strong></td>
-                          </tr>
-                          {(c.included_items || []).map((inc, iIdx) =>
-                            (inc.modifiers || []).map((m, mIdx) => (
-                              <tr key={`rc-cp-${idx}-inc-${iIdx}-m-${mIdx}`} className="mod-sub-row">
-                                <td style={{ paddingLeft: 14 }}>
-                                  ↳ {inc.included_product_name ? `${inc.included_product_name} · ` : ''}{m.modifier_name}
-                                </td>
-                                <td className="num">{formatInt(m.qty)}</td>
-                                <td className="num">{formatMoneyPdf(m.total)}</td>
-                              </tr>
-                            ))
-                          )}
-                        </React.Fragment>
-                      ))}
-                    </>
-                  )}
-                </tbody>
-              </table>
-
-              <div className="pm-receipt-divider" />
-              <div className="pm-receipt-summary-row">
-                <span>Product Total</span>
-                <span>{formatMoneyPdf(productSales)}</span>
-              </div>
-              <div className="pm-receipt-summary-row">
-                <span>Modifier Total</span>
-                <span>{formatMoneyPdf(modifierSales)}</span>
-              </div>
-              <div className="pm-receipt-summary-row grand">
-                <span>GRAND TOTAL</span>
-                <span>{formatMoneyPdf(grandTotal)}</span>
-              </div>
-              <div className="pm-receipt-divider-double" />
-            </div>
-          </div>
-        </div>
-      </div>
     </>
   );
 }

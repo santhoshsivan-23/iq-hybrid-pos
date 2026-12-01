@@ -212,7 +212,7 @@ void main() {
       expect(find.textContaining('Use + and - buttons to resize'), findsOneWidget);
     });
 
-    testWidgets('Long-press and move functionality remains completely intact', (tester) async {
+    testWidgets('Tables remain fixed and non-movable when long-pressed or dragged in editor', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -230,18 +230,19 @@ void main() {
       // Table is initially Available (not Movable)
       expect(find.text('✋ Movable'), findsNothing);
 
-      // Long press on table body activates Movable mode
+      // Long press on table body selects table without activating Movable mode
       await tester.longPress(table01Card);
       await tester.pumpAndSettle();
 
-      expect(find.text('✋ Movable'), findsOneWidget);
+      expect(find.text('✋ Movable'), findsNothing);
 
-      // Reposition table by dragging 60px
+      // Dragging table does NOT change its position (X: 100, Y: 100 remain untouched)
       await tester.timedDrag(table01Card, const Offset(60, 60), const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
 
-      // Position updated to (160, 160)
-      expect(find.widgetWithText(TextField, '160'), findsWidgets);
+      await tester.tap(table01Card);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, '100'), findsWidgets);
     });
 
     testWidgets('Toolbar inspector + and - buttons also resize the selected table', (tester) async {

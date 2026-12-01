@@ -164,11 +164,14 @@ class ReceiptAutoPrint {
     if (!_inFlight.add(orderId)) return;
 
     try {
-      // Check that the Order Receipt role is active and re-verify printed cache
-      // after awaiting so a concurrent markAsPrinted still suppresses duplicates.
+      // Check that either Order Receipt role or a USB Label Printer is active
+      // and re-verify printed cache after awaiting so a concurrent
+      // markAsPrinted still suppresses duplicates.
       final roleActive =
           await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-      if (!roleActive || isAlreadyPrinted(orderId)) return;
+      final labelActive =
+          await PrinterService.instance.hasActiveUsbLabelPrinter();
+      if ((!roleActive && !labelActive) || isAlreadyPrinted(orderId)) return;
 
       await _printReceiptForOrder(orderId);
     } finally {
@@ -179,10 +182,12 @@ class ReceiptAutoPrint {
   Future<void> _printReceiptForOrder(int orderId) async {
     if (orderId <= 0) return;
 
-    // Check that the Order Receipt role is enabled before the expensive fetch.
+    // Check that either Order Receipt role or USB Label Printer is enabled before fetch.
     final roleActive =
         await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
-    if (!roleActive) return;
+    final labelActive =
+        await PrinterService.instance.hasActiveUsbLabelPrinter();
+    if (!roleActive && !labelActive) return;
 
     // Fetch the full order so we have line items, totals, tax, etc.
     final res = await OrderService.instance.getOrderById(orderId);

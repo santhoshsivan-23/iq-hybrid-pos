@@ -736,6 +736,149 @@ void main() {
       expect(find.text('Sold Out Water'), findsOneWidget);
     });
   });
+
+  group('Barcode Scanner — Duplicate Device Prevention', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      BarcodeScannerService.instance.resetDevicesForTesting();
+    });
+
+    tearDown(() {
+      BarcodeScannerService.instance.resetDevicesForTesting();
+    });
+
+    test('deduplicates multiple interfaces of one connected scanner and omits disconnected entries',
+        () async {
+      final service = BarcodeScannerService.instance;
+      service.detectDevicesOverride = () async => const [
+            ScannerDevice(
+              id: r'HID\VID_0C2E&PID_0901&MI_00\7&1A2B&0&0000',
+              name: 'Honeywell Scanner',
+              connectionType: ScannerConnectionType.usb,
+              isConnected: true,
+            ),
+            ScannerDevice(
+              id: r'HID\VID_0C2E&PID_0901&MI_01\7&1A2B&0&0001',
+              name: 'Honeywell Scanner',
+              connectionType: ScannerConnectionType.usb,
+              isConnected: true,
+            ),
+            ScannerDevice(
+              id: r'HID\VID_05E0&PID_1200\6&9999',
+              name: 'Zebra Scanner',
+              connectionType: ScannerConnectionType.usb,
+              isConnected: false,
+            ),
+          ];
+
+      await service.refreshDevices();
+
+      expect(service.devices, hasLength(1));
+      expect(service.devices.single.name, 'Honeywell Scanner');
+      expect(service.devices.single.isConnected, isTrue);
+    });
+
+    test('when scanner is disconnected and reconnected (even with a new port id), updates existing selection with zero duplicates',
+        () async {
+      final service = BarcodeScannerService.instance;
+      var pluggedIn = true;
+      var currentPortId = r'HID\VID_0C2E&PID_0901\7&FIRST_PORT';
+
+      service.detectDevicesOverride = () async => pluggedIn
+          ? [
+              ScannerDevice(
+                id: currentPortId,
+                name: 'Honeywell Scanner',
+                connectionType: ScannerConnectionType.usb,
+                isConnected: true,
+              ),
+            ]
+          : const [
+              ScannerDevice(
+                id: r'HID\VID_0C2E&PID_0901\7&FIRST_PORT',
+                name: 'Honeywell Scanner',
+                connectionType: ScannerConnectionType.usb,
+                isConnected: false,
+              ),
+            ];
+
+      await service.refreshDevices();
+      expect(service.devices, hasLength(1));
+      await service.selectDevice(service.devices.single);
+
+      // Disconnect: no scanner entry should remain displayed in devices
+      pluggedIn = false;
+      await service.refreshDevices();
+      expect(service.devices, isEmpty);
+      expect(service.selectedDevice?.isConnected, isFalse);
+
+      // Reconnect on another port/instance id: single entry updates existing selection
+      pluggedIn = true;
+      currentPortId = r'HID\VID_0C2E&PID_0901\8&SECOND_PORT';
+      await service.refreshDevices();
+
+      expect(service.devices, hasLength(1));
+      expect(service.devices.single.id, r'HID\VID_0C2E&PID_0901\8&SECOND_PORT');
+      expect(service.devices.single.isConnected, isTrue);
+      expect(service.selectedDevice?.id, r'HID\VID_0C2E&PID_0901\8&SECOND_PORT');
+      expect(service.selectedDevice?.isConnected, isTrue);
+    });
+
+    testWidgets('Scanner Devices card shows single entry on connect, hides entry on disconnect, and updates in place on reconnect',
+        (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1500, 1200);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var pluggedIn = true;
+      var portId = r'HID\VID_0C2E&PID_0901\7&AAA';
+      BarcodeScannerService.instance.detectDevicesOverride = () async => pluggedIn
+          ? [
+              ScannerDevice(
+                id: portId,
+                name: 'Honeywell Scanner',
+                connectionType: ScannerConnectionType.usb,
+                isConnected: true,
+              ),
+              ScannerDevice(
+                id: r'HID\VID_0C2E&PID_0901&COL02\7&AAA',
+                name: 'Honeywell Scanner',
+                connectionType: ScannerConnectionType.usb,
+                isConnected: true,
+              ),
+            ]
+          : const [];
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: BarcodeScannerScreen())),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Honeywell Scanner'), findsOneWidget);
+      expect(find.text('Connected'), findsOneWidget);
+
+      await tester.tap(find.text('Select'));
+      await tester.pumpAndSettle();
+      expect(find.text('Selected'), findsOneWidget);
+
+      // Disconnect: no scanner entry rendered
+      pluggedIn = false;
+      await BarcodeScannerService.instance.refreshDevices();
+      await tester.pumpAndSettle();
+      expect(find.text('Honeywell Scanner'), findsNothing);
+      expect(find.textContaining('No scanner detected'), findsOneWidget);
+
+      // Reconnect: still single entry, status Connected, Selected restored
+      pluggedIn = true;
+      portId = r'HID\VID_0C2E&PID_0901\8&BBB';
+      await BarcodeScannerService.instance.refreshDevices();
+      await tester.pumpAndSettle();
+      expect(find.text('Honeywell Scanner'), findsOneWidget);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('Selected'), findsOneWidget);
+    });
+  });
 }
 
 /// A throwing stand-in for a dead connection. MockClient wants a real throw,

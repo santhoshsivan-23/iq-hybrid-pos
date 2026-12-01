@@ -197,6 +197,31 @@ class _PrintersScreenState extends State<PrintersScreen> {
     await _loadPrinters();
   }
 
+  Future<void> _handleToggleUsbLabelPrinter(
+    int id,
+    bool regularReceiptMode,
+  ) async {
+    await PrinterService.instance
+        .toggleUsbLabelPrinter(id, regularReceiptMode);
+    await _loadPrinters();
+  }
+
+  Future<void> _handleChangeUsbLabelSize(int id, String sizeKey) async {
+    await PrinterService.instance.setUsbLabelSize(id, sizeKey);
+    await _loadPrinters();
+  }
+
+  Future<void> _handleTestLabelPrint(int id) async {
+    setState(() => _testStatus[id] = 'testing');
+    final result = await PrinterService.instance.testPrintLabel(id);
+    if (!mounted) return;
+    setState(() => _testStatus[id] = result.success ? 'ok' : result.error);
+    Future.delayed(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() => _testStatus[id] = null);
+    });
+  }
+
   Future<void> _handleEditPrinterGroups(PrinterSettings printer) async {
     final selectedGroups = await showDialog<List<PrinterGroupModel>>(
       context: context,
@@ -673,12 +698,17 @@ class _PrintersScreenState extends State<PrintersScreen> {
           ),
           const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               color: isReady
                   ? const Color(0xFFEDF8EF)
                   : const Color(0xFFF8FAFC),
               borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isReady
+                    ? AppConstants.posGreenBorder
+                    : AppConstants.posBorder,
+              ),
             ),
             child: Row(
               children: [
@@ -695,8 +725,24 @@ class _PrintersScreenState extends State<PrintersScreen> {
                 Switch(
                   key: const Key('inbuilt_order_receipt_switch'),
                   value: _inbuiltOrderReceiptEnabled,
-                  activeThumbColor: Colors.white,
-                  activeTrackColor: AppConstants.posGreen,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  thumbColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.disabled)) {
+                      return Colors.white.withValues(alpha: 0.9);
+                    }
+                    return Colors.white;
+                  }),
+                  trackColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.disabled)) {
+                      return const Color(0xFFE2E8F0);
+                    }
+                    if (states.contains(WidgetState.selected)) {
+                      return AppConstants.posGreen;
+                    }
+                    return const Color(0xFFCBD5E1);
+                  }),
+                  trackOutlineColor:
+                      const WidgetStatePropertyAll(Colors.transparent),
                   onChanged:
                       isReady ? _handleToggleInbuiltOrderReceipt : null,
                 ),
@@ -891,6 +937,69 @@ class _PrintersScreenState extends State<PrintersScreen> {
             if (role != ReceiptRole.values.first) const SizedBox(height: 9),
             _buildCoverageRow(role),
           ],
+          if (_printers.any((p) => p.isUsbLabelPrinterMode)) ...[
+            const SizedBox(height: 9),
+            _buildUsbLabelCoverageRow(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUsbLabelCoverageRow() {
+    final activeLabels = _printers
+        .where((p) => p.isEnabled && p.isUsbLabelPrinterMode)
+        .toList();
+    final hasCoverage = activeLabels.isNotEmpty;
+    final detail = hasCoverage
+        ? activeLabels.map((p) {
+            final sz = p.resolvedLabelSize;
+            return '${p.printerName} (${sz.name} ${sz.widthMm}×${sz.heightMm} mm)';
+          }).join(', ')
+        : 'USB Label Printer is inactive.';
+    final tint = hasCoverage ? AppConstants.posGreen : AppConstants.posRed;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: hasCoverage
+            ? const Color(0xFFF6FBF7)
+            : AppConstants.posRedLight.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: hasCoverage
+              ? const Color(0xFFE3F2E5)
+              : AppConstants.posRed.withValues(alpha: 0.22),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            hasCoverage
+                ? Icons.label_outline_rounded
+                : Icons.error_outline_rounded,
+            size: 17,
+            color: tint,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Product Labels  →  ',
+                    style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark)),
+                Text(detail,
+                    style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: tint)),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -1087,11 +1196,17 @@ class _PrintersScreenState extends State<PrintersScreen> {
                                 color: AppConstants.posTextMedium),
                           ),
                           _chip(
-                            printer.paperSize == PaperSize.mm58
-                                ? '58MM'
-                                : '80MM',
-                            const Color(0xFFF1F5F9),
-                            AppConstants.posTextMedium,
+                            printer.isUsbLabelPrinterMode
+                                ? '${printer.resolvedLabelSize.widthMm}×${printer.resolvedLabelSize.heightMm}MM LABEL'
+                                : (printer.paperSize == PaperSize.mm58
+                                    ? '58MM'
+                                    : '80MM'),
+                            printer.isUsbLabelPrinterMode
+                                ? const Color(0xFFFEF3C7)
+                                : const Color(0xFFF1F5F9),
+                            printer.isUsbLabelPrinterMode
+                                ? const Color(0xFFB45309)
+                                : AppConstants.posTextMedium,
                           ),
                         ],
                       ),
@@ -1142,19 +1257,21 @@ class _PrintersScreenState extends State<PrintersScreen> {
                         }
                       },
                       itemBuilder: (_) => [
-                        if (!printer.isDefault)
+                        if (!printer.isUsbLabelPrinterMode && !printer.isDefault)
                           const PopupMenuItem(
                             value: 'default',
                             child: Text('Make default'),
                           ),
-                        const PopupMenuItem(
-                          value: 'groups',
-                          child: Text('Edit Printer Group'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'edit',
-                          child: Text('Edit'),
-                        ),
+                        if (!printer.isUsbLabelPrinterMode)
+                          const PopupMenuItem(
+                            value: 'groups',
+                            child: Text('Edit Printer Group'),
+                          ),
+                        if (!printer.isUsbLabelPrinterMode)
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Text('Edit'),
+                          ),
                         const PopupMenuItem(
                           value: 'delete',
                           child: Text('Delete',
@@ -1205,9 +1322,12 @@ class _PrintersScreenState extends State<PrintersScreen> {
                   ),
                   for (final role in ReceiptRole.values)
                     _rowSwitch(
-                      value: printer.prints(role),
-                      onChanged: (v) =>
-                          _handleToggleRole(printer.id, role, v),
+                      value: printer.isUsbLabelPrinterMode
+                          ? false
+                          : printer.prints(role),
+                      onChanged: printer.isUsbLabelPrinterMode
+                          ? null
+                          : (v) => _handleToggleRole(printer.id, role, v),
                       onLabel: role == ReceiptRole.orderReceipt
                           ? 'ORDER ON'
                           : 'KITCHEN ON',
@@ -1219,8 +1339,12 @@ class _PrintersScreenState extends State<PrintersScreen> {
                           : const Color(0xFFF59E0B),
                     ),
                   _rowSwitch(
-                    value: printer.printReports,
-                    onChanged: (v) => _handleTogglePrintReports(printer.id, v),
+                    value: printer.isUsbLabelPrinterMode
+                        ? false
+                        : printer.printReports,
+                    onChanged: printer.isUsbLabelPrinterMode
+                        ? null
+                        : (v) => _handleTogglePrintReports(printer.id, v),
                     onLabel: 'REPORTS ON',
                     offLabel: 'REPORTS OFF',
                     onColor: const Color(0xFF4F46E5),
@@ -1229,13 +1353,17 @@ class _PrintersScreenState extends State<PrintersScreen> {
               ),
             ),
 
+            // ── USB-ONLY LABEL PRINTER OPTION ──
+            if (printer.isUsb) _buildUsbLabelModeControl(printer),
+
             // ── SUMMARY LINE & GROUPS ──
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: Column(
                 children: [
                   _printerSummary(printer),
-                  if (printer.effectivePrinterGroups.isNotEmpty) ...[
+                  if (!printer.isUsbLabelPrinterMode &&
+                      printer.effectivePrinterGroups.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Wrap(
                       alignment: WrapAlignment.center,
@@ -1255,50 +1383,297 @@ class _PrintersScreenState extends State<PrintersScreen> {
               ),
             ),
 
-            // ── BOTTOM ACTION BUTTONS ──
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 6,
-                runSpacing: 8,
-                children: [
-                  _smallButton('Test print', () => _handleTestPrint(printer.id),
-                      icon: Icons.print_outlined),
-                  if (printer.kitchenReceiptEnabled)
-                    _smallButton(
-                      'Test kitchen',
-                      () => _handleTestPrint(printer.id,
-                          document: PrintDocument.kitchenTicket),
-                      icon: Icons.restaurant_rounded,
-                    ),
-                  _smallButton(
-                    'Edit Printer Group',
-                    () => _handleEditPrinterGroups(printer),
-                    icon: Icons.group_outlined,
-                  ),
-                  _smallButton(
-                    'Edit',
-                    () => setState(() {
-                      _isAdding = false;
-                      _editingPrinter = printer;
-                    }),
-                    icon: Icons.edit_outlined,
-                  ),
-                  _smallButton('Delete', () => _handleDelete(printer.id),
-                      danger: true, icon: Icons.delete_outline_rounded),
-                ],
+            // ── BOTTOM ACTION BUTTONS & LABEL SIZE CONFIG ──
+            if (printer.isUsbLabelPrinterMode) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: _buildUsbLabelSizeRadioSelector(
+                  selectedKey: printer.resolvedLabelSize.key,
+                  keyPrefix: 'usb_label_size_radio_${printer.id}',
+                  onSelected: (sizeKey) =>
+                      _handleChangeUsbLabelSize(printer.id, sizeKey),
+                ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 8,
+                  children: [
+                    _smallButton(
+                      'Test label',
+                      () => _handleTestLabelPrint(printer.id),
+                      icon: Icons.label_outline_rounded,
+                    ),
+                    _smallButton('Delete', () => _handleDelete(printer.id),
+                        danger: true, icon: Icons.delete_outline_rounded),
+                  ],
+                ),
+              ),
+            ] else
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 8,
+                  children: [
+                    _smallButton('Test print', () => _handleTestPrint(printer.id),
+                        icon: Icons.print_outlined),
+                    if (printer.kitchenReceiptEnabled)
+                      _smallButton(
+                        'Test kitchen',
+                        () => _handleTestPrint(printer.id,
+                            document: PrintDocument.kitchenTicket),
+                        icon: Icons.restaurant_rounded,
+                      ),
+                    _smallButton(
+                      'Edit Printer Group',
+                      () => _handleEditPrinterGroups(printer),
+                      icon: Icons.group_outlined,
+                    ),
+                    _smallButton(
+                      'Edit',
+                      () => setState(() {
+                        _isAdding = false;
+                        _editingPrinter = printer;
+                      }),
+                      icon: Icons.edit_outlined,
+                    ),
+                    _smallButton('Delete', () => _handleDelete(printer.id),
+                        danger: true, icon: Icons.delete_outline_rounded),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
     );
   }
 
+  /// USB-only toggle controlling regular Receipt Printer (ON) vs
+  /// Label Printer (OFF). Never rendered for LAN printers.
+  Widget _buildUsbLabelModeControl(PrinterSettings printer) {
+    final isRegularMode = printer.labelPrinterToggle;
+    final size = printer.resolvedLabelSize;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: isRegularMode
+            ? const Color(0xFFF8FAFC)
+            : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isRegularMode
+              ? AppConstants.posBorderMedium
+              : const Color(0xFFFCD34D),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.label_outline_rounded,
+            size: 16,
+            color: isRegularMode
+                ? AppConstants.posGreen
+                : const Color(0xFFB45309),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Label Printer',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _chip(
+                      isRegularMode ? 'ON' : 'OFF',
+                      isRegularMode
+                          ? AppConstants.posGreenLight
+                          : const Color(0xFFFEF3C7),
+                      isRegularMode
+                          ? AppConstants.posGreenDark
+                          : const Color(0xFFB45309),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  isRegularMode
+                      ? 'Regular receipt printer (Order & Kitchen Receipts)'
+                      : 'Label Printer active — ${size.name} (${size.dimensionsLabel}) labels only',
+                  style: GoogleFonts.inter(
+                    fontSize: 10.5,
+                    color: isRegularMode
+                        ? AppConstants.posTextMedium
+                        : const Color(0xFF92400E),
+                    fontWeight:
+                        isRegularMode ? FontWeight.w500 : FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: Key('usb_label_printer_switch_${printer.id}'),
+            value: isRegularMode,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            thumbColor: const WidgetStatePropertyAll(Colors.white),
+            trackColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.selected)) {
+                return AppConstants.posGreen;
+              }
+              return const Color(0xFFCBD5E1);
+            }),
+            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+            onChanged: (v) => _handleToggleUsbLabelPrinter(printer.id, v),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUsbLabelSizeRadioSelector({
+    required String selectedKey,
+    required String keyPrefix,
+    required ValueChanged<String> onSelected,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFFCD34D)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Select Label Size (Width × Height)',
+            style: GoogleFonts.inter(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: const Color(0xFF92400E),
+            ),
+          ),
+          const SizedBox(height: 8),
+          RadioGroup<String>(
+            groupValue: selectedKey,
+            onChanged: (val) {
+              if (val != null) onSelected(val);
+            },
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final preset in UsbLabelSize.presets)
+                  InkWell(
+                    key: Key('${keyPrefix}_${preset.key}'),
+                    onTap: () => onSelected(preset.key),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: selectedKey == preset.key
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: selectedKey == preset.key
+                              ? const Color(0xFFB45309)
+                              : const Color(0xFFFDE68A),
+                          width: selectedKey == preset.key ? 1.5 : 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Radio<String>(
+                            value: preset.key,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                            fillColor: WidgetStateProperty.resolveWith((s) =>
+                                s.contains(WidgetState.selected)
+                                    ? const Color(0xFFB45309)
+                                    : AppConstants.posTextMedium),
+                          ),
+                          const SizedBox(width: 2),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                preset.name,
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppConstants.posTextDark,
+                                ),
+                              ),
+                              Text(
+                                'W: ${preset.widthMm}mm · H: ${preset.heightMm}mm',
+                                style: GoogleFonts.inter(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: const Color(0xFF92400E),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// What this printer will actually produce, in one line.
   Widget _printerSummary(PrinterSettings printer) {
+    if (!printer.isEnabled) {
+      return Text(
+        'Inactive — nothing prints on this machine.',
+        textAlign: TextAlign.center,
+        style: GoogleFonts.inter(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: AppConstants.posTextLight,
+        ),
+      );
+    }
+
+    if (printer.isUsbLabelPrinterMode) {
+      final sz = printer.resolvedLabelSize;
+      return Text(
+        'Prints: Product Labels Only (${sz.name} · ${sz.dimensionsLabel})',
+        textAlign: TextAlign.center,
+        style: GoogleFonts.inter(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFB45309),
+        ),
+      );
+    }
+
     final roles = ReceiptRole.values.where(printer.prints).toList();
     final List<String> roleLabels = roles.map((r) => r.label).toList();
     if (printer.printReports) {
@@ -1307,10 +1682,7 @@ class _PrintersScreenState extends State<PrintersScreen> {
 
     final String text;
     final Color tint;
-    if (!printer.isEnabled) {
-      text = 'Inactive — nothing prints on this machine.';
-      tint = AppConstants.posTextLight;
-    } else if (roleLabels.isEmpty) {
+    if (roleLabels.isEmpty) {
       text = 'Set up, but printing nothing.';
       tint = AppConstants.posTextLight;
     } else {
@@ -1364,8 +1736,23 @@ class _PrintersScreenState extends State<PrintersScreen> {
         children: [
           Switch(
             value: value,
-            activeThumbColor: Colors.white,
-            activeTrackColor: onColor,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            thumbColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.disabled)) {
+                return Colors.white.withValues(alpha: 0.85);
+              }
+              return Colors.white;
+            }),
+            trackColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.disabled)) {
+                return const Color(0xFFE2E8F0);
+              }
+              if (states.contains(WidgetState.selected)) {
+                return onColor;
+              }
+              return const Color(0xFFCBD5E1);
+            }),
+            trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
             onChanged: onChanged,
           ),
           Text(
@@ -1635,6 +2022,10 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
   late TextEditingController _port;
   late String _paperSize;
   bool _printReports = false;
+  bool _labelPrinterToggle = true;
+  String _labelSizeKey = UsbLabelSize.standard.key;
+  int _labelWidthMm = UsbLabelSize.standard.widthMm;
+  int _labelHeightMm = UsbLabelSize.standard.heightMm;
 
   /// The value to save — either null (no logo), an absolute path (newly
   /// picked file, copied on save) or a filename already in the app dir.
@@ -1681,6 +2072,14 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
         text: p?.port != null ? p!.port.toString() : '9100');
     _paperSize = p?.paperSize ?? PaperSize.mm80;
     _printReports = p?.printReports ?? false;
+    _labelPrinterToggle =
+        (p != null && p.isUsb) ? p.labelPrinterToggle : true;
+    final initialLabelSize = (p != null && p.isUsb)
+        ? p.resolvedLabelSize
+        : UsbLabelSize.standard;
+    _labelSizeKey = initialLabelSize.key;
+    _labelWidthMm = initialLabelSize.widthMm;
+    _labelHeightMm = initialLabelSize.heightMm;
     _storeLogo = p?.storeLogoPath;
     _addrLine1 = TextEditingController(text: p?.addrLine1 ?? '');
     _addrLine2 = TextEditingController(text: p?.addrLine2 ?? '');
@@ -1795,7 +2194,24 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
       // Falls back to the key when the device is not on the bus, so the
       // "not connected" option can be re-selected without blanking the name.
       _printerName.text = detectedName ?? value ?? '';
+      _error = '';
     });
+
+    if (value != null && value.isNotEmpty) {
+      final duplicate = await PrinterService.instance.findDuplicateUsbPrinter(
+        usbDeviceKey: value,
+        printerName: detectedName ?? value,
+        excludeId: widget.initialPrinter?.id,
+      );
+      if (!mounted) return;
+      if (duplicate != null) {
+        setState(() {
+          _error =
+              'USB printer "${duplicate.printerName}" is already added. Duplicate USB printers are not allowed.';
+        });
+        return;
+      }
+    }
 
     if (value == null || value.isEmpty || !_usesDirectUsb) return;
 
@@ -1877,6 +2293,11 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             categoryNames: primaryGroup?.categoryNames,
             productNames: primaryGroup?.productNames,
             printReports: _printReports,
+            labelPrinterToggle:
+                _connectionType == 'usb' ? _labelPrinterToggle : null,
+            labelSize: _connectionType == 'usb' ? _labelSizeKey : null,
+            labelWidthMm: _connectionType == 'usb' ? _labelWidthMm : null,
+            labelHeightMm: _connectionType == 'usb' ? _labelHeightMm : null,
           )
         : await PrinterService.instance.create(
             businessName: _businessName.text.trim(),
@@ -1904,6 +2325,11 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             categoryNames: primaryGroup?.categoryNames,
             productNames: primaryGroup?.productNames,
             printReports: _printReports,
+            labelPrinterToggle:
+                _connectionType == 'usb' ? _labelPrinterToggle : null,
+            labelSize: _connectionType == 'usb' ? _labelSizeKey : null,
+            labelWidthMm: _connectionType == 'usb' ? _labelWidthMm : null,
+            labelHeightMm: _connectionType == 'usb' ? _labelHeightMm : null,
           );
 
     if (!mounted) return;
@@ -2157,6 +2583,19 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
 
   /// Left Section: Hardware connection, USB/LAN fields, Printer Group & Paper size
   Widget _buildLeftHardwareCard() {
+    final p = widget.initialPrinter;
+    final allowReceiptSections =
+        _connectionType != 'usb' || _labelPrinterToggle;
+    final showPrinterGroupSection = allowReceiptSections &&
+        (!_isEdit || (p?.kitchenReceiptEnabled ?? false));
+    final showPaperSizeSection = allowReceiptSections &&
+        (!_isEdit ||
+            ((p?.orderReceiptEnabled ?? false) ||
+                (p?.kitchenReceiptEnabled ?? false) ||
+                (p?.printReports ?? false)));
+    final showReportPrintingSection =
+        allowReceiptSections && (!_isEdit || (p?.printReports ?? false));
+
     return _buildSectionCard(
       icon: Icons.settings_input_component_rounded,
       title: 'Hardware & Routing',
@@ -2303,255 +2742,485 @@ class _PrinterFormPanelState extends State<PrinterFormPanel> {
             ],
           ),
         ],
-        const SizedBox(height: 16),
-
-        Row(
-          children: [
-            Expanded(
-              child: _labelWithIcon(
-                Icons.layers_rounded,
-                _loadingGroups
-                    ? 'Printer Group (Fetching from Admin Panel...)'
-                    : 'Printer Group (Item Routing)',
-              ),
-            ),
-            if (_loadingGroups)
-              const SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppConstants.posGreen,
+        if (showPrinterGroupSection) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _labelWithIcon(
+                  Icons.layers_rounded,
+                  _loadingGroups
+                      ? 'Printer Group (Fetching from Admin Panel...)'
+                      : 'Printer Group (Item Routing)',
                 ),
-              )
-            else
-              InkWell(
-                onTap: _loadPrinterGroups,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+              ),
+              if (_loadingGroups)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppConstants.posGreen,
+                  ),
+                )
+              else
+                InkWell(
+                  onTap: _loadPrinterGroups,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.refresh_rounded,
+                            size: 14, color: AppConstants.posGreen),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Refresh',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posGreenDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _buildPrinterGroupSelector(),
+        ],
+        if (showPaperSizeSection) ...[
+          const SizedBox(height: 16),
+          _labelWithIcon(Icons.receipt_long_rounded, 'Paper size'),
+          const SizedBox(height: 6),
+          AppDropdown<String>(
+            value: _paperSize,
+            hint: 'Paper size',
+            icon: Icons.receipt_long_rounded,
+            items: _paperSizes
+                .map((p) => AppDropdownItem<String>(
+                      value: p['value']!,
+                      label: p['label']!,
+                    ))
+                .toList(),
+            onChanged: (v) => setState(() => _paperSize = v),
+          ),
+        ],
+        if (showReportPrintingSection) ...[
+          const SizedBox(height: 16),
+          _labelWithIcon(Icons.assessment_outlined, 'Report Printing'),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppConstants.posBorderMedium),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.print_outlined,
+                    size: 20, color: Color(0xFF6366F1)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.refresh_rounded,
-                          size: 14, color: AppConstants.posGreen),
-                      const SizedBox(width: 4),
                       Text(
-                        'Refresh',
+                        'Print Reports',
                         style: GoogleFonts.inter(
-                          fontSize: 11.5,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: AppConstants.posGreenDark,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      Text(
+                        'Allow this printer to receive cash register, daily, and analytics reports.',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          color: AppConstants.posTextMedium,
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        _buildPrinterGroupSelector(),
-        const SizedBox(height: 16),
-
-        _labelWithIcon(Icons.receipt_long_rounded, 'Paper size'),
-        const SizedBox(height: 6),
-        AppDropdown<String>(
-          value: _paperSize,
-          hint: 'Paper size',
-          icon: Icons.receipt_long_rounded,
-          items: _paperSizes
-              .map((p) => AppDropdownItem<String>(
-                    value: p['value']!,
-                    label: p['label']!,
-                  ))
-              .toList(),
-          onChanged: (v) => setState(() => _paperSize = v),
-        ),
-        const SizedBox(height: 16),
-
-        _labelWithIcon(Icons.assessment_outlined, 'Report Printing'),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF8FAFC),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppConstants.posBorderMedium),
+                Switch(
+                  value: _printReports,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  thumbColor: const WidgetStatePropertyAll(Colors.white),
+                  trackColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return const Color(0xFF6366F1);
+                    }
+                    return const Color(0xFFCBD5E1);
+                  }),
+                  trackOutlineColor:
+                      const WidgetStatePropertyAll(Colors.transparent),
+                  onChanged: (_connectionType == 'usb' && !_labelPrinterToggle)
+                      ? null
+                      : (val) => setState(() => _printReports = val),
+                ),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              const Icon(Icons.print_outlined, size: 20, color: Color(0xFF6366F1)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        ],
+        if (_connectionType == 'usb') ...[
+          const SizedBox(height: 16),
+          _labelWithIcon(Icons.label_outline_rounded, 'Label Printer'),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: _labelPrinterToggle
+                  ? const Color(0xFFF8FAFC)
+                  : const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _labelPrinterToggle
+                    ? AppConstants.posBorderMedium
+                    : const Color(0xFFFCD34D),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Text(
-                      'Print Reports',
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextDark,
+                    Icon(
+                      Icons.label_outline_rounded,
+                      size: 20,
+                      color: _labelPrinterToggle
+                          ? AppConstants.posGreen
+                          : const Color(0xFFB45309),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _labelPrinterToggle
+                                ? 'Label Printer (ON — Regular Receipt Mode)'
+                                : 'Label Printer (OFF — Label Mode Active)',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          Text(
+                            _labelPrinterToggle
+                                ? 'Functions as a regular receipt printer for Order Receipts & Kitchen Receipts.'
+                                : 'Prints $_labelWidthMm × $_labelHeightMm mm product & barcode labels only. Order & Kitchen Receipts are disabled.',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: _labelPrinterToggle
+                                  ? AppConstants.posTextMedium
+                                  : const Color(0xFF92400E),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      'Allow this printer to receive cash register, daily, and analytics reports.',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        color: AppConstants.posTextMedium,
-                      ),
+                    Switch(
+                      key: const Key('form_usb_label_printer_switch'),
+                      value: _labelPrinterToggle,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      thumbColor: const WidgetStatePropertyAll(Colors.white),
+                      trackColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return AppConstants.posGreen;
+                        }
+                        return const Color(0xFFCBD5E1);
+                      }),
+                      trackOutlineColor:
+                          const WidgetStatePropertyAll(Colors.transparent),
+                      onChanged: (val) =>
+                          setState(() => _labelPrinterToggle = val),
                     ),
                   ],
                 ),
-              ),
-              Switch(
-                value: _printReports,
-                activeThumbColor: const Color(0xFF6366F1),
-                onChanged: (val) => setState(() => _printReports = val),
-              ),
-            ],
+                if (!_labelPrinterToggle) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Select Label Size (Width × Height)',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF92400E),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  RadioGroup<String>(
+                    groupValue: _labelSizeKey,
+                    onChanged: (v) {
+                      if (v == null) return;
+                      final preset = UsbLabelSize.byKey(v);
+                      setState(() {
+                        _labelSizeKey = preset.key;
+                        _labelWidthMm = preset.widthMm;
+                        _labelHeightMm = preset.heightMm;
+                      });
+                    },
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in UsbLabelSize.presets)
+                          InkWell(
+                            key: Key('form_usb_label_size_radio_${preset.key}'),
+                            onTap: () => setState(() {
+                              _labelSizeKey = preset.key;
+                              _labelWidthMm = preset.widthMm;
+                              _labelHeightMm = preset.heightMm;
+                            }),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: _labelSizeKey == preset.key
+                                    ? Colors.white
+                                    : Colors.white.withValues(alpha: 0.7),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: _labelSizeKey == preset.key
+                                      ? const Color(0xFFB45309)
+                                      : const Color(0xFFFDE68A),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Radio<String>(
+                                    value: preset.key,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        preset.name,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppConstants.posTextDark,
+                                        ),
+                                      ),
+                                      Text(
+                                        'W: ${preset.widthMm}mm · H: ${preset.heightMm}mm',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: const Color(0xFF92400E),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
 
   /// Right Section: Business name, store logo, address lines (2x2 grid) & phone
   Widget _buildRightBrandingCard() {
+    final p = widget.initialPrinter;
+    final allowReceiptSections =
+        _connectionType != 'usb' || _labelPrinterToggle;
+    final showBrandingSection = allowReceiptSections &&
+        (!_isEdit ||
+            ((p?.orderReceiptEnabled ?? false) || (p?.printReports ?? false)));
+
     return _buildSectionCard(
       icon: Icons.storefront_rounded,
       title: 'Receipt Branding & Store Details',
       subtitle: 'Business name, logo, address, and phone printed on receipts',
-      children: [
-        _labelWithIcon(Icons.business_rounded, 'Business name (printed on receipts)'),
-        const SizedBox(height: 6),
-        _textField(
-          _businessName,
-          hint: 'Siva Stores',
-          prefixIcon: Icons.store_rounded,
-        ),
-        const SizedBox(height: 16),
-
-        // Store logo
-        _labelWithIcon(Icons.image_rounded, 'Store logo (printed at top of receipt)'),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF9FAFB),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppConstants.posBorderMedium),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
+      children: !showBrandingSection
+          ? [
               Container(
-                width: 60,
-                height: 60,
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: const Color(0xFFF8FAFC),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: AppConstants.posBorderMedium),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: _logoPreview != null
-                    ? Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Image.memory(
-                          _logoPreview!,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, _, _) => const Icon(
-                            Icons.image_outlined,
-                            color: AppConstants.posGreen,
-                          ),
-                        ),
-                      )
-                    : const Icon(
-                        Icons.add_photo_alternate_outlined,
-                        size: 24,
-                        color: AppConstants.posGreen,
-                      ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _handlePickLogo,
-                          icon: const Icon(Icons.upload_rounded,
-                              size: 15, color: AppConstants.posGreen),
-                          label: Text(
-                            _storeLogo != null ? 'Change logo' : 'Upload logo',
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppConstants.posTextDark,
-                            ),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            side: const BorderSide(
-                                color: AppConstants.posGreenBorder),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 8),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8)),
-                          ),
-                        ),
-                        if (_storeLogo != null)
-                          TextButton.icon(
-                            onPressed: _handleRemoveLogo,
-                            icon: const Icon(Icons.delete_outline_rounded,
-                                size: 14, color: AppConstants.posRed),
-                            label: Text(
-                              'Remove',
-                              style: GoogleFonts.inter(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppConstants.posRed,
-                              ),
-                            ),
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                          ),
-                      ],
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
+                      color: AppConstants.posTextMedium,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'PNG or JPG · printed at the top of every receipt.',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        color: AppConstants.posTextLight,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        !allowReceiptSections
+                            ? 'Label Printer mode is active — receipt branding settings are hidden.'
+                            : 'Order Receipt and Print Reports toggles are OFF — enable either toggle to configure store receipt branding.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                          height: 1.4,
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
+            ]
+          : [
+              _labelWithIcon(
+                  Icons.business_rounded, 'Business name (printed on receipts)'),
+              const SizedBox(height: 6),
+              _textField(
+                _businessName,
+                hint: 'Siva Stores',
+                prefixIcon: Icons.store_rounded,
+              ),
+              const SizedBox(height: 16),
 
-        // Address & phone (clean 2-column rows)
-        _labelWithIcon(
-          Icons.location_on_rounded,
-          'Store address & phone (optional — printed below logo)',
-        ),
-        const SizedBox(height: 10),
-        ..._addressFields(),
-      ],
+              // Store logo
+              _labelWithIcon(
+                  Icons.image_rounded, 'Store logo (printed at top of receipt)'),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF9FAFB),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppConstants.posBorderMedium),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppConstants.posBorderMedium),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: _logoPreview != null
+                          ? Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Image.memory(
+                                _logoPreview!,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => const Icon(
+                                  Icons.image_outlined,
+                                  color: AppConstants.posGreen,
+                                ),
+                              ),
+                            )
+                          : const Icon(
+                              Icons.add_photo_alternate_outlined,
+                              size: 24,
+                              color: AppConstants.posGreen,
+                            ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: _handlePickLogo,
+                                icon: const Icon(Icons.upload_rounded,
+                                    size: 15, color: AppConstants.posGreen),
+                                label: Text(
+                                  _storeLogo != null
+                                      ? 'Change logo'
+                                      : 'Upload logo',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppConstants.posTextDark,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  side: const BorderSide(
+                                      color: AppConstants.posGreenBorder),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 8),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8)),
+                                ),
+                              ),
+                              if (_storeLogo != null)
+                                TextButton.icon(
+                                  onPressed: _handleRemoveLogo,
+                                  icon: const Icon(Icons.delete_outline_rounded,
+                                      size: 14, color: AppConstants.posRed),
+                                  label: Text(
+                                    'Remove',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posRed,
+                                    ),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 4),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'PNG or JPG · printed at the top of every receipt.',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: AppConstants.posTextLight,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Address & phone (clean 2-column rows)
+              _labelWithIcon(
+                Icons.location_on_rounded,
+                'Store address & phone (optional — printed below logo)',
+              ),
+              const SizedBox(height: 10),
+              ..._addressFields(),
+            ],
     );
   }
 

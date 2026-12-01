@@ -22,23 +22,26 @@ import 'barcode_view.dart';
 //  simply absent from this list.
 // ══════════════════════════════════════════════════════
 
-/// What the picker was opened for. Changes only the wording and the icon.
-enum BarcodePickerMode { print, export }
+/// What the picker was opened for. Changes only the wording and label-specific controls.
+enum BarcodePickerMode { print, export, label }
 
 extension _PickerModeInfo on BarcodePickerMode {
   String get title => switch (this) {
         BarcodePickerMode.print => 'Print Barcode',
         BarcodePickerMode.export => 'Export Barcode',
+        BarcodePickerMode.label => 'Print Label',
       };
 
   String get confirmLabel => switch (this) {
         BarcodePickerMode.print => 'Print',
         BarcodePickerMode.export => 'Export PDF',
+        BarcodePickerMode.label => 'Print Label',
       };
 
   IconData get icon => switch (this) {
         BarcodePickerMode.print => Icons.print_rounded,
         BarcodePickerMode.export => Icons.picture_as_pdf_rounded,
+        BarcodePickerMode.label => Icons.label_outline_rounded,
       };
 
   String get emptySelectionMessage => switch (this) {
@@ -46,6 +49,8 @@ extension _PickerModeInfo on BarcodePickerMode {
           'Please select at least one product to print.',
         BarcodePickerMode.export =>
           'Please select at least one product to export.',
+        BarcodePickerMode.label =>
+          'Please select at least one product to print labels.',
       };
 
   String get unusableReason => switch (this) {
@@ -53,6 +58,8 @@ extension _PickerModeInfo on BarcodePickerMode {
           'No SKU — cannot be printed as a barcode.',
         BarcodePickerMode.export =>
           'No SKU — cannot be exported as a barcode.',
+        BarcodePickerMode.label =>
+          'No SKU — cannot be printed as a barcode label.',
       };
 }
 
@@ -60,10 +67,26 @@ extension _PickerModeInfo on BarcodePickerMode {
 class BarcodePickerSelection {
   final List<ProductModel> products;
 
+  /// Per-product label quantities (used in [BarcodePickerMode.label]).
+  final Map<int, int> quantities;
+
   /// Which printer to send to. Always null in export mode.
   final PrinterSettings? printer;
 
-  const BarcodePickerSelection({required this.products, this.printer});
+  /// Selected barcode label size (used in [BarcodePickerMode.label]).
+  final UsbLabelSize? labelSize;
+
+  const BarcodePickerSelection({
+    required this.products,
+    this.quantities = const {},
+    this.printer,
+    this.labelSize,
+  });
+
+  List<({ProductModel product, int quantity})> get itemsWithQuantities => [
+        for (final p in products)
+          (product: p, quantity: (quantities[p.id] ?? 1).clamp(1, 999)),
+      ];
 }
 
 /// Opens the picker. Returns null on Cancel.
@@ -106,15 +129,21 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
   /// Selected product ids. Ids rather than objects so a refetch that rebuilds
   /// the model list cannot silently empty the selection.
   final Set<int> _selected = {};
+  final Map<int, int> _quantities = {};
 
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   PrinterSettings? _printer;
+  late UsbLabelSize _labelSize;
+
+  bool get _isLabelMode => widget.mode == BarcodePickerMode.label;
 
   @override
   void initState() {
     super.initState();
-    _printer = widget.initialPrinter;
+    _printer = widget.initialPrinter ??
+        (widget.printers.isNotEmpty ? widget.printers.first : null);
+    _labelSize = _printer?.resolvedLabelSize ?? UsbLabelSize.standard;
   }
 
   @override
@@ -139,12 +168,42 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
 
   bool _isUsable(ProductModel p) => canEncodeCode39(p.scanCode ?? '');
 
+  int _quantityFor(int productId) => _quantities[productId] ?? 1;
+
+  void _toggleProduct(int productId, bool select) {
+    setState(() {
+      if (select) {
+        _selected.add(productId);
+        _quantities.putIfAbsent(productId, () => 1);
+      } else {
+        _selected.remove(productId);
+        _quantities.remove(productId);
+      }
+    });
+  }
+
+  void _adjustQuantity(int productId, int delta) {
+    setState(() {
+      final next = (_quantityFor(productId) + delta).clamp(1, 999);
+      _quantities[productId] = next;
+    });
+  }
+
+  int get _totalLabelCount {
+    var total = 0;
+    for (final id in _selected) {
+      total += _quantityFor(id);
+    }
+    return total;
+  }
+
   /// Select All covers what is on screen and selectable, so it means what it
   /// says while a search is filtering the list.
   void _selectAll() {
     setState(() {
       for (final p in _visible.where(_isUsable)) {
         _selected.add(p.id);
+        _quantities.putIfAbsent(p.id, () => 1);
       }
     });
   }
@@ -153,6 +212,7 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
     setState(() {
       for (final p in _visible) {
         _selected.remove(p.id);
+        _quantities.remove(p.id);
       }
     });
   }
@@ -170,11 +230,18 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
 
     final chosen =
         widget.products.where((p) => _selected.contains(p.id)).toList();
+    final qtyMap = <int, int>{
+      for (final p in chosen) p.id: _quantityFor(p.id),
+    };
     Navigator.pop(
       context,
       BarcodePickerSelection(
         products: chosen,
-        printer: widget.mode == BarcodePickerMode.print ? _printer : null,
+        quantities: _isLabelMode ? qtyMap : const {},
+        printer: (widget.mode == BarcodePickerMode.print || _isLabelMode)
+            ? _printer
+            : null,
+        labelSize: _isLabelMode ? _labelSize : null,
       ),
     );
   }
@@ -189,7 +256,10 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 640),
+        constraints: BoxConstraints(
+          maxWidth: _isLabelMode ? 680 : 560,
+          maxHeight: _isLabelMode ? 760 : 640,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -221,6 +291,10 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
                       itemBuilder: (_, i) => _buildRow(visible[i]),
                     ),
             ),
+            if (_isLabelMode && _selected.isNotEmpty) ...[
+              const Divider(height: 1, color: AppConstants.posBorder),
+              _buildSelectedQuantitiesSummary(),
+            ],
             const Divider(height: 1, color: AppConstants.posBorder),
             _buildFooter(),
           ],
@@ -258,10 +332,12 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
                   ),
                 ),
                 Text(
-                  skippedCount == 0
-                      ? '${_selected.length} of ${widget.products.length} selected'
-                      : '${_selected.length} of ${_usable.length} selected · '
-                          '$skippedCount without a SKU',
+                  _isLabelMode && _selected.isNotEmpty
+                      ? '${_selected.length} product${_selected.length == 1 ? '' : 's'} selected · $_totalLabelCount label${_totalLabelCount == 1 ? '' : 's'} total'
+                      : (skippedCount == 0
+                          ? '${_selected.length} of ${widget.products.length} selected'
+                          : '${_selected.length} of ${_usable.length} selected · '
+                              '$skippedCount without a SKU'),
                   style: GoogleFonts.inter(
                     fontSize: 12,
                     color: skippedCount == 0
@@ -344,37 +420,24 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
   Widget _buildRow(ProductModel product) {
     final usable = _isUsable(product);
     final checked = _selected.contains(product.id);
+    final qty = _quantityFor(product.id);
 
     return InkWell(
       // Null for an unusable product, so the whole row is inert rather than
       // only the checkbox — a tap that does nothing is less confusing than a
       // tap that silently fails.
-      onTap: usable
-          ? () => setState(() {
-                if (checked) {
-                  _selected.remove(product.id);
-                } else {
-                  _selected.add(product.id);
-                }
-              })
-          : null,
+      onTap: usable ? () => _toggleProduct(product.id, !checked) : null,
       child: Opacity(
         opacity: usable ? 1 : 0.55,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
               Checkbox(
                 value: checked,
                 activeColor: AppConstants.posGreen,
                 onChanged: usable
-                    ? (v) => setState(() {
-                          if (v == true) {
-                            _selected.add(product.id);
-                          } else {
-                            _selected.remove(product.id);
-                          }
-                        })
+                    ? (v) => _toggleProduct(product.id, v == true)
                     : null,
               ),
               Expanded(
@@ -405,10 +468,226 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
                   ],
                 ),
               ),
+              if (_isLabelMode && usable && checked)
+                _buildQuantityStepper(product.id, qty),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildQuantityStepper(int productId, int qty) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppConstants.posBorderMedium),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            key: Key('label_qty_minus_$productId'),
+            onTap: qty > 1 ? () => _adjustQuantity(productId, -1) : null,
+            borderRadius: const BorderRadius.horizontal(left: Radius.circular(7)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Icon(
+                Icons.remove_rounded,
+                size: 16,
+                color: qty > 1
+                    ? AppConstants.posTextDark
+                    : AppConstants.posTextLight,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '$qty',
+              key: Key('label_qty_value_$productId'),
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
+            ),
+          ),
+          InkWell(
+            key: Key('label_qty_plus_$productId'),
+            onTap: () => _adjustQuantity(productId, 1),
+            borderRadius:
+                const BorderRadius.horizontal(right: Radius.circular(7)),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Icon(
+                Icons.add_rounded,
+                size: 16,
+                color: AppConstants.posGreen,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSelectedQuantitiesSummary() {
+    final selectedProducts =
+        widget.products.where((p) => _selected.contains(p.id)).toList();
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      color: const Color(0xFFF6FBF7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.checklist_rounded,
+                  size: 15, color: AppConstants.posGreenDark),
+              const SizedBox(width: 6),
+              Text(
+                'Selected Products (${selectedProducts.length}) · $_totalLabelCount Sticker${_totalLabelCount == 1 ? '' : 's'}',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posGreenDark,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 84),
+            child: SingleChildScrollView(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final p in selectedProducts)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppConstants.posGreenBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${p.name} × ${_quantityFor(p.id)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            onTap: () => _toggleProduct(p.id, false),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 14,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLabelSizePicker() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Label Size (Width × Height)',
+          style: GoogleFonts.inter(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: AppConstants.posTextMedium,
+          ),
+        ),
+        const SizedBox(height: 6),
+        RadioGroup<String>(
+          groupValue: _labelSize.key,
+          onChanged: (v) {
+            if (v == null) return;
+            setState(() => _labelSize = UsbLabelSize.byKey(v));
+          },
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final preset in UsbLabelSize.presets)
+                InkWell(
+                  key: Key('picker_label_size_${preset.key}'),
+                  onTap: () => setState(() => _labelSize = preset),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _labelSize.key == preset.key
+                          ? const Color(0xFFEDF8EF)
+                          : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: _labelSize.key == preset.key
+                            ? AppConstants.posGreen
+                            : AppConstants.posBorderMedium,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Radio<String>(
+                          value: preset.key,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              preset.name,
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posTextDark,
+                              ),
+                            ),
+                            Text(
+                              'W: ${preset.widthMm}mm · H: ${preset.heightMm}mm',
+                              style: GoogleFonts.inter(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -418,13 +697,32 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Only Print asks where the job goes. Export writes a file and has
-          // no printer to name — showing the control there would imply the PDF
-          // depended on a printer being set up, which it does not.
-          if (widget.mode == BarcodePickerMode.print &&
+          if (_isLabelMode) ...[
+            _buildLabelSizePicker(),
+            const SizedBox(height: 10),
+          ],
+          // Only Print / Print Label asks where the job goes.
+          if ((widget.mode == BarcodePickerMode.print || _isLabelMode) &&
               widget.printers.length > 1) ...[
             _buildPrinterPicker(),
             const SizedBox(height: 12),
+          ] else if (_isLabelMode && widget.printers.length == 1) ...[
+            Row(
+              children: [
+                const Icon(Icons.usb_rounded,
+                    size: 15, color: AppConstants.posGreenDark),
+                const SizedBox(width: 6),
+                Text(
+                  'USB Label Printer: ${widget.printers.first.printerName}',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
           ],
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
@@ -489,7 +787,12 @@ class _BarcodeProductPickerState extends State<_BarcodeProductPicker> {
                 value: _printer,
                 isDense: true,
                 isExpanded: true,
-                onChanged: (v) => setState(() => _printer = v),
+                onChanged: (v) => setState(() {
+                  _printer = v;
+                  if (_isLabelMode && v != null) {
+                    _labelSize = v.resolvedLabelSize;
+                  }
+                }),
                 items: [
                   for (final p in widget.printers)
                     DropdownMenuItem(

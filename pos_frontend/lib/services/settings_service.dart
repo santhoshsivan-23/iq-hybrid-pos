@@ -16,6 +16,25 @@ import 'business_module_service.dart';
 import 'printer_service.dart';
 import '../models/tax_model.dart';
 
+/// Local terminal configuration controlling optional user, customer, and
+/// Product Report display lines on receipts.
+class OrderReceiptDisplaySettings {
+  final bool showUserName;
+  final bool showUserRole;
+  final bool showCustomerName;
+  final bool showProductWithModifier;
+
+  const OrderReceiptDisplaySettings({
+    this.showUserName = false,
+    this.showUserRole = false,
+    this.showCustomerName = false,
+    this.showProductWithModifier = false,
+  });
+
+  /// User Role can only appear alongside User Name.
+  bool get effectiveShowUserRole => showUserName && showUserRole;
+}
+
 class SettingsService {
   SettingsService._();
   static final SettingsService instance = SettingsService._();
@@ -70,6 +89,14 @@ class SettingsService {
   static const String kViewOrdersModeCommon = 'common';
   String _cachedViewOrdersMode = kViewOrdersModeIndividual;
   String get cachedViewOrdersMode => _cachedViewOrdersMode;
+
+  // ── Print Receipt Display Configuration Keys (Local Only) ────────
+  static const String prefReceiptShowUserNameKey = 'configured_receipt_show_user_name';
+  static const String prefReceiptShowUserRoleKey = 'configured_receipt_show_user_role';
+  static const String prefReceiptShowCustomerNameKey =
+      'configured_receipt_show_customer_name';
+  static const String prefReceiptShowProductWithModifierKey =
+      'configured_receipt_show_product_with_modifier';
 
   // ── Round-Off Configuration Keys ─────────────────────────────────
   static const String prefRoundOffEnabledKey = 'configured_round_off_enabled';
@@ -3093,6 +3120,106 @@ class SettingsService {
       if (dt != null) return dt;
     }
     return null;
+  }
+
+  Future<bool> _readLocalBool(
+    String sqliteKey,
+    String prefKey, {
+    bool defaultValue = false,
+  }) async {
+    final sqliteVal = await _getSqliteValue(sqliteKey);
+    if (sqliteVal != null && sqliteVal.trim().isNotEmpty) {
+      final norm = sqliteVal.trim().toLowerCase();
+      if (norm == 'true' || norm == '1') return true;
+      if (norm == 'false' || norm == '0') return false;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final val = prefs.getBool(prefKey);
+      if (val != null) return val;
+    } catch (_) {}
+    return defaultValue;
+  }
+
+  Future<void> _writeLocalBool(
+    SharedPreferences? prefs,
+    String sqliteKey,
+    String prefKey,
+    bool value,
+  ) async {
+    await _setSqliteValue(sqliteKey, value ? 'true' : 'false');
+    if (prefs != null) {
+      await prefs.setBool(prefKey, value);
+    }
+  }
+
+  /// Reads the local Print Receipt display toggles (SQLite first, then SharedPreferences).
+  Future<OrderReceiptDisplaySettings> getOrderReceiptDisplaySettings() async {
+    final showUserName = await _readLocalBool(
+      'receipt_show_user_name',
+      prefReceiptShowUserNameKey,
+    );
+    final rawShowRole = await _readLocalBool(
+      'receipt_show_user_role',
+      prefReceiptShowUserRoleKey,
+    );
+    final showCustomerName = await _readLocalBool(
+      'receipt_show_customer_name',
+      prefReceiptShowCustomerNameKey,
+    );
+    final showProductWithModifier = await _readLocalBool(
+      'receipt_show_product_with_modifier',
+      prefReceiptShowProductWithModifierKey,
+    );
+    return OrderReceiptDisplaySettings(
+      showUserName: showUserName,
+      showUserRole: showUserName && rawShowRole,
+      showCustomerName: showCustomerName,
+      showProductWithModifier: showProductWithModifier,
+    );
+  }
+
+  /// Persists the local Print Receipt display toggles to SQLite and SharedPreferences only.
+  Future<bool> setOrderReceiptDisplaySettings({
+    required bool showUserName,
+    required bool showUserRole,
+    required bool showCustomerName,
+    bool? showProductWithModifier,
+  }) async {
+    final effectiveRole = showUserName && showUserRole;
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {}
+
+    await _writeLocalBool(
+      prefs,
+      'receipt_show_user_name',
+      prefReceiptShowUserNameKey,
+      showUserName,
+    );
+    await _writeLocalBool(
+      prefs,
+      'receipt_show_user_role',
+      prefReceiptShowUserRoleKey,
+      effectiveRole,
+    );
+    await _writeLocalBool(
+      prefs,
+      'receipt_show_customer_name',
+      prefReceiptShowCustomerNameKey,
+      showCustomerName,
+    );
+    if (showProductWithModifier != null) {
+      await _writeLocalBool(
+        prefs,
+        'receipt_show_product_with_modifier',
+        prefReceiptShowProductWithModifierKey,
+        showProductWithModifier,
+      );
+    }
+    syncRevision.value++;
+    return true;
   }
 }
 

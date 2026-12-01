@@ -6,6 +6,7 @@ import '../models/printer_settings_model.dart';
 import '../models/product_model.dart';
 import '../printing/barcode_label_escpos.dart';
 import '../printing/esc_pos.dart';
+import '../printing/label_printer_commands.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import 'printer_service.dart';
@@ -53,6 +54,9 @@ class BarcodePrintResult {
   /// How many batches were sent — one cut each.
   final int batches;
 
+  /// Total individual sticker labels printed (accounting for per-product quantity).
+  final int totalStickers;
+
   /// Set when the run failed outright. [printed] is what got out before it did.
   final String? error;
 
@@ -60,11 +64,13 @@ class BarcodePrintResult {
     this.printed = const [],
     this.skipped = const [],
     this.batches = 0,
+    this.totalStickers = 0,
     this.error,
   });
 
   bool get success => error == null && printed.isNotEmpty;
   bool get hasSkipped => skipped.isNotEmpty;
+  int get stickerCount => totalStickers > 0 ? totalStickers : printed.length;
 }
 
 class BarcodeLabelPrintService {
@@ -116,6 +122,120 @@ class BarcodeLabelPrintService {
       if (p.isDefault) return p;
     }
     return printers.first;
+  }
+
+  /// Enabled USB printers currently switched into Label Printer mode (Toggle OFF).
+  ///
+  /// Strictly excludes LAN printers and USB printers in regular receipt mode.
+  Future<List<PrinterSettings>> availableUsbLabelPrinters() async =>
+      PrinterService.instance.activeUsbLabelPrinters();
+
+  /// First enabled USB Label Printer (when any exists).
+  Future<PrinterSettings?> defaultUsbLabelPrinter() async {
+    final printers = await availableUsbLabelPrinters();
+    if (printers.isEmpty) return null;
+    for (final p in printers) {
+      if (p.isDefault) return p;
+    }
+    return printers.first;
+  }
+
+  /// Prints individual barcode stickers ONLY to a configured USB Label Printer,
+  /// emitting exact [quantity] separate stickers per selected product in [labelSize].
+  Future<BarcodePrintResult> printLabelStickers({
+    required List<({ProductModel product, int quantity})> items,
+    PrinterSettings? printer,
+    UsbLabelSize? labelSize,
+  }) async {
+    if (items.isEmpty) {
+      return const BarcodePrintResult(
+        error: 'Please select at least one product to print.',
+      );
+    }
+
+    final target = printer ?? await defaultUsbLabelPrinter();
+    if (target == null || !target.isEnabled || !target.isUsbLabelPrinterMode) {
+      return const BarcodePrintResult(
+        error:
+            'No USB Label Printer is connected or enabled. Switch a USB printer to Label Printer mode (toggle OFF) in Printers.',
+      );
+    }
+
+    final goodItems = <({ProductModel product, int quantity})>[];
+    final skipped = <ProductModel>[];
+
+    for (final entry in items) {
+      if (!_labelFor(entry.product).isPrintable) {
+        skipped.add(entry.product);
+        continue;
+      }
+      final qty = entry.quantity < 1 ? 1 : (entry.quantity > 999 ? 999 : entry.quantity);
+      goodItems.add((product: entry.product, quantity: qty));
+    }
+
+    if (goodItems.isEmpty) {
+      return BarcodePrintResult(
+        skipped: skipped,
+        error: skipped.length == 1
+            ? 'This product does not have an SKU and cannot be printed as a barcode label.'
+            : 'None of the selected products have a valid SKU for barcode label printing.',
+      );
+    }
+
+    // Expand each product into exact quantity of separate barcode stickers.
+    final stickers = <BarcodeStickerLabel>[];
+    for (final entry in goodItems) {
+      for (var i = 0; i < entry.quantity; i++) {
+        stickers.add(
+          BarcodeStickerLabel(
+            productName: entry.product.name,
+            sku: entry.product.scanCode!,
+            price: entry.product.price,
+          ),
+        );
+      }
+    }
+
+    final size = labelSize ?? target.resolvedLabelSize;
+    final batches = <List<BarcodeStickerLabel>>[];
+    for (var i = 0; i < stickers.length; i += kBarcodeBatchSize) {
+      batches.add(
+        stickers.sublist(i, (i + kBarcodeBatchSize).clamp(0, stickers.length)),
+      );
+    }
+
+    var stickersSent = 0;
+    for (var i = 0; i < batches.length; i++) {
+      final batch = batches[i];
+      final bytes = buildBarcodeStickersTsplBuffer(
+        batch,
+        widthMm: size.widthMm,
+        heightMm: size.heightMm,
+      );
+      try {
+        await _send(target, bytes);
+        stickersSent += batch.length;
+      } catch (err) {
+        return BarcodePrintResult(
+          printed: stickersSent > 0
+              ? goodItems.map((e) => e.product).toList()
+              : const [],
+          skipped: skipped,
+          batches: i,
+          totalStickers: stickersSent,
+          error: stickersSent == 0
+              ? 'USB Label Printer is not reachable: ${_message(err)}'
+              : 'Printing stopped after $stickersSent label(s): ${_message(err)}',
+        );
+      }
+    }
+
+    return BarcodePrintResult(
+      printed: goodItems.map((e) => e.product).toList(),
+      skipped: skipped,
+      batches: batches.length,
+      totalStickers: stickers.length,
+    );
   }
 
   /// Prints [products] as barcode labels, ten to a strip.

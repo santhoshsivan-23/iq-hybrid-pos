@@ -23,12 +23,11 @@
   var state = {
     businessId: businessId,
     businessInfo: null,
-    reportType: 'today', // 'today' | 'products' | 'category' | 'hourly' | 'product-modifiers'
+    reportType: 'today', // 'today' | 'products' | 'category' | 'hourly'
     preset: 'today',     // 'today' | 'yesterday' | 'last7' | 'thisMonth' | 'custom'
     startDate: '',
     endDate: '',
     hourlyDate: '',
-    singleDate: '',
     appliedRange: null,  // { type, startDate, endDate }
     lastAsyncNotice: null,
     submittingJob: false,
@@ -51,7 +50,6 @@
     groupApplyAction: document.getElementById('group-apply-action'),
     rangeModeNote: document.getElementById('range-mode-note'),
     btnApplyReport: document.getElementById('btn-apply-report'),
-    btnPrintReceipt: document.getElementById('btn-print-receipt'),
     btnDownloadPdf: document.getElementById('btn-download-pdf'),
     btnViewReports: document.getElementById('btn-view-reports'),
     rangeNoticeModal: document.getElementById('range-notice-modal'),
@@ -193,22 +191,20 @@
   function syncFilterControlsForReportType() {
     var isRange = isRangeReportType(state.reportType);
     var isHourly = state.reportType === 'hourly';
-    var isModifier = state.reportType === 'product-modifiers';
 
     if (elements.groupQuickRange) elements.groupQuickRange.style.display = isRange ? '' : 'none';
     if (elements.groupStartDate) elements.groupStartDate.style.display = isRange ? '' : 'none';
     if (elements.groupEndDate) elements.groupEndDate.style.display = isRange ? '' : 'none';
     if (elements.groupApplyAction) elements.groupApplyAction.style.display = isRange ? '' : 'none';
 
-    if (elements.groupSingleDate) elements.groupSingleDate.style.display = (isHourly || isModifier) ? '' : 'none';
+    if (elements.groupSingleDate) elements.groupSingleDate.style.display = isHourly ? '' : 'none';
     if (elements.filterSingleDate) {
-      elements.filterSingleDate.value = isHourly ? state.hourlyDate : state.singleDate;
+      elements.filterSingleDate.value = state.hourlyDate;
     }
 
-    if (elements.btnPrintReceipt) elements.btnPrintReceipt.style.display = isModifier ? 'inline-flex' : 'none';
     // Hide Generate Report button when Hourly Report is active
     if (elements.btnDownloadPdf) elements.btnDownloadPdf.style.display = isHourly ? 'none' : 'inline-flex';
-    if (elements.btnViewReports) elements.btnViewReports.style.display = isModifier ? 'none' : 'inline-flex';
+    if (elements.btnViewReports) elements.btnViewReports.style.display = 'inline-flex';
 
     if (elements.navStrip) {
       elements.navStrip.querySelectorAll('[data-report-tab]').forEach(function (btn) {
@@ -323,18 +319,13 @@
     state.endDate = (elements.filterEndDate && elements.filterEndDate.value) || state.startDate;
     if (state.reportType === 'hourly') {
       state.hourlyDate = (elements.filterSingleDate && elements.filterSingleDate.value) || state.hourlyDate || todayStr;
-    } else if (state.reportType === 'product-modifiers') {
-      state.singleDate = (elements.filterSingleDate && elements.filterSingleDate.value) || state.singleDate || todayStr;
     }
 
     renderLoading();
 
     var endpoint = '/api/reports/' + encodeURIComponent(state.reportType);
     var params;
-    if (state.reportType === 'product-modifiers') {
-      params = '?date=' + encodeURIComponent(state.singleDate) +
-               '&business_id=' + encodeURIComponent(state.businessId);
-    } else if (state.reportType === 'hourly') {
+    if (state.reportType === 'hourly') {
       params = '?startDate=' + encodeURIComponent(state.hourlyDate) +
                '&endDate=' + encodeURIComponent(state.hourlyDate) +
                '&business_id=' + encodeURIComponent(state.businessId);
@@ -359,9 +350,6 @@
             break;
           case 'hourly':
             renderHourlyReport(res);
-            break;
-          case 'product-modifiers':
-            renderProductModifiersReport(res);
             break;
           default:
             renderError('Unknown report type: ' + state.reportType);
@@ -402,7 +390,6 @@
       case 'products': return 'Product Report';
       case 'category': return 'Category Report';
       case 'hourly': return 'Hourly Report';
-      case 'product-modifiers': return 'Product with Modifier Report';
       default: return 'Report';
     }
   }
@@ -1230,255 +1217,6 @@
   }
 
   // ══════════════════════════════════════════════════════════
-  //  5. PRODUCT WITH MODIFIER REPORT RENDERER + RECEIPT
-  // ══════════════════════════════════════════════════════════
-  function printProductModifierReceipt() {
-    document.body.classList.add('printing-pm-receipt');
-    try {
-      window.print();
-    } finally {
-      setTimeout(function () {
-        document.body.classList.remove('printing-pm-receipt');
-      }, 300);
-    }
-  }
-
-  function renderProductModifiersReport(res) {
-    var normalProds = (res && res.normal_products) || [];
-    var comboProds = (res && res.combo_products) || [];
-    var sum = (res && res.summary) || {};
-    var selectedDisplayDate = formatDisplayDate((res && res.startDate) || state.singleDate);
-
-    var productSales = parseFloat(sum.product_sales !== undefined ? sum.product_sales : sum.base_products_total) || 0;
-    var modifierSales = parseFloat(sum.modifier_sales !== undefined ? sum.modifier_sales : sum.modifiers_total) || 0;
-    var grandTotal = parseFloat(sum.grand_total !== undefined ? sum.grand_total : (productSales + modifierSales)) || 0;
-    var totalProdQty = parseInt(sum.total_product_qty, 10) || 0;
-    var totalModQty = parseInt(sum.total_modifier_qty, 10) || 0;
-
-    var breakdownRowsHtml = '';
-    var receiptRowsHtml = '';
-
-    normalProds.forEach(function (p) {
-      var pQty = formatInt(p.net_qty);
-      var pAmt = parseFloat(p.base_net_total) || 0;
-      breakdownRowsHtml +=
-        '<tr style="background:#ffffff;">' +
-          '<td><strong>' + escapeHtml(p.product_name) + '</strong></td>' +
-          '<td class="text-center"><strong>' + pQty + '</strong></td>' +
-          '<td class="text-right"><strong>' + formatMoney(pAmt) + '</strong></td>' +
-        '</tr>';
-      receiptRowsHtml +=
-        '<tr>' +
-          '<td><strong>' + escapeHtml(p.product_name) + '</strong></td>' +
-          '<td class="num"><strong>' + pQty + '</strong></td>' +
-          '<td class="num"><strong>' + escapeHtml(formatMoneyPdf(pAmt)) + '</strong></td>' +
-        '</tr>';
-
-      (p.modifiers || []).forEach(function (m) {
-        var mQty = formatInt(m.qty);
-        var mAmt = parseFloat(m.total) || 0;
-        breakdownRowsHtml +=
-          '<tr style="background:#f8fafc;">' +
-            '<td style="padding-left:28px;color:#475569;font-size:12.5px;">&#8627; ' + escapeHtml(m.modifier_name) + '</td>' +
-            '<td class="text-center" style="color:#475569;font-size:12.5px;">' + mQty + '</td>' +
-            '<td class="text-right" style="color:#475569;font-size:12.5px;">' + formatMoney(mAmt) + '</td>' +
-          '</tr>';
-        receiptRowsHtml +=
-          '<tr class="mod-sub-row">' +
-            '<td style="padding-left:14px;">&#8627; ' + escapeHtml(m.modifier_name) + '</td>' +
-            '<td class="num">' + mQty + '</td>' +
-            '<td class="num">' + escapeHtml(formatMoneyPdf(mAmt)) + '</td>' +
-          '</tr>';
-      });
-    });
-
-    comboProds.forEach(function (c) {
-      var cQty = formatInt(c.net_qty);
-      var cAmt = parseFloat(c.base_net_total) || 0;
-      breakdownRowsHtml +=
-        '<tr style="background:#ffffff;">' +
-          '<td><strong>[Combo] ' + escapeHtml(c.combo_name) + '</strong></td>' +
-          '<td class="text-center"><strong>' + cQty + '</strong></td>' +
-          '<td class="text-right"><strong>' + formatMoney(cAmt) + '</strong></td>' +
-        '</tr>';
-      receiptRowsHtml +=
-        '<tr>' +
-          '<td><strong>[Combo] ' + escapeHtml(c.combo_name) + '</strong></td>' +
-          '<td class="num"><strong>' + cQty + '</strong></td>' +
-          '<td class="num"><strong>' + escapeHtml(formatMoneyPdf(cAmt)) + '</strong></td>' +
-        '</tr>';
-
-      (c.included_items || []).forEach(function (inc) {
-        (inc.modifiers || []).forEach(function (m) {
-          var mQty = formatInt(m.qty);
-          var mAmt = parseFloat(m.total) || 0;
-          var modTitle = (inc.included_product_name ? inc.included_product_name + ' · ' : '') + m.modifier_name;
-          breakdownRowsHtml +=
-            '<tr style="background:#f8fafc;">' +
-              '<td style="padding-left:28px;color:#475569;font-size:12.5px;">&#8627; ' + escapeHtml(modTitle) + '</td>' +
-              '<td class="text-center" style="color:#475569;font-size:12.5px;">' + mQty + '</td>' +
-              '<td class="text-right" style="color:#475569;font-size:12.5px;">' + formatMoney(mAmt) + '</td>' +
-            '</tr>';
-          receiptRowsHtml +=
-            '<tr class="mod-sub-row">' +
-              '<td style="padding-left:14px;">&#8627; ' + escapeHtml(modTitle) + '</td>' +
-              '<td class="num">' + mQty + '</td>' +
-              '<td class="num">' + escapeHtml(formatMoneyPdf(mAmt)) + '</td>' +
-            '</tr>';
-        });
-      });
-    });
-
-    var hasRows = normalProds.length > 0 || comboProds.length > 0;
-    var html = '<div class="report-view-container">';
-
-    html +=
-      '<div class="report-banner">' +
-        '<div class="report-banner-left">' +
-          '<div class="report-banner-title">' +
-            '<span>🧾</span> Product with Modifier Report' +
-          '</div>' +
-          '<div class="report-banner-subtitle">' +
-            escapeHtml(getBusinessDisplayName()) + ' • Selected Date: ' + escapeHtml(selectedDisplayDate) +
-          '</div>' +
-        '</div>' +
-        '<div class="report-banner-badges">' +
-          '<span class="report-pill green"><span>📅</span> Report Date: ' + escapeHtml(selectedDisplayDate) + '</span>' +
-          '<span class="report-pill"><span>🕒</span> Generated: ' + escapeHtml(formatTimestamp()) + '</span>' +
-        '</div>' +
-      '</div>';
-
-    html +=
-      '<div class="report-kpi-grid">' +
-        '<div class="report-kpi-card green">' +
-          '<div class="report-kpi-header">' +
-            '<span class="report-kpi-label">Product Sales</span>' +
-            '<span class="report-kpi-icon">🍽️</span>' +
-          '</div>' +
-          '<div class="report-kpi-val">' + formatMoney(productSales) + '</div>' +
-          '<div class="report-kpi-sub">' + formatInt(totalProdQty) + ' product units sold</div>' +
-        '</div>' +
-
-        '<div class="report-kpi-card indigo">' +
-          '<div class="report-kpi-header">' +
-            '<span class="report-kpi-label">Modifier Sales</span>' +
-            '<span class="report-kpi-icon">✨</span>' +
-          '</div>' +
-          '<div class="report-kpi-val">' + formatMoney(modifierSales) + '</div>' +
-          '<div class="report-kpi-sub">' + formatInt(totalModQty) + ' modifier selections</div>' +
-        '</div>' +
-
-        '<div class="report-kpi-card purple">' +
-          '<div class="report-kpi-header">' +
-            '<span class="report-kpi-label">Grand Total</span>' +
-            '<span class="report-kpi-icon">💰</span>' +
-          '</div>' +
-          '<div class="report-kpi-val">' + formatMoney(grandTotal) + '</div>' +
-          '<div class="report-kpi-sub">Overall product &amp; modifier sales</div>' +
-        '</div>' +
-      '</div>';
-
-    html += '<div class="pm-report-layout">';
-
-    // Left: Detailed Product & Modifier Breakdown Table
-    html +=
-      '<div class="report-section-card pm-main-table-card">' +
-        '<div class="report-section-head">' +
-          '<h3 class="report-section-title"><span>📋</span> Product and Modifier Breakdown</h3>' +
-          '<span class="report-section-badge">' + escapeHtml(selectedDisplayDate) + '</span>' +
-        '</div>';
-
-    if (!hasRows) {
-      html +=
-        '<div style="padding:48px 20px;text-align:center;">' +
-          '<span style="font-size:38px;">📭</span>' +
-          '<p style="margin-top:12px;font-weight:700;color:#475569;">No Sales Found for ' + escapeHtml(selectedDisplayDate) + '</p>' +
-          '<p style="color:#94a3b8;font-size:13px;">Select another date at the top to view product and modifier sales.</p>' +
-        '</div>';
-    } else {
-      html +=
-        '<table class="report-table">' +
-          '<thead>' +
-            '<tr>' +
-              '<th>Product / Modifier</th>' +
-              '<th class="text-center">Qty</th>' +
-              '<th class="text-right">Amount</th>' +
-            '</tr>' +
-          '</thead>' +
-          '<tbody>' + breakdownRowsHtml + '</tbody>' +
-          '<tfoot class="report-table-footer">' +
-            '<tr>' +
-              '<td>Product Sales</td>' +
-              '<td class="text-center">' + formatInt(totalProdQty) + '</td>' +
-              '<td class="text-right">' + formatMoney(productSales) + '</td>' +
-            '</tr>' +
-            '<tr>' +
-              '<td>Modifier Sales</td>' +
-              '<td class="text-center">' + formatInt(totalModQty) + '</td>' +
-              '<td class="text-right">' + formatMoney(modifierSales) + '</td>' +
-            '</tr>' +
-            '<tr style="background:#ecfdf5;">' +
-              '<td><strong>Grand Total</strong></td>' +
-              '<td class="text-center"></td>' +
-              '<td class="text-right" style="color:#059669;font-size:15px;"><strong>' + formatMoney(grandTotal) + '</strong></td>' +
-            '</tr>' +
-          '</tfoot>' +
-        '</table>';
-    }
-    html += '</div>';
-
-    // Right: Separate Receipt-Style Report Preview
-    var bizAddr = (state.businessInfo && (state.businessInfo.address || state.businessInfo.addr_line1)) || '';
-    var bizPhone = (state.businessInfo && state.businessInfo.phone) || '';
-
-    html +=
-      '<div class="report-section-card pm-receipt-card">' +
-        '<div class="report-section-head pm-receipt-actions">' +
-          '<h3 class="report-section-title"><span>🧾</span> Report Receipt</h3>' +
-          '<button type="button" class="btn btn-secondary" id="inline-print-receipt-btn" style="padding:5px 10px;font-size:12px;">Print Receipt</button>' +
-        '</div>' +
-        '<div style="padding:16px;background:#f8fafc;">' +
-          '<div class="pm-receipt-paper">' +
-            '<div class="pm-receipt-center">' +
-              '<div style="font-size:14px;font-weight:800;">' + escapeHtml(getBusinessDisplayName()) + '</div>' +
-              (bizAddr ? '<div style="font-size:11px;color:#475569;">' + escapeHtml(bizAddr) + '</div>' : '') +
-              (bizPhone ? '<div style="font-size:11px;color:#475569;">Tel: ' + escapeHtml(bizPhone) + '</div>' : '') +
-            '</div>' +
-            '<div class="pm-receipt-divider-double"></div>' +
-            '<div class="pm-receipt-center" style="font-weight:800;font-size:12.5px;">PRODUCT WITH MODIFIER REPORT</div>' +
-            '<div class="pm-receipt-divider"></div>' +
-            '<div class="pm-receipt-meta-row"><span>Report Date:</span><strong>' + escapeHtml(selectedDisplayDate) + '</strong></div>' +
-            '<div class="pm-receipt-meta-row"><span>Generated:</span><span>' + escapeHtml(formatTimestamp()) + '</span></div>' +
-            '<div class="pm-receipt-divider"></div>' +
-            '<table class="pm-receipt-table">' +
-              '<thead>' +
-                '<tr><th>Product / Modifier</th><th class="num">Qty</th><th class="num">Amount</th></tr>' +
-              '</thead>' +
-              '<tbody>' +
-                (hasRows
-                  ? receiptRowsHtml
-                  : '<tr><td colspan="3" style="text-align:center;padding:18px 4px;color:#64748b;">No sales for ' + escapeHtml(selectedDisplayDate) + '</td></tr>') +
-              '</tbody>' +
-            '</table>' +
-            '<div class="pm-receipt-divider"></div>' +
-            '<div class="pm-receipt-summary-row"><span>Product Total</span><span>' + escapeHtml(formatMoneyPdf(productSales)) + '</span></div>' +
-            '<div class="pm-receipt-summary-row"><span>Modifier Total</span><span>' + escapeHtml(formatMoneyPdf(modifierSales)) + '</span></div>' +
-            '<div class="pm-receipt-summary-row grand"><span>GRAND TOTAL</span><span>' + escapeHtml(formatMoneyPdf(grandTotal)) + '</span></div>' +
-            '<div class="pm-receipt-divider-double"></div>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
-
-    html += '</div></div>'; // end grid & container
-    elements.container.innerHTML = html;
-
-    var inlinePrintBtn = document.getElementById('inline-print-receipt-btn');
-    if (inlinePrintBtn) {
-      inlinePrintBtn.addEventListener('click', printProductModifierReceipt);
-    }
-  }
-
-  // ══════════════════════════════════════════════════════════
   //  PDF GENERATION & AUTOMATIC DOWNLOAD
   // ══════════════════════════════════════════════════════════
   function downloadReportPdf() {
@@ -1536,9 +1274,7 @@
       var bizName = getBusinessDisplayName();
       var bizAddr = (state.businessInfo && (state.businessInfo.address || state.businessInfo.addr_line1)) || '';
       var bizPhone = (state.businessInfo && state.businessInfo.phone) || '';
-      var dateLabel = state.reportType === 'product-modifiers'
-        ? formatDisplayDate(state.singleDate)
-        : formatRangeDisplay(state.startDate, state.endDate);
+      var dateLabel = formatRangeDisplay(state.startDate, state.endDate);
       var generatedAt = formatTimestamp();
       var reportTitle = getReportLabel(state.reportType).toUpperCase();
 
@@ -1566,7 +1302,7 @@
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
       doc.setTextColor(100, 116, 139);
-      doc.text((state.reportType === 'product-modifiers' ? 'Report Date: ' : 'Date Period: ') + dateLabel + '   |   Generated: ' + generatedAt, 40, subHeaderY + 18);
+      doc.text('Date Period: ' + dateLabel + '   |   Generated: ' + generatedAt, 40, subHeaderY + 18);
 
       // Horizontal Divider
       var lineY = subHeaderY + 26;
@@ -1590,9 +1326,6 @@
         case 'hourly':
           curY = generateHourlyPdf(doc, state.currentReportData, curY);
           break;
-        case 'product-modifiers':
-          curY = generateProductModifiersPdf(doc, state.currentReportData, curY);
-          break;
       }
 
       // Add Page Numbers on all pages
@@ -1607,9 +1340,7 @@
       }
 
       // Filename
-      var safeName = state.reportType === 'product-modifiers'
-        ? 'product_with_modifier_' + state.singleDate
-        : state.reportType + '_' + state.startDate + (state.startDate !== state.endDate ? '_to_' + state.endDate : '');
+      var safeName = state.reportType + '_' + state.startDate + (state.startDate !== state.endDate ? '_to_' + state.endDate : '');
       var fileName = 'Report_' + safeName + '.pdf';
 
       // Save automatically to Downloads folder
@@ -2061,82 +1792,6 @@
     return doc.lastAutoTable.finalY + 20;
   }
 
-  // ── Helper: Product with Modifier Receipt PDF ──────────────
-  function generateProductModifiersPdf(doc, res, curY) {
-    var normalProds = (res && res.normal_products) || [];
-    var comboProds = (res && res.combo_products) || [];
-    var sum = (res && res.summary) || {};
-    var productSales = parseFloat(sum.product_sales !== undefined ? sum.product_sales : sum.base_products_total) || 0;
-    var modifierSales = parseFloat(sum.modifier_sales !== undefined ? sum.modifier_sales : sum.modifiers_total) || 0;
-    var grandTotal = parseFloat(sum.grand_total !== undefined ? sum.grand_total : (productSales + modifierSales)) || 0;
-
-    var rows = [];
-    normalProds.forEach(function (p) {
-      rows.push([
-        p.product_name,
-        formatInt(p.net_qty),
-        formatMoneyPdf(p.base_net_total),
-      ]);
-      (p.modifiers || []).forEach(function (m) {
-        rows.push([
-          '  -> ' + m.modifier_name,
-          formatInt(m.qty),
-          formatMoneyPdf(m.total),
-        ]);
-      });
-    });
-
-    comboProds.forEach(function (c) {
-      rows.push([
-        '[Combo] ' + c.combo_name,
-        formatInt(c.net_qty),
-        formatMoneyPdf(c.base_net_total),
-      ]);
-      (c.included_items || []).forEach(function (inc) {
-        (inc.modifiers || []).forEach(function (m) {
-          var modTitle = (inc.included_product_name ? inc.included_product_name + ' - ' : '') + m.modifier_name;
-          rows.push([
-            '  -> ' + modTitle,
-            formatInt(m.qty),
-            formatMoneyPdf(m.total),
-          ]);
-        });
-      });
-    });
-
-    doc.autoTable({
-      startY: curY,
-      margin: { left: 40, right: 40 },
-      head: [['Product / Modifier', 'Qty', 'Amount']],
-      body: rows.length > 0 ? rows : [['No sales recorded for selected date', '-', 'Rs 0.00']],
-      theme: 'striped',
-      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 9 },
-      bodyStyles: { fontSize: 8.5 },
-      columnStyles: {
-        1: { halign: 'center' },
-        2: { halign: 'right' },
-      },
-    });
-
-    curY = doc.lastAutoTable.finalY + 14;
-    doc.autoTable({
-      startY: curY,
-      margin: { left: 40, right: 40 },
-      head: [['Summary', 'Amount']],
-      body: [
-        ['Product Total (Product Sales)', formatMoneyPdf(productSales)],
-        ['Modifier Total (Modifier Sales)', formatMoneyPdf(modifierSales)],
-        ['Grand Total', formatMoneyPdf(grandTotal)],
-      ],
-      theme: 'grid',
-      headStyles: { fillColor: [51, 65, 85], textColor: 255, fontSize: 9 },
-      bodyStyles: { fontSize: 9, fontStyle: 'bold' },
-      columnStyles: { 1: { halign: 'right' } },
-    });
-
-    return doc.lastAutoTable.finalY + 20;
-  }
-
   function switchReportType(next) {
     if (!next) return;
     state.reportType = next;
@@ -2149,9 +1804,6 @@
       var todayStr = formatLocalDate(new Date());
       state.hourlyDate = todayStr;
       if (elements.filterSingleDate) elements.filterSingleDate.value = todayStr;
-      syncFilterControlsForReportType();
-      fetchCurrentReport();
-    } else if (next === 'product-modifiers') {
       syncFilterControlsForReportType();
       fetchCurrentReport();
     } else {
@@ -2208,9 +1860,6 @@
         if (state.reportType === 'hourly') {
           state.hourlyDate = picked;
           fetchCurrentReport();
-        } else if (state.reportType === 'product-modifiers') {
-          state.singleDate = picked;
-          fetchCurrentReport();
         }
       });
     }
@@ -2237,10 +1886,6 @@
       });
     }
 
-    if (elements.btnPrintReceipt) {
-      elements.btnPrintReceipt.addEventListener('click', printProductModifierReceipt);
-    }
-
     if (elements.btnDownloadPdf) {
       elements.btnDownloadPdf.addEventListener('click', function () {
         downloadReportPdf();
@@ -2252,7 +1897,6 @@
   function init() {
     applyPreset('today');
     var todayStr = formatLocalDate(new Date());
-    state.singleDate = todayStr;
     state.hourlyDate = todayStr;
     if (elements.filterSingleDate) elements.filterSingleDate.value = todayStr;
     syncFilterControlsForReportType();

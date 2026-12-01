@@ -97,6 +97,7 @@ class BarcodeScannerService extends ChangeNotifier {
   bool _isScanning = false;
   bool _started = false;
   bool _refreshing = false;
+  int _refreshEpoch = 0;
   Timer? _pollTimer;
 
   /// Number of screens currently watching the device list. Polling runs only
@@ -147,6 +148,8 @@ class BarcodeScannerService extends ChangeNotifier {
     _pollTimer?.cancel();
     _pollTimer = null;
     _watchers = 0;
+    _refreshEpoch++;
+    _refreshing = false;
     _resetBuffer();
   }
 
@@ -213,42 +216,115 @@ class BarcodeScannerService extends ChangeNotifier {
 
   // ── Device discovery ────────────────────────────────
 
+  /// Overridable hardware discovery hook for deterministic unit & widget tests.
+  @visibleForTesting
+  Future<List<ScannerDevice>> Function()? detectDevicesOverride;
+
+  /// Clears in-memory discovered/selected device state in unit tests.
+  @visibleForTesting
+  void resetDevicesForTesting() {
+    _refreshEpoch++;
+    _refreshing = false;
+    _devices = const [];
+    _selected = null;
+    detectDevicesOverride = null;
+    notifyListeners();
+  }
+
+  /// Normalizes a scanner's hardware identity so composite HID interfaces or
+  /// USB port/bus changes across reconnects map to the same physical device.
+  static String canonicalDeviceKey(ScannerDevice device) {
+    final upperId = device.id.toUpperCase();
+    final vid = _vidPattern.firstMatch(upperId)?.group(1);
+    final pid = _pidPattern.firstMatch(upperId)?.group(1);
+    final macMatch =
+        RegExp(r'(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}').firstMatch(upperId);
+    final normalizedName = device.name.trim().toLowerCase();
+
+    if (vid != null && pid != null) {
+      return '${device.connectionType.name}|$vid:$pid|$normalizedName';
+    }
+    if (macMatch != null) {
+      return '${device.connectionType.name}|mac:${macMatch.group(0)}';
+    }
+    if (normalizedName.isNotEmpty) {
+      return '${device.connectionType.name}|name:$normalizedName';
+    }
+    return '${device.connectionType.name}|id:${device.id.trim().toLowerCase()}';
+  }
+
+  /// Filters to connected scanners only and removes duplicate entries for the
+  /// same physical device.
+  static List<ScannerDevice> deduplicateConnectedDevices(
+    List<ScannerDevice> raw,
+  ) {
+    final connected = <ScannerDevice>[];
+    final seenKeys = <String>{};
+    for (final device in raw) {
+      if (!device.isConnected) continue;
+      if (seenKeys.add(canonicalDeviceKey(device))) {
+        connected.add(device);
+      }
+    }
+    return connected;
+  }
+
   /// Re-reads the scanners the operating system currently has.
   ///
-  /// The previously selected device is kept in the list even when it is gone
-  /// from the bus, flagged Disconnected. Dropping it would empty the screen the
-  /// moment a scanner is unplugged and quietly lose the till's configuration —
-  /// the operator needs to see *that* their scanner is missing, which is the
-  /// whole point of a status column.
+  /// Displays only connected scanners and deduplicates entries across
+  /// interfaces or reconnects. When a previously selected scanner disconnects
+  /// and reconnects, its existing selection record is updated cleanly without
+  /// keeping stale disconnected or duplicate entries in [devices].
   Future<void> refreshDevices() async {
     if (_refreshing) return;
     _refreshing = true;
+    final epoch = ++_refreshEpoch;
     try {
-      final detected = await _detectDevices();
+      final rawDetected = detectDevicesOverride != null
+          ? await detectDevicesOverride!()
+          : await _detectDevices();
+
+      if (epoch != _refreshEpoch) return;
+
+      final connected = deduplicateConnectedDevices(rawDetected);
 
       final selected = _selected;
-      final merged = <ScannerDevice>[...detected];
-
+      var selectedChanged = false;
       if (selected != null) {
-        final live = detected.where((d) => d.id == selected.id).firstOrNull;
+        final selectedKey = canonicalDeviceKey(selected);
+        final live = connected.where((d) => d.id == selected.id).firstOrNull ??
+            connected
+                .where((d) => canonicalDeviceKey(d) == selectedKey)
+                .firstOrNull;
         if (live == null) {
-          merged.add(selected.asDisconnected());
-          _selected = selected.asDisconnected();
+          final disconnected = selected.asDisconnected();
+          selectedChanged = _selected != disconnected || selected.isConnected;
+          _selected = disconnected;
         } else {
-          // Keep the selection's own copy in step, so a screen reading
-          // `selectedDevice.isConnected` never disagrees with the list.
+          final idChanged = live.id != selected.id;
+          selectedChanged = _selected != live || !selected.isConnected;
           _selected = live;
+          if (idChanged) {
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              if (epoch != _refreshEpoch) return;
+              await prefs.setString(
+                  _prefsSelectedKey, jsonEncode(live.toJson()));
+            } catch (_) {}
+          }
         }
       }
 
-      if (!listEquals(merged, _devices)) {
-        _devices = merged;
-        notifyListeners();
-      } else if (selected != null) {
+      if (epoch != _refreshEpoch) return;
+
+      if (!listEquals(connected, _devices) || selectedChanged) {
+        _devices = connected;
         notifyListeners();
       }
     } finally {
-      _refreshing = false;
+      if (epoch == _refreshEpoch) {
+        _refreshing = false;
+      }
     }
   }
 

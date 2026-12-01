@@ -49,7 +49,10 @@ class DineInKitchenAutoPrint {
     // (kitchen tickets are sent round-by-round during Kitchen In).
     if (event.isCompleted) return;
 
-    if (!await PrinterService.instance.hasKitchenPrinter()) return;
+    if (!await PrinterService.instance.hasKitchenPrinter() &&
+        !await PrinterService.instance.hasActiveUsbLabelPrinter()) {
+      return;
+    }
 
     final orderId = event.orderId;
     if (orderId <= 0 || !_inFlight.add(orderId)) return;

@@ -19,9 +19,9 @@ import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/report_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
-import 'package:flutter_frontend/widgets/date_range_picker_popup.dart';
 import 'package:flutter_frontend/widgets/thermal_receipt_preview.dart';
 
 const _testUser = UserModel(
@@ -228,43 +228,6 @@ Map<String, dynamic> _sampleHourlyPayload() {
   };
 }
 
-Map<String, dynamic> _sampleProductModifiersPayload([String? reqDate]) {
-  final today = reqDate ?? ReportService.formatLocalDate(DateTime.now());
-  return {
-    'success': true,
-    'date': today,
-    'startDate': today,
-    'endDate': today,
-    'normal_products': [
-      {
-        'product_id': 1,
-        'product_name': 'Product A',
-        'net_qty': 5,
-        'base_net_total': 500.0,
-        'modifiers': [
-          {'modifier_name': 'Modifier A1', 'qty': 3, 'total': 60.0},
-          {'modifier_name': 'Modifier A2', 'qty': 2, 'total': 40.0},
-        ],
-      },
-      {
-        'product_id': 2,
-        'product_name': 'Product B',
-        'net_qty': 3,
-        'base_net_total': 300.0,
-        'modifiers': [
-          {'modifier_name': 'Modifier B1', 'qty': 3, 'total': 45.0},
-        ],
-      },
-    ],
-    'combo_products': const [],
-    'summary': {
-      'product_sales': 800.0,
-      'modifier_sales': 145.0,
-      'grand_total': 945.0,
-    },
-  };
-}
-
 void _installMockClients({
   required List<String> recordedRequests,
   bool includeProductCategoriesLong = false,
@@ -303,10 +266,6 @@ void _installMockClients({
     }
     if (req.url.path == '/api/reports/category') {
       return http.Response(jsonEncode(_sampleProductPayload()), 200);
-    }
-    if (req.url.path == '/api/reports/product-modifiers') {
-      final d = req.url.queryParameters['date'];
-      return http.Response(jsonEncode(_sampleProductModifiersPayload(d)), 200);
     }
     if (req.url.path == '/api/terminals') {
       return http.Response(
@@ -881,39 +840,6 @@ void main() {
       expect(find.textContaining('Sub Total'), findsOneWidget);
       expect(find.textContaining('Rs 1840.00'), findsOneWidget);
       expect(requests, contains('GET /api/reports/category'));
-
-      // Switch to Product with Modifier Report
-      await tester.tap(find.text('Product with Modifier Report').first);
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('PRODUCT WITH MODIFIER'), findsOneWidget);
-      expect(find.textContaining('Product A'), findsOneWidget);
-      expect(find.textContaining('Modifier A1'), findsOneWidget);
-      expect(find.textContaining('Rs 800.00'), findsOneWidget);
-      expect(find.textContaining('Rs 145.00'), findsOneWidget);
-      expect(find.textContaining('Rs 945.00'), findsOneWidget);
-      expect(requests, contains('GET /api/reports/product-modifiers'));
-
-      // Single-date selector in Product with Modifier Report opens 'Select Date'
-      final dateTrigger = find.byKey(const ValueKey('reports_date_range_selector'));
-      expect(dateTrigger, findsOneWidget);
-      await tester.tap(dateTrigger);
-      await tester.pumpAndSettle();
-
-      expect(find.byType(Dialog), findsOneWidget);
-      expect(find.byType(CompactDateRangePickerPopup), findsOneWidget);
-      expect(find.text('Select Date'), findsOneWidget);
-      expect(find.text('Yesterday'), findsOneWidget);
-
-      // Select Yesterday & Apply -> refreshes report exclusively for selected date
-      await tester.tap(find.text('Yesterday'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Apply'));
-      await tester.pumpAndSettle();
-      expect(
-        requests.where((r) => r == 'GET /api/reports/product-modifiers').length,
-        2,
-      );
     });
 
     testWidgets('Print Report respects PrintGate on Sub terminal and reports missing printer cleanly on Primary', (tester) async {
@@ -1081,7 +1007,6 @@ void main() {
           'Product Report',
           'Category Report',
           'Hourly Report',
-          'Product with Modifier Report',
         ];
 
         for (final section in sections) {
@@ -1125,6 +1050,119 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.widgetWithText(ElevatedButton, 'Print Report'), findsOneWidget);
         }
+      },
+    );
+
+    testWidgets(
+      'removes Product with Modifier Report and toggles modifier breakdown exclusively inside Product Report receipt',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1366, 900);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final payloadWithModifiers = {
+          'success': true,
+          'date': ReportService.formatLocalDate(DateTime.now()),
+          'categories': [
+            {
+              'category_name': 'Pizza',
+              'total_qty': 2,
+              'total_refund_qty': 0,
+              'total_net_qty': 2,
+              'total_amount': 800.0,
+              'products': [
+                {
+                  'product_id': 11,
+                  'product_name': 'Margherita',
+                  'qty_sold': 2,
+                  'refund_qty': 0,
+                  'net_qty': 2,
+                  'net_amount': 800.0,
+                  'base_net_amount': 700.0,
+                  'modifiers': [
+                    {
+                      'modifier_name': 'Extra Cheese',
+                      'qty_sold': 5,
+                      'net_qty': 5,
+                      'net_amount': 100.0,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          'summary': {
+            'total_categories': 1,
+            'total_products': 1,
+            'total_qty': 2,
+            'total_refund_qty': 0,
+            'total_net_qty': 2,
+            'total_product_sales': 800.0,
+          },
+        };
+
+        final client = MockClient((req) async {
+          if (req.url.path == '/api/reports/today') {
+            return http.Response(jsonEncode(_sampleTodaysPayload()), 200);
+          }
+          if (req.url.path == '/api/reports/products' ||
+              req.url.path == '/api/reports/category') {
+            return http.Response(jsonEncode(payloadWithModifiers), 200);
+          }
+          if (req.url.path == '/api/reports/hourly') {
+            return http.Response(jsonEncode(_sampleHourlyPayload()), 200);
+          }
+          return http.Response('{"success":true}', 200);
+        });
+        ReportService.instance.client = client;
+
+        await SettingsService.instance.setOrderReceiptDisplaySettings(
+          showUserName: false,
+          showUserRole: false,
+          showCustomerName: false,
+          showProductWithModifier: false,
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(body: ReportsScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Product with Modifier Report option is completely removed
+        expect(find.text('Product with Modifier Report'), findsNothing);
+
+        // Open Product Report with toggle OFF -> combined entry only
+        await tester.tap(find.text('Product Report').first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Margherita'), findsOneWidget);
+        expect(find.textContaining('Rs 800.00'), findsWidgets);
+        expect(find.textContaining('Extra Cheese'), findsNothing);
+        expect(find.textContaining('Rs 700.00'), findsNothing);
+
+        // Enable Product with Modifier setting -> preview updates automatically
+        await SettingsService.instance.setOrderReceiptDisplaySettings(
+          showUserName: false,
+          showUserRole: false,
+          showCustomerName: false,
+          showProductWithModifier: true,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Rs 700.00'), findsOneWidget);
+        expect(find.textContaining('> Extra Cheese'), findsOneWidget);
+        expect(find.textContaining('Rs 100.00'), findsOneWidget);
+        expect(find.textContaining('Rs 800.00'), findsWidgets);
+
+        // Category Report remains completely untouched
+        await tester.tap(find.text('Category Report').first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('CATEGORY REPORT'), findsOneWidget);
+        expect(find.textContaining('Extra Cheese'), findsNothing);
+        expect(find.textContaining('Rs 700.00'), findsNothing);
+        expect(find.textContaining('Rs 800.00'), findsWidgets);
       },
     );
   });

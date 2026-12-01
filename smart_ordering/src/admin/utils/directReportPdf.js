@@ -341,55 +341,12 @@ function renderHourlyPdfSections(doc, reportData) {
   });
 }
 
-function renderProductModifiersPdfSections(doc, reportData) {
-  const normalProds = reportData.normal_products || [];
-  const comboProds = reportData.combo_products || [];
-  const sum = reportData.summary || {};
-  const productSales = parseFloat(sum.product_sales ?? sum.base_products_total) || 0;
-  const modifierSales = parseFloat(sum.modifier_sales ?? sum.modifiers_total) || 0;
-  const grandTotal = parseFloat(sum.grand_total ?? productSales + modifierSales) || 0;
-
-  const rows = [];
-  for (const p of normalProds) {
-    rows.push([p.product_name, fmtIntPdf(p.net_qty), fmtMoneyPdf(p.base_net_total)]);
-    for (const m of p.modifiers || []) {
-      rows.push([`  -> ${m.modifier_name}`, fmtIntPdf(m.qty), fmtMoneyPdf(m.total)]);
-    }
-  }
-  for (const c of comboProds) {
-    rows.push([`[Combo] ${c.combo_name}`, fmtIntPdf(c.net_qty), fmtMoneyPdf(c.base_net_total)]);
-    for (const inc of c.included_items || []) {
-      for (const m of inc.modifiers || []) {
-        const title = `${inc.included_product_name ? `${inc.included_product_name} - ` : ''}${m.modifier_name}`;
-        rows.push([`  -> ${title}`, fmtIntPdf(m.qty), fmtMoneyPdf(m.total)]);
-      }
-    }
-  }
-  doc.autoTable({
-    startY: 78,
-    margin: { left: 40, right: 40 },
-    head: [['Product / Modifier', 'Qty', 'Amount']],
-    body: rows.length ? rows : [['No sales recorded for selected date', '-', fmtMoneyPdf(0)]],
-  });
-  doc.autoTable({
-    startY: nextTableY(doc, 120),
-    margin: { left: 40, right: 40 },
-    head: [['Summary', 'Amount']],
-    body: [
-      ['Product Total (Product Sales)', fmtMoneyPdf(productSales)],
-      ['Modifier Total (Modifier Sales)', fmtMoneyPdf(modifierSales)],
-      ['Grand Total', fmtMoneyPdf(grandTotal)],
-    ],
-  });
-}
-
 export function buildAndDownloadDirectPdf({
   reportType,
   reportData,
   bizDisplayName,
   startDate,
   endDate,
-  selectedDate,
   activeRangeLabel,
   generatedByName,
 }) {
@@ -402,7 +359,6 @@ export function buildAndDownloadDirectPdf({
     products: 'PRODUCT REPORT',
     category: 'CATEGORY REPORT',
     hourly: 'HOURLY REPORT',
-    'product-modifiers': 'PRODUCT WITH MODIFIER REPORT',
   };
   const reportTitleText = titleMap[reportType] || `${reportType.toUpperCase()} REPORT`;
 
@@ -415,7 +371,7 @@ export function buildAndDownloadDirectPdf({
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `${reportTitleText} | ${reportType === 'product-modifiers' ? 'Report Date' : 'Date'}: ${activeRangeLabel} | By: ${generatedByName || 'Admin'}`,
+    `${reportTitleText} | Date: ${activeRangeLabel} | By: ${generatedByName || 'Admin'}`,
     40,
     55
   );
@@ -428,16 +384,12 @@ export function buildAndDownloadDirectPdf({
     renderCategoryPdfSections(doc, reportData);
   } else if (reportType === 'hourly') {
     renderHourlyPdfSections(doc, reportData);
-  } else if (reportType === 'product-modifiers') {
-    renderProductModifiersPdfSections(doc, reportData);
   }
 
   const filename =
-    reportType === 'product-modifiers'
-      ? `Report_product_with_modifier_${selectedDate}.pdf`
-      : startDate === endDate
-        ? `Report_${reportType}_${startDate}.pdf`
-        : `Report_${reportType}_${startDate}_to_${endDate}.pdf`;
+    startDate === endDate
+      ? `Report_${reportType}_${startDate}.pdf`
+      : `Report_${reportType}_${startDate}_to_${endDate}.pdf`;
 
   doc.save(filename);
 }

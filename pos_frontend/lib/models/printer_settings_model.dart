@@ -4,6 +4,103 @@ import '../constants/app_constants.dart';
 import 'printer_group_model.dart';
 import 'receipt_routing_model.dart';
 
+/// Label sticker dimension preset with explicit separate width and height in mm
+/// for USB Label Printers.
+class UsbLabelSize {
+  final String key;
+  final String name;
+  final int widthMm;
+  final int heightMm;
+
+  const UsbLabelSize({
+    required this.key,
+    required this.name,
+    required this.widthMm,
+    required this.heightMm,
+  });
+
+  static const UsbLabelSize standard = UsbLabelSize(
+    key: 'standard',
+    name: 'Standard',
+    widthMm: 40,
+    heightMm: 30,
+  );
+
+  static const UsbLabelSize compact = UsbLabelSize(
+    key: 'compact',
+    name: 'Compact',
+    widthMm: 38,
+    heightMm: 25,
+  );
+
+  static const UsbLabelSize wide = UsbLabelSize(
+    key: 'wide',
+    name: 'Wide',
+    widthMm: 50,
+    heightMm: 25,
+  );
+
+  static const UsbLabelSize large = UsbLabelSize(
+    key: 'large',
+    name: 'Large',
+    widthMm: 50,
+    heightMm: 30,
+  );
+
+  static const List<UsbLabelSize> presets = [
+    standard,
+    compact,
+    wide,
+    large,
+  ];
+
+  static UsbLabelSize byKey(String? rawKey) {
+    final k = (rawKey ?? '').trim().toLowerCase();
+    for (final preset in presets) {
+      if (preset.key == k) return preset;
+    }
+    return standard;
+  }
+
+  static UsbLabelSize resolve({
+    String? key,
+    int? widthMm,
+    int? heightMm,
+  }) {
+    if (key != null && key.trim().isNotEmpty) {
+      final preset = byKey(key);
+      if (widthMm != null &&
+          widthMm > 0 &&
+          heightMm != null &&
+          heightMm > 0) {
+        return UsbLabelSize(
+          key: preset.key,
+          name: preset.name,
+          widthMm: widthMm,
+          heightMm: heightMm,
+        );
+      }
+      return preset;
+    }
+    if (widthMm != null && widthMm > 0 && heightMm != null && heightMm > 0) {
+      for (final preset in presets) {
+        if (preset.widthMm == widthMm && preset.heightMm == heightMm) {
+          return preset;
+        }
+      }
+      return UsbLabelSize(
+        key: standard.key,
+        name: '$widthMm×${heightMm}mm',
+        widthMm: widthMm,
+        heightMm: heightMm,
+      );
+    }
+    return standard;
+  }
+
+  String get dimensionsLabel => '$widthMm × $heightMm mm';
+}
+
 /// Dart mirror of the Electron `printer_settings` table row.
 ///
 /// Field names are kept snake_case in JSON so the persisted shape matches the
@@ -53,6 +150,32 @@ class PrinterSettings {
   /// print on this machine.
   final bool printReports;
 
+  /// USB-only **Label Printer** ON/OFF toggle (`true` = ON, `false` = OFF).
+  ///
+  /// - **ON (`true`):** USB printer acts as a regular receipt printer (Order
+  ///   Receipts, Kitchen Receipts, Reports).
+  /// - **OFF (`false`):** USB printer acts exclusively as a 30 × 50 mm Label
+  ///   Printer (prints individual product labels only — never Order Receipts,
+  ///   Kitchen Receipts, Void Tickets, or Reports).
+  ///
+  /// Strictly scoped to `connectionType == 'usb'`; LAN printers ignore this
+  /// completely and are never affected.
+  final bool labelPrinterToggle;
+
+  /// Command language emitted when [isUsbLabelPrinterMode] is true:
+  /// `'tspl'` (default for gap sticker printers) or `'escpos'`.
+  final String labelProtocol;
+
+  /// Selected barcode/label sticker size preset key (`'standard'` | `'compact'` | `'wide'` | `'large'`)
+  /// for USB printers in Label Printer mode.
+  final String labelSize;
+
+  /// Separate label width in millimeters (e.g. `40`, `38`, `50`).
+  final int labelWidthMm;
+
+  /// Separate label height in millimeters (e.g. `30`, `25`).
+  final int labelHeightMm;
+
   /// Linked Printer Group(s) for category-based or product-based kitchen routing.
   ///
   /// [printerGroups] holds all assigned groups (supporting multi-group
@@ -87,6 +210,11 @@ class PrinterSettings {
     this.orderReceiptEnabled = true,
     this.kitchenReceiptEnabled = true,
     this.printReports = false,
+    this.labelPrinterToggle = true,
+    this.labelProtocol = 'tspl',
+    this.labelSize = 'standard',
+    this.labelWidthMm = 40,
+    this.labelHeightMm = 30,
     this.printerGroups = const [],
     this.printerGroupId,
     this.printerGroupName,
@@ -140,16 +268,39 @@ class PrinterSettings {
         ReceiptRole.kitchenReceipt => kitchenReceiptEnabled,
       };
 
+  bool get isUsb => connectionType.trim().toLowerCase() == 'usb';
+
+  bool get isLan => connectionType.trim().toLowerCase() == 'lan';
+
+  /// True ONLY when this is a USB printer and its **Label Printer** toggle is OFF.
+  ///
+  /// When true, this printer produces 30 × 50 mm individual product labels only
+  /// and is excluded from Order Receipts, Kitchen Receipts, Void Tickets, and Reports.
+  /// LAN printers always return `false`.
+  bool get isUsbLabelPrinterMode => isUsb && !labelPrinterToggle;
+
+  /// True when this is a USB printer with its Label Printer toggle ON
+  /// (operating as a regular receipt printer).
+  bool get isUsbReceiptPrinterMode => isUsb && labelPrinterToggle;
+
+  /// Effective label dimension preset (`widthMm × heightMm`) for USB Label Printers.
+  UsbLabelSize get resolvedLabelSize => UsbLabelSize.resolve(
+        key: labelSize,
+        widthMm: labelWidthMm,
+        heightMm: labelHeightMm,
+      );
+
   /// Whether paper will actually come out of this machine for [role].
   ///
-  /// A printer switched off as a device prints nothing regardless of its
-  /// receipt toggles, so [isEnabled] gates both of them here rather than in
-  /// each caller — forgetting it in one place is how a disabled printer would
-  /// still be handed jobs.
-  bool printsNow(ReceiptRole role) => isEnabled && prints(role);
+  /// A printer switched off as a device (or a USB printer switched to Label
+  /// Printer mode) prints no Order or Kitchen receipts regardless of its receipt
+  /// toggles.
+  bool printsNow(ReceiptRole role) =>
+      isEnabled && !isUsbLabelPrinterMode && prints(role);
 
   /// Whether paper will actually come out of this machine for reports.
-  bool get printsReportsNow => isEnabled && printReports;
+  bool get printsReportsNow =>
+      isEnabled && !isUsbLabelPrinterMode && printReports;
 
   /// Flips one receipt type, leaving the other exactly as it was.
   PrinterSettings withRole(ReceiptRole role, bool enabled) => switch (role) {
@@ -232,11 +383,27 @@ class PrinterSettings {
     final resolvedGroups = orderedIds.map((id) => groupMap[id]!).toList();
     final primary = resolvedGroups.isNotEmpty ? resolvedGroups.first : null;
 
+    final rawConnectionType = j['connection_type'] as String? ?? 'usb';
+    final isUsbConn = rawConnectionType.trim().toLowerCase() == 'usb';
+    final parsedLabelWidth = j['label_width_mm'] != null
+        ? AppConstants.parseInt(j['label_width_mm'])
+        : null;
+    final parsedLabelHeight = j['label_height_mm'] != null
+        ? AppConstants.parseInt(j['label_height_mm'])
+        : null;
+    final resolvedUsbLabelSize = isUsbConn
+        ? UsbLabelSize.resolve(
+            key: j['label_size'] as String?,
+            widthMm: parsedLabelWidth,
+            heightMm: parsedLabelHeight,
+          )
+        : UsbLabelSize.standard;
+
     return PrinterSettings(
       id: AppConstants.parseInt(j['id']),
       businessName: j['business_name'] as String? ?? '',
       printerName: j['printer_name'] as String? ?? '',
-      connectionType: j['connection_type'] as String? ?? 'usb',
+      connectionType: rawConnectionType,
       usbDeviceKey: j['usb_device_key'] as String?,
       ipAddress: j['ip_address'] as String?,
       port: j['port'] != null ? AppConstants.parseInt(j['port']) : null,
@@ -259,6 +426,15 @@ class PrinterSettings {
           : _truthy(j['order_receipt_enabled']),
       kitchenReceiptEnabled: _legacyKitchenFlag(j),
       printReports: _truthy(j['print_reports']),
+      labelPrinterToggle: !isUsbConn || j['label_printer_toggle'] == null
+          ? true
+          : _truthy(j['label_printer_toggle']),
+      labelProtocol: isUsbConn
+          ? _normalizeLabelProtocol(j['label_protocol'])
+          : 'tspl',
+      labelSize: resolvedUsbLabelSize.key,
+      labelWidthMm: resolvedUsbLabelSize.widthMm,
+      labelHeightMm: resolvedUsbLabelSize.heightMm,
       printerGroups: resolvedGroups,
       printerGroupId: primary?.id,
       printerGroupName: primary != null
@@ -351,6 +527,13 @@ class PrinterSettings {
       'order_receipt_enabled': orderReceiptEnabled ? 1 : 0,
       'kitchen_receipt_enabled': kitchenReceiptEnabled ? 1 : 0,
       'print_reports': printReports ? 1 : 0,
+      if (isUsb) ...{
+        'label_printer_toggle': labelPrinterToggle ? 1 : 0,
+        'label_protocol': _normalizeLabelProtocol(labelProtocol),
+        'label_size': resolvedLabelSize.key,
+        'label_width_mm': resolvedLabelSize.widthMm,
+        'label_height_mm': resolvedLabelSize.heightMm,
+      },
       'printer_group_id': primary?.id ?? printerGroupId,
       'printer_group_name': (primary?.name.isNotEmpty == true)
           ? primary!.name
@@ -385,6 +568,11 @@ class PrinterSettings {
     bool? orderReceiptEnabled,
     bool? kitchenReceiptEnabled,
     bool? printReports,
+    bool? labelPrinterToggle,
+    String? labelProtocol,
+    String? labelSize,
+    int? labelWidthMm,
+    int? labelHeightMm,
     List<PrinterGroupModel>? printerGroups,
     int? printerGroupId,
     String? printerGroupName,
@@ -462,11 +650,23 @@ class PrinterSettings {
       nextProdNames = this.productNames;
     }
 
+    final nextConnectionType = connectionType ?? this.connectionType;
+    final isNextUsb = nextConnectionType.trim().toLowerCase() == 'usb';
+    final nextLabelSize = isNextUsb
+        ? UsbLabelSize.resolve(
+            key: labelSize ?? this.labelSize,
+            widthMm: labelWidthMm ??
+                (labelSize != null ? null : this.labelWidthMm),
+            heightMm: labelHeightMm ??
+                (labelSize != null ? null : this.labelHeightMm),
+          )
+        : UsbLabelSize.standard;
+
     return PrinterSettings(
       id: id ?? this.id,
       businessName: businessName ?? this.businessName,
       printerName: printerName ?? this.printerName,
-      connectionType: connectionType ?? this.connectionType,
+      connectionType: nextConnectionType,
       usbDeviceKey: usbDeviceKey ?? this.usbDeviceKey,
       ipAddress: ipAddress ?? this.ipAddress,
       port: port ?? this.port,
@@ -483,6 +683,14 @@ class PrinterSettings {
       kitchenReceiptEnabled:
           kitchenReceiptEnabled ?? this.kitchenReceiptEnabled,
       printReports: printReports ?? this.printReports,
+      labelPrinterToggle:
+          isNextUsb ? (labelPrinterToggle ?? this.labelPrinterToggle) : true,
+      labelProtocol: isNextUsb
+          ? _normalizeLabelProtocol(labelProtocol ?? this.labelProtocol)
+          : 'tspl',
+      labelSize: nextLabelSize.key,
+      labelWidthMm: nextLabelSize.widthMm,
+      labelHeightMm: nextLabelSize.heightMm,
       printerGroups: nextGroups,
       printerGroupId: nextPrimaryId,
       printerGroupName: nextPrimaryName,
@@ -492,6 +700,11 @@ class PrinterSettings {
       categoryNames: nextCatNames,
       productNames: nextProdNames,
     );
+  }
+
+  static String _normalizeLabelProtocol(dynamic raw) {
+    final v = (raw ?? '').toString().trim().toLowerCase();
+    return v == 'escpos' ? 'escpos' : 'tspl';
   }
 
   static bool _truthy(dynamic v) {

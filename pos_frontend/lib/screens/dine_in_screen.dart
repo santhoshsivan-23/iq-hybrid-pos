@@ -2538,6 +2538,8 @@ class _DineInScreenState extends State<DineInScreen>
           orderType: OrderService.typeDineIn,
           tableName: table.tableName,
           pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          customerName: cartState.customerName,
+          customerPhone: cartState.customerPhone,
           paymentMethod: selectedPaymentMethod,
           splitPayments: splitPayments,
           pointsEarned: previewPointsEarned,

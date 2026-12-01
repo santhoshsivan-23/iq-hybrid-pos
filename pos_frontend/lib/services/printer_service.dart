@@ -15,11 +15,13 @@ import '../models/receipt_routing_model.dart';
 import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../printing/inbuilt_printer.dart';
+import '../printing/label_printer_commands.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
+import 'settings_service.dart';
 import 'upload_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -33,6 +35,9 @@ import 'upload_service.dart';
 class PrinterService {
   PrinterService._();
   static final PrinterService instance = PrinterService._();
+
+  /// Incremented whenever printer configurations change locally or via sync.
+  final ValueNotifier<int> printersRevision = ValueNotifier<int>(0);
 
   static const String _prefsKey = 'printer_settings';
   static const String _prefsNextIdKey = 'printer_settings_next_id';
@@ -60,10 +65,29 @@ class PrinterService {
     _cachedPrinterGroups = const [];
   }
 
+  /// Tracks printed individual-label quantities per order key in memory so
+  /// completing a Quick Sale / Dine-In order (which fires both kitchen and
+  /// customer receipt pipelines) does not duplicate 30 × 50 mm labels.
+  final Map<String, Map<String, int>> _printedOrderLabelCounts = {};
+
+  /// Clears label deduplication memory for one order (e.g. intentional manual
+  /// reprint from Sales History) or clears all when [orderNumber] is null.
+  void clearOrderLabelHistory([String? orderNumber]) {
+    if (orderNumber == null) {
+      _printedOrderLabelCounts.clear();
+      return;
+    }
+    final key = orderNumber.trim().toLowerCase();
+    if (key.isNotEmpty) {
+      _printedOrderLabelCounts.remove(key);
+    }
+  }
+
   /// Clears runtime caches when ending or switching a POS user session.
   void clearSessionCache() {
     _cachedPrinterGroups = const [];
     _migration = null;
+    _printedOrderLabelCounts.clear();
   }
 
   /// Fetches printer groups from `/api/printer-groups`.
@@ -496,6 +520,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         await PrinterSqlite.instance.saveLanPrinter(p);
       }
     }
+    printersRevision.value++;
   }
 
   Future<int> _nextId() async {
@@ -770,6 +795,35 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return const [];
   }
 
+  /// Finds an already-configured USB printer matching the same device key or name.
+  ///
+  /// Strictly scoped to `connectionType == 'usb'` — LAN printers are never checked.
+  Future<PrinterSettings?> findDuplicateUsbPrinter({
+    String? usbDeviceKey,
+    required String printerName,
+    int? excludeId,
+  }) async {
+    final printers = await _readAll();
+    final candKey = (usbDeviceKey ?? printerName).trim().toLowerCase();
+    final candName = printerName.trim().toLowerCase();
+
+    for (final p in printers) {
+      if (!p.isUsb) continue;
+      if (excludeId != null && p.id == excludeId) continue;
+
+      final existingKey = (p.usbDeviceKey ?? p.printerName).trim().toLowerCase();
+      final existingName = p.printerName.trim().toLowerCase();
+
+      if ((candKey.isNotEmpty &&
+              (candKey == existingKey || candKey == existingName)) ||
+          (candName.isNotEmpty &&
+              (candName == existingKey || candName == existingName))) {
+        return p;
+      }
+    }
+    return null;
+  }
+
   /// `printers:create`
   Future<PrintResult> create({
     String? businessName,
@@ -786,6 +840,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine4,
     String? phoneNumber,
     bool? printReports,
+    bool? labelPrinterToggle,
+    String? labelProtocol,
+    String? labelSize,
+    int? labelWidthMm,
+    int? labelHeightMm,
     List<PrinterGroupModel>? printerGroups,
     int? printerGroupId,
     String? printerGroupName,
@@ -799,6 +858,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return const PrintResult(
           success: false, error: 'Printer name is required.');
     }
+    final isUsbConn = connectionType.trim().toLowerCase() == 'usb';
     if (connectionType == 'lan' &&
         ((ipAddress == null || ipAddress.isEmpty) ||
             port == null ||
@@ -806,6 +866,20 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return const PrintResult(
           success: false,
           error: 'IP address and port are required for LAN printers.');
+    }
+
+    if (isUsbConn) {
+      final duplicate = await findDuplicateUsbPrinter(
+        usbDeviceKey: usbDeviceKey,
+        printerName: printerName,
+      );
+      if (duplicate != null) {
+        return PrintResult(
+          success: false,
+          error:
+              'USB printer "${duplicate.printerName}" is already added. Duplicate USB printers are not allowed.',
+        );
+      }
     }
 
     try {
@@ -823,6 +897,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       );
       final primaryGroup =
           assignedGroups.isNotEmpty ? assignedGroups.first : null;
+      final resolvedUsbLabelSize = isUsbConn
+          ? UsbLabelSize.resolve(
+              key: labelSize,
+              widthMm: labelWidthMm,
+              heightMm: labelHeightMm,
+            )
+          : UsbLabelSize.standard;
 
       final newPrinter = PrinterSettings(
         id: await _nextId(),
@@ -842,6 +923,14 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         isDefault: false,
         isEnabled: true,
         printReports: printReports ?? false,
+        labelPrinterToggle:
+            isUsbConn ? (labelPrinterToggle ?? true) : true,
+        labelProtocol: isUsbConn
+            ? UsbLabelProtocol.normalize(labelProtocol)
+            : UsbLabelProtocol.tspl,
+        labelSize: resolvedUsbLabelSize.key,
+        labelWidthMm: resolvedUsbLabelSize.widthMm,
+        labelHeightMm: resolvedUsbLabelSize.heightMm,
         printerGroups: assignedGroups,
         printerGroupId: primaryGroup?.id,
         printerGroupName: primaryGroup?.name,
@@ -880,6 +969,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     String? addrLine4,
     String? phoneNumber,
     bool? printReports,
+    bool? labelPrinterToggle,
+    String? labelProtocol,
+    String? labelSize,
+    int? labelWidthMm,
+    int? labelHeightMm,
     List<PrinterGroupModel>? printerGroups,
     int? printerGroupId,
     String? printerGroupName,
@@ -893,6 +987,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return const PrintResult(
           success: false, error: 'Printer name is required.');
     }
+    final isUsbConn = connectionType.trim().toLowerCase() == 'usb';
     if (connectionType == 'lan' &&
         ((ipAddress == null || ipAddress.isEmpty) ||
             port == null ||
@@ -900,6 +995,21 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return const PrintResult(
           success: false,
           error: 'IP address and port are required for LAN printers.');
+    }
+
+    if (isUsbConn) {
+      final duplicate = await findDuplicateUsbPrinter(
+        usbDeviceKey: usbDeviceKey,
+        printerName: printerName,
+        excludeId: id,
+      );
+      if (duplicate != null) {
+        return PrintResult(
+          success: false,
+          error:
+              'USB printer "${duplicate.printerName}" is already added. Duplicate USB printers are not allowed.',
+        );
+      }
     }
 
     // Same four shapes as on create — null, a store-logos filename, an
@@ -932,6 +1042,16 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     final primaryGroup =
         assignedGroups.isNotEmpty ? assignedGroups.first : null;
 
+    final nextLabelSize = isUsbConn
+        ? UsbLabelSize.resolve(
+            key: labelSize ?? printers[idx].labelSize,
+            widthMm: labelWidthMm ??
+                (labelSize != null ? null : printers[idx].labelWidthMm),
+            heightMm: labelHeightMm ??
+                (labelSize != null ? null : printers[idx].labelHeightMm),
+          )
+        : UsbLabelSize.standard;
+
     // Rebuilt rather than copied: every nullable column must be able to go
     // back to null (switching LAN → USB, removing a logo, clearing an
     // address line), which `copyWith`'s null-coalescing cannot express.
@@ -957,6 +1077,16 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       orderReceiptEnabled: printers[idx].orderReceiptEnabled,
       kitchenReceiptEnabled: printers[idx].kitchenReceiptEnabled,
       printReports: printReports ?? printers[idx].printReports,
+      labelPrinterToggle: isUsbConn
+          ? (labelPrinterToggle ?? printers[idx].labelPrinterToggle)
+          : true,
+      labelProtocol: isUsbConn
+          ? UsbLabelProtocol.normalize(
+              labelProtocol ?? printers[idx].labelProtocol)
+          : UsbLabelProtocol.tspl,
+      labelSize: nextLabelSize.key,
+      labelWidthMm: nextLabelSize.widthMm,
+      labelHeightMm: nextLabelSize.heightMm,
       printerGroups: assignedGroups,
       printerGroupId: primaryGroup?.id,
       printerGroupName: primaryGroup?.name,
@@ -1102,6 +1232,104 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     return const PrintResult(success: true);
   }
 
+  /// Toggles the USB **Label Printer** operating mode (USB printers only).
+  ///
+  /// - [regularReceiptMode] = `true` (Toggle ON): regular Order & Kitchen receipts.
+  /// - [regularReceiptMode] = `false` (Toggle OFF): 30 × 50 mm Label Printer only.
+  ///
+  /// Strictly rejects/ignores LAN printers so LAN printer behavior and server
+  /// sync are never touched.
+  Future<PrintResult> toggleUsbLabelPrinter(
+    int id,
+    bool regularReceiptMode,
+  ) async {
+    final printers = await _readAll();
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+    if (!printers[idx].isUsb) {
+      return const PrintResult(
+        success: false,
+        error: 'Label Printer mode is available for USB printers only.',
+      );
+    }
+
+    printers[idx] = printers[idx].copyWith(
+      labelPrinterToggle: regularReceiptMode,
+    );
+    await _writeAll(printers);
+    return const PrintResult(success: true);
+  }
+
+  /// Updates the wire protocol (`'tspl'` or `'escpos'`) for a USB label printer.
+  Future<PrintResult> setUsbLabelProtocol(int id, String protocol) async {
+    final printers = await _readAll();
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+    if (!printers[idx].isUsb) {
+      return const PrintResult(
+        success: false,
+        error: 'Label protocol is available for USB printers only.',
+      );
+    }
+
+    printers[idx] = printers[idx].copyWith(
+      labelProtocol: UsbLabelProtocol.normalize(protocol),
+    );
+    await _writeAll(printers);
+    return const PrintResult(success: true);
+  }
+
+  /// Updates the sticker size preset & separate width/height (in mm) for one USB printer.
+  ///
+  /// Strictly scoped to USB printers; refuses LAN printers without modification.
+  Future<PrintResult> setUsbLabelSize(
+    int id,
+    String sizeKey, {
+    int? widthMm,
+    int? heightMm,
+  }) async {
+    final printers = await _readAll();
+    final idx = printers.indexWhere((p) => p.id == id);
+    if (idx < 0) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+    if (!printers[idx].isUsb) {
+      return const PrintResult(
+        success: false,
+        error: 'Label size is available for USB printers only.',
+      );
+    }
+
+    final resolved = UsbLabelSize.resolve(
+      key: sizeKey,
+      widthMm: widthMm,
+      heightMm: heightMm,
+    );
+    printers[idx] = printers[idx].copyWith(
+      labelSize: resolved.key,
+      labelWidthMm: resolved.widthMm,
+      labelHeightMm: resolved.heightMm,
+    );
+    await _writeAll(printers);
+    return const PrintResult(success: true);
+  }
+
+  /// All enabled USB printers currently switched to Label Printer mode (Toggle OFF).
+  Future<List<PrinterSettings>> activeUsbLabelPrinters() async {
+    final printers = await list();
+    return printers
+        .where((p) => p.isEnabled && p.isUsbLabelPrinterMode)
+        .toList();
+  }
+
+  /// Whether at least one enabled USB printer is operating as a 30 × 50 mm Label Printer.
+  Future<bool> hasActiveUsbLabelPrinter() async =>
+      (await activeUsbLabelPrinters()).isNotEmpty;
+
   // ── RECEIPT ROLES ─────────────────────────────────────────────
   //
   // Which printers take which document. Every printer answers for itself, so
@@ -1156,7 +1384,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return 'No printers are set up.';
     }
 
-    final inactive = printers.where((p) => p.prints(role)).toList();
+    final inactive = printers
+        .where((p) => !p.isUsbLabelPrinterMode && p.prints(role))
+        .toList();
     if (inactive.isNotEmpty) {
       return 'Off — ${inactive.map((p) => p.printerName).join(', ')} '
           '${inactive.length == 1 ? 'is' : 'are'} inactive.';
@@ -1229,6 +1459,14 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   Future<void> Function(PrinterSettings printer, ReceiptData receiptData)?
       sendReceiptOverride;
 
+  /// Optional test seam to intercept dispatched 30 × 50 mm USB product label payloads.
+  @visibleForTesting
+  Future<void> Function(
+    PrinterSettings printer,
+    ReceiptData receiptData,
+    Uint8List labelBytes,
+  )? sendLabelOverride;
+
   /// Loads cached printer groups from SharedPreferences if memory cache is empty.
   Future<void> _ensurePrinterGroupsLoadedFromPrefs() async {
     if (_cachedPrinterGroups.isNotEmpty) return;
@@ -1251,6 +1489,12 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     PrinterSettings printer,
     ReceiptData receiptData,
   ) async {
+    // Defense in depth: a USB printer in Label Printer mode must NEVER receive
+    // regular Order Receipts, Kitchen Receipts, or Void Tickets.
+    if (printer.isUsbLabelPrinterMode) {
+      return;
+    }
+
     final payload = receiptData.copyWith(paperSize: printer.paperSize);
 
     if (sendReceiptOverride != null) {
@@ -1272,12 +1516,25 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 
+  Future<void> _sendRawLabelBytes(
+    PrinterSettings printer,
+    ReceiptData labelReceipt,
+    Uint8List labelBytes,
+  ) async {
+    if (sendLabelOverride != null) {
+      await sendLabelOverride!(printer, labelReceipt, labelBytes);
+      return;
+    }
+    await sendRawToUsb(
+      deviceName: printer.usbDeviceKey ?? printer.printerName,
+      bytes: labelBytes,
+    );
+  }
+
   /// `printers:testPrint` — prints a fixed sample to one printer.
   ///
-  /// [document] chooses which sample. Testing a kitchen printer with a customer
-  /// receipt proves the cable and nothing else: the two layouts differ in
-  /// character size and column widths, and a pass printer that mangles the
-  /// double-width dish lines would pass a receipt test cleanly.
+  /// When a USB printer is in Label Printer mode (`isUsbLabelPrinterMode`),
+  /// automatically sends a 30 × 50 mm sample product label instead of a receipt.
   Future<PrintResult> testPrint(
     int id, {
     PrintDocument document = PrintDocument.receipt,
@@ -1285,6 +1542,10 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     final printer = await getById(id);
     if (printer == null) {
       return const PrintResult(success: false, error: 'Printer not found.');
+    }
+
+    if (printer.isUsbLabelPrinterMode) {
+      return testPrintLabel(id);
     }
 
     final isKitchen = document == PrintDocument.kitchenTicket;
@@ -1341,6 +1602,205 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return PrintResult(
           success: false, error: 'Test print failed: ${_message(err)}');
     }
+  }
+
+  /// Sends a single sample 30 × 50 mm product label to one USB printer.
+  Future<PrintResult> testPrintLabel(int id) async {
+    final printer = await getById(id);
+    if (printer == null) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+    if (!printer.isUsb) {
+      return const PrintResult(
+        success: false,
+        error: 'Label printing is supported on USB printers only.',
+      );
+    }
+
+    final sampleReceipt = buildSampleProductLabelReceipt(printer);
+    final labels = buildProductLabelsFromReceipt(sampleReceipt);
+    final size = printer.resolvedLabelSize;
+    final bytes = buildProductLabelsBytes(
+      labels,
+      protocol: printer.labelProtocol,
+      widthMm: size.widthMm,
+      heightMm: size.heightMm,
+    );
+
+    try {
+      await _sendRawLabelBytes(printer, sampleReceipt, bytes);
+      return PrintResult(success: true, printerName: printer.printerName);
+    } catch (err) {
+      return PrintResult(
+        success: false,
+        error: 'Test label print failed: ${_message(err)}',
+      );
+    }
+  }
+
+  /// Prints individual 30 × 50 mm product labels exclusively to enabled USB
+  /// printers in Label Printer mode (`isUsbLabelPrinterMode == true`).
+  ///
+  /// Never prints to LAN printers, built-in receipt printers, or USB printers
+  /// with Label Printer toggle ON (regular receipt mode).
+  Future<PrintResult> printProductLabels(
+    ReceiptData receiptData, {
+    bool forceReprint = false,
+    bool isIncrementalDelta = false,
+  }) async {
+    if (isRefundReceiptData(receiptData)) {
+      return const PrintResult(success: false, error: 'No printable label items.');
+    }
+
+    final labelPrinters = await activeUsbLabelPrinters();
+    if (labelPrinters.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'No USB Label Printer is currently active.',
+      );
+    }
+
+    final resolved = _selectUnprintedLabelItems(
+      receiptData,
+      forceReprint: forceReprint,
+      isIncrementalDelta: isIncrementalDelta,
+    );
+    if (resolved.items.isEmpty) {
+      return const PrintResult(
+        success: true,
+        printerName: 'Already labeled',
+      );
+    }
+
+    final labelPayload = receiptData.copyWith(
+      items: resolved.items,
+      document: PrintDocument.receipt,
+    );
+    final labels = buildProductLabelsFromReceipt(labelPayload);
+    if (labels.isEmpty) {
+      return const PrintResult(success: false, error: 'No product labels to print.');
+    }
+
+    final printed = <String>[];
+    final failures = <String>[];
+
+    for (final printer in labelPrinters) {
+      try {
+        final effectivePayload = labelPayload.businessName?.trim().isNotEmpty == true
+            ? labelPayload
+            : labelPayload.copyWith(businessName: printer.businessName);
+        final effectiveLabels = buildProductLabelsFromReceipt(effectivePayload);
+        final size = printer.resolvedLabelSize;
+        final bytes = buildProductLabelsBytes(
+          effectiveLabels,
+          protocol: printer.labelProtocol,
+          widthMm: size.widthMm,
+          heightMm: size.heightMm,
+        );
+        if (bytes.isEmpty) continue;
+        await _sendRawLabelBytes(printer, effectivePayload, bytes);
+        printed.add(printer.printerName);
+      } catch (err) {
+        failures.add('${printer.printerName}: ${_message(err)}');
+      }
+    }
+
+    if (printed.isNotEmpty) {
+      resolved.commit();
+      return PrintResult(
+        success: true,
+        printerName: printed.join(', '),
+        error: failures.isEmpty ? null : 'Failed on: ${failures.join('; ')}',
+      );
+    }
+
+    return PrintResult(
+      success: false,
+      error: failures.isNotEmpty
+          ? 'Label printing failed on ${failures.join('; ')}'
+          : 'No product labels printed.',
+    );
+  }
+
+  ({List<ReceiptItem> items, VoidCallback commit}) _selectUnprintedLabelItems(
+    ReceiptData receiptData, {
+    required bool forceReprint,
+    required bool isIncrementalDelta,
+  }) {
+    final activeItems = extractNonRefundedItems(receiptData.items);
+    if (activeItems.isEmpty) {
+      return (items: const [], commit: () {});
+    }
+
+    final orderKey = (receiptData.order.orderNumber ?? '').trim().toLowerCase();
+    if (forceReprint ||
+        orderKey.isEmpty ||
+        orderKey == 'test-0001' ||
+        orderKey == 'test-01') {
+      return (items: activeItems, commit: () {});
+    }
+
+    final existing = Map<String, int>.from(
+      _printedOrderLabelCounts[orderKey] ?? const {},
+    );
+    final selected = <ReceiptItem>[];
+
+    if (isIncrementalDelta) {
+      for (final item in activeItems) {
+        selected.add(item);
+        final ikey = _labelItemKey(item);
+        existing[ikey] = (existing[ikey] ?? 0) + item.quantity;
+      }
+    } else {
+      final seenSnapshot = <String, int>{};
+      for (final item in activeItems) {
+        final ikey = _labelItemKey(item);
+        final prevSnapshotTotal = seenSnapshot[ikey] ?? 0;
+        final nextSnapshotTotal = prevSnapshotTotal + item.quantity;
+        seenSnapshot[ikey] = nextSnapshotTotal;
+
+        final alreadyPrinted = existing[ikey] ?? 0;
+        if (nextSnapshotTotal <= alreadyPrinted) {
+          continue;
+        }
+
+        final deltaQty = nextSnapshotTotal -
+            (alreadyPrinted > prevSnapshotTotal
+                ? alreadyPrinted
+                : prevSnapshotTotal);
+        if (deltaQty <= 0) continue;
+
+        final unitPrice =
+            item.quantity > 0 ? (item.lineTotal / item.quantity) : 0.0;
+        selected.add(
+          deltaQty == item.quantity
+              ? item
+              : item.copyWith(
+                  quantity: deltaQty,
+                  lineTotal: unitPrice * deltaQty,
+                ),
+        );
+        existing[ikey] = nextSnapshotTotal;
+      }
+    }
+
+    return (
+      items: selected,
+      commit: () {
+        if (_printedOrderLabelCounts.length >= 200 &&
+            !_printedOrderLabelCounts.containsKey(orderKey)) {
+          _printedOrderLabelCounts.remove(_printedOrderLabelCounts.keys.first);
+        }
+        _printedOrderLabelCounts[orderKey] = existing;
+      },
+    );
+  }
+
+  static String _labelItemKey(ReceiptItem item) {
+    final combos = item.comboItems.map((c) => c.name.trim()).join(',');
+    final mods = item.selectedModifiers.map((m) => m.name.trim()).join(',');
+    final raw = item.rawSubLines.map((r) => r.trim()).join(',');
+    return '${item.productId ?? 0}|${item.name.trim().toLowerCase()}|$combos|$mods|$raw';
   }
 
   /// `printers:printReceipt` — sends a job to every printer set to take its
@@ -1440,6 +1900,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       document: base.document,
       voidedItems: base.voidedItems,
       kitchenAmendment: base.kitchenAmendment,
+      showUserNameOnReceipt: base.showUserNameOnReceipt,
+      showUserRoleOnReceipt: base.showUserRoleOnReceipt,
+      showCustomerDetailsOnReceipt: base.showCustomerDetailsOnReceipt,
+      receiptUserName: base.receiptUserName,
+      receiptUserRole: base.receiptUserRole,
     );
   }
 
@@ -1494,15 +1959,76 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     }
   }
 
+  Future<PrintResult?> _dispatchUsbLabelsIfActive(
+    ReceiptData receiptData, {
+    bool isIncrementalDelta = false,
+  }) async {
+    if (isRefundReceiptData(receiptData)) return null;
+    final hasLabel = await hasActiveUsbLabelPrinter();
+    if (!hasLabel) return null;
+    return printProductLabels(
+      receiptData,
+      isIncrementalDelta: isIncrementalDelta,
+    );
+  }
+
+  Future<ReceiptData> _resolveOrderReceiptDisplay(ReceiptData base) async {
+    final needsCfg = base.showUserNameOnReceipt == null ||
+        base.showUserRoleOnReceipt == null ||
+        base.showCustomerDetailsOnReceipt == null;
+    final cfg = needsCfg
+        ? await SettingsService.instance.getOrderReceiptDisplaySettings()
+        : null;
+
+    final showUserName = base.showUserNameOnReceipt ?? cfg!.showUserName;
+    final showUserRole = showUserName &&
+        (base.showUserRoleOnReceipt ?? cfg!.effectiveShowUserRole);
+    final showCustomer =
+        base.showCustomerDetailsOnReceipt ?? cfg!.showCustomerName;
+
+    String? userName = base.receiptUserName;
+    String? userRole = base.receiptUserRole;
+    if (showUserName &&
+        ((userName == null || userName.trim().isEmpty) ||
+            (showUserRole && (userRole == null || userRole.trim().isEmpty)))) {
+      final user = await AuthService.instance.getStoredUser();
+      if (user != null) {
+        if (userName == null || userName.trim().isEmpty) {
+          userName = user.username.trim().isNotEmpty
+              ? user.username.trim()
+              : user.ownerName.trim();
+        }
+        if (userRole == null || userRole.trim().isEmpty) {
+          userRole = user.role.trim();
+        }
+      }
+    }
+
+    return base.copyWith(
+      showUserNameOnReceipt: showUserName,
+      showUserRoleOnReceipt: showUserRole,
+      showCustomerDetailsOnReceipt: showCustomer,
+      receiptUserName: userName,
+      receiptUserRole: userRole,
+    );
+  }
+
   /// The customer's copy, to every printer with Order Receipt switched on
-  /// plus an active built-in thermal printer (SUNMI, iMin, PAX) when present.
+  /// plus an active built-in thermal printer (SUNMI, iMin, PAX) when present,
+  /// and individual 30 × 50 mm product labels on any active USB Label Printer.
   Future<PrintResult> printOrderReceipt(ReceiptData receiptData) async {
-    final base = receiptData.copyWith(document: PrintDocument.receipt);
+    final base = await _resolveOrderReceiptDisplay(
+      receiptData.copyWith(document: PrintDocument.receipt),
+    );
     final orderPrinters = await printersForRole(ReceiptRole.orderReceipt);
     final inbuiltActive =
         await InbuiltPrinterManager.instance.shouldPrintOrderReceipt();
 
     if (orderPrinters.isEmpty && !inbuiltActive) {
+      final labelResult = await _dispatchUsbLabelsIfActive(base);
+      if (labelResult != null) {
+        return labelResult;
+      }
       return PrintResult(
         success: false,
         error: await describeRole(ReceiptRole.orderReceipt),
@@ -1511,7 +2037,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
     // Preserve exact legacy return path when no built-in printer is active.
     if (!inbuiltActive) {
-      return _printForRole(ReceiptRole.orderReceipt, base);
+      final roleRes = await _printForRole(ReceiptRole.orderReceipt, base);
+      await _dispatchUsbLabelsIfActive(base);
+      return roleRes;
     }
 
     final printed = <String>[];
@@ -1548,6 +2076,8 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       }
     }
 
+    await _dispatchUsbLabelsIfActive(base);
+
     if (printed.isEmpty) {
       return PrintResult(
         success: false,
@@ -1564,12 +2094,34 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
-  /// The kitchen's copy, to every printer with Kitchen Receipt switched on.
-  Future<PrintResult> printKitchenReceipt(ReceiptData receiptData) {
-    return _printForRole(
-      ReceiptRole.kitchenReceipt,
-      receiptData.copyWith(document: PrintDocument.kitchenTicket),
+  /// The kitchen's copy, to every printer with Kitchen Receipt switched on,
+  /// plus individual 30 × 50 mm product labels on any active USB Label Printer.
+  Future<PrintResult> printKitchenReceipt(
+    ReceiptData receiptData, {
+    bool isIncrementalDelta = false,
+  }) async {
+    final kitchenPayload =
+        receiptData.copyWith(document: PrintDocument.kitchenTicket);
+    final kitchenPrinters = await printersForRole(ReceiptRole.kitchenReceipt);
+
+    PrintResult? kitchenResult;
+    if (kitchenPrinters.isNotEmpty) {
+      kitchenResult =
+          await _printForRole(ReceiptRole.kitchenReceipt, kitchenPayload);
+    }
+
+    final labelResult = await _dispatchUsbLabelsIfActive(
+      receiptData,
+      isIncrementalDelta: isIncrementalDelta,
     );
+
+    if (kitchenResult != null) {
+      return kitchenResult;
+    }
+    if (labelResult != null) {
+      return labelResult;
+    }
+    return _printForRole(ReceiptRole.kitchenReceipt, kitchenPayload);
   }
 
   /// Filters [items] against a single [PrinterGroupModel] rule.
@@ -1659,6 +2211,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       voidedItems: voidedItems,
       kitchenAmendment: base.kitchenAmendment,
       printerGroupName: printerGroupName,
+      showUserNameOnReceipt: base.showUserNameOnReceipt,
+      showUserRoleOnReceipt: base.showUserRoleOnReceipt,
+      showCustomerDetailsOnReceipt: base.showCustomerDetailsOnReceipt,
+      receiptUserName: base.receiptUserName,
+      receiptUserRole: base.receiptUserRole,
     );
   }
 
@@ -1683,7 +2240,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     if (targetMap.isEmpty) {
       final allPrinters = await list();
       for (final p in allPrinters) {
-        if (p.isEnabled) {
+        if (p.isEnabled && !p.isUsbLabelPrinterMode) {
           targetMap[p.id] = p;
         }
       }
@@ -1949,7 +2506,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     final printers = await printersForRole(role);
     final targetPrinters = printers.isNotEmpty
         ? printers
-        : (await list()).where((p) => p.isEnabled).toList();
+        : (await list())
+            .where((p) => p.isEnabled && !p.isUsbLabelPrinterMode)
+            .toList();
 
     if (targetPrinters.isEmpty) {
       return const PrintResult(
@@ -2008,7 +2567,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   }) async {
     final allPrinters = await list();
     final eligiblePrinters = allPrinters.where((p) {
-      if (!p.isEnabled || !p.printReports) return false;
+      if (!p.isEnabled || p.isUsbLabelPrinterMode || !p.printReports) {
+        return false;
+      }
       if (p.connectionType == 'lan') {
         return p.ipAddress != null && p.ipAddress!.trim().isNotEmpty;
       }
@@ -2074,7 +2635,9 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     final printers = await printersForRole(ReceiptRole.orderReceipt);
     final targetPrinters = printers.isNotEmpty
         ? printers
-        : (await list()).where((p) => p.isEnabled).toList();
+        : (await list())
+            .where((p) => p.isEnabled && !p.isUsbLabelPrinterMode)
+            .toList();
 
     if (targetPrinters.isEmpty) {
       return const PrintResult(

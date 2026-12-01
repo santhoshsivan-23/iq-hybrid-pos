@@ -515,15 +515,11 @@ async function main() {
       "Today's Report must not include product_modifier_breakdown inside its summary"
     );
 
-    const pmReportBeforeRes = await runCall(reportController.getProductWithModifierReport, {
-      query: { date: todayStr },
+    const prodBeforeRes = await runCall(reportController.getProductReport, {
+      query: { startDate: todayStr, endDate: todayStr },
     });
-    assert.strictEqual(pmReportBeforeRes.statusCode, 200);
-    const pmBefore = pmReportBeforeRes.data.breakdown;
-    assert(pmBefore, 'Product with Modifier Report must include breakdown');
-    approxEq(pmReportBeforeRes.data.summary.product_sales, 45.0, 'Base products total ($10*2 + $10*1 + $15*1)');
-    approxEq(pmReportBeforeRes.data.summary.modifier_sales, 25.0, 'Modifiers total ($14 + $6 + $5)');
-    approxEq(pmReportBeforeRes.data.summary.grand_total, 70.0, 'Grand total ($45 + $25)');
+    assert.strictEqual(prodBeforeRes.statusCode, 200);
+    assert.strictEqual(prodBeforeRes.data.success, true);
 
     // Create Modifier Set 2 ("Premium Toppings" with Bacon $5.00), assign ONLY Product 1 to Set 2,
     // and UNLINK Product 1 from Modifier Set 1!
@@ -602,32 +598,22 @@ async function main() {
       'Historical Kitchen Ticket must retain Extra Cheese'
     );
 
-    // Confirm Today's Report still excludes breakdown AND Product with Modifier Report STILL equals snapshot BEFORE catalog mutations!
+    // Confirm Today's Report still excludes breakdown AND Product Report preserves net_qty/net_amount after catalog mutations
     const reportAfterRes = await runCall(reportController.getTodaysReport, {
       query: { date: todayStr },
     });
     assert.strictEqual(reportAfterRes.statusCode, 200);
     assert.strictEqual(reportAfterRes.data.summary.product_modifier_breakdown, undefined);
 
-    const pmReportAfterRes = await runCall(reportController.getProductWithModifierReport, {
-      query: { date: todayStr },
+    const prodAfterRes = await runCall(reportController.getProductReport, {
+      query: { startDate: todayStr, endDate: todayStr },
     });
-    assert.strictEqual(pmReportAfterRes.statusCode, 200);
-    const pmAfter = pmReportAfterRes.data.breakdown;
+    assert.strictEqual(prodAfterRes.statusCode, 200);
     assert.deepStrictEqual(
-      pmAfter,
-      pmBefore,
-      'Product with Modifier Report MUST remain 100% immutable after modifier/set edits/unlinks/deletions!'
+      prodAfterRes.data,
+      prodBeforeRes.data,
+      'Product Report MUST remain 100% immutable after modifier/set edits/unlinks/deletions!'
     );
-
-    // Confirm another date returns 0 sales (strict date filtering)
-    const emptyDateRes = await runCall(reportController.getProductWithModifierReport, {
-      query: { date: '2020-01-01' },
-    });
-    assert.strictEqual(emptyDateRes.statusCode, 200);
-    assert.strictEqual(emptyDateRes.data.normal_products.length, 0);
-    assert.strictEqual(emptyDateRes.data.combo_products.length, 0);
-    assert.strictEqual(emptyDateRes.data.summary.grand_total, 0);
 
     console.log('\n🎉 ALL MODIFIER SETS, COMBO MODIFIERS, SYNC & HISTORICAL IMMUTABILITY E2E TESTS PASSED!');
   } finally {

@@ -1358,13 +1358,6 @@ async function buildTodaysProductModifierBreakdown(
   };
 }
 
-/**
- * Alias for the dedicated Product with Modifier Report dataset builder.
- */
-async function buildProductWithModifierReport(runner = db, businessId, startDt, endDt) {
-  return buildTodaysProductModifierBreakdown(runner, businessId, startDt, endDt, {});
-}
-
 module.exports = {
   roundMoney,
   normalizeStatus,
@@ -1382,5 +1375,4 @@ module.exports = {
   persistOrderItemModifiers,
   attachOrderItemModifiersAndCombos,
   buildTodaysProductModifierBreakdown,
-  buildProductWithModifierReport,
 };

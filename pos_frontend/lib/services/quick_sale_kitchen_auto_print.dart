@@ -53,7 +53,10 @@ class QuickSaleKitchenAutoPrint {
     // If this order was completed on Primary POS via local screen UI, skip.
     if (ReceiptAutoPrint.instance.isAlreadyPrinted(event.orderId)) return;
 
-    if (!await PrinterService.instance.hasKitchenPrinter()) return;
+    if (!await PrinterService.instance.hasKitchenPrinter() &&
+        !await PrinterService.instance.hasActiveUsbLabelPrinter()) {
+      return;
+    }
 
     final orderId = event.orderId;
     if (orderId <= 0 || !_inFlight.add(orderId)) return;

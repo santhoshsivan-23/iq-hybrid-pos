@@ -7,8 +7,10 @@ import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
+import '../services/auth_service.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
 import '../utils/currency.dart';
 import '../utils/refund_calculator.dart';
@@ -101,6 +103,10 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
 
   PrinterSettings? _defaultPrinter;
   Uint8List? _logoBytes;
+  OrderReceiptDisplaySettings _receiptDisplay =
+      const OrderReceiptDisplaySettings();
+  String? _loggedInUserName;
+  String? _loggedInUserRole;
 
   @override
   void initState() {
@@ -154,7 +160,32 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
     }
   }
 
+  Future<void> _loadDisplayMetadata() async {
+    final displaySettings =
+        await SettingsService.instance.getOrderReceiptDisplaySettings();
+    String? userName;
+    String? userRole;
+    if (displaySettings.showUserName) {
+      final user = await AuthService.instance.getStoredUser();
+      if (user != null) {
+        userName = user.username.trim().isNotEmpty
+            ? user.username.trim()
+            : user.ownerName.trim();
+        userRole = user.role.trim();
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _receiptDisplay = displaySettings;
+      _loggedInUserName = userName;
+      _loggedInUserRole = userRole;
+    });
+  }
+
   Future<void> _run() async {
+    await _loadDisplayMetadata();
+    if (!mounted) return;
+
     if (!PrintGate.allowed ||
         !TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
       if (mounted) {
@@ -187,6 +218,11 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
         order: currentOrder,
         items: currentItems,
         paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
+        showUserNameOnReceipt: _receiptDisplay.showUserName,
+        showUserRoleOnReceipt: _receiptDisplay.effectiveShowUserRole,
+        showCustomerDetailsOnReceipt: _receiptDisplay.showCustomerName,
+        receiptUserName: _loggedInUserName,
+        receiptUserRole: _loggedInUserRole,
       );
 
       final result = await PrinterService.instance.printReceipt(receipt);
@@ -261,6 +297,22 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
     final taxVal = order?.taxAmount ?? 0;
     final discVal = order?.discount ?? 0;
     final displayItems = order != null ? ReceiptData.partitionItemsForDisplay(items) : const <ReceiptItem>[];
+    final previewReceiptData = order == null
+        ? null
+        : ReceiptData(
+            order: order,
+            items: items,
+            showUserNameOnReceipt: _receiptDisplay.showUserName,
+            showUserRoleOnReceipt: _receiptDisplay.effectiveShowUserRole,
+            showCustomerDetailsOnReceipt: _receiptDisplay.showCustomerName,
+            receiptUserName: _loggedInUserName,
+            receiptUserRole: _loggedInUserRole,
+          );
+    final previewUserLine =
+        previewReceiptData != null ? formatReceiptUserLine(previewReceiptData) : null;
+    final previewCustomerLines = previewReceiptData != null
+        ? formatReceiptCustomerLines(previewReceiptData)
+        : const <String>[];
 
     return Dialog(
       backgroundColor: Colors.white,
@@ -449,6 +501,28 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                                 color: Colors.black87)),
 
                       _sep(),
+
+                      if (previewUserLine != null) ...[
+                        Text(
+                          previewUserLine,
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black87,
+                          ),
+                        ),
+                      ],
+                      for (final custLine in previewCustomerLines)
+                        Text(
+                          custLine,
+                          textAlign: TextAlign.left,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w500,
+                            color: Colors.black87,
+                          ),
+                        ),
 
                       // Date & time
                       Row(

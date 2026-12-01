@@ -43,13 +43,6 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   // Editable in-memory table instances for the current floor
   List<TableModel> _tables = [];
   int? _selectedTableId;
-  int? _movableTableId;
-  int? _draggingTableId;
-  Offset _dragStartPointerGlobal = Offset.zero;
-  double _dragStartTableX = 0;
-  double _dragStartTableY = 0;
-  double _dragCurrentTableX = 0;
-  double _dragCurrentTableY = 0;
 
   // Toolbar settings
   bool _snapToGrid = true;
@@ -62,8 +55,6 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   late final TextEditingController _hController;
   late final TextEditingController _xController;
   late final TextEditingController _yController;
-
-  final TransformationController _transController = TransformationController();
 
   @override
   void initState() {
@@ -81,7 +72,6 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     _hController.dispose();
     _xController.dispose();
     _yController.dispose();
-    _transController.dispose();
     super.dispose();
   }
 
@@ -304,107 +294,6 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     }
   }
 
-  // ── Long-Press Drag & Drop (Movable Table Repositioning) ─────
-  void _startLongPressDrag(TableModel table, LongPressStartDetails details) {
-    _selectFpTable(table.id);
-    setState(() {
-      _movableTableId = table.id;
-      _draggingTableId = table.id;
-      _dragStartPointerGlobal = details.globalPosition;
-      _dragStartTableX = table.positionX;
-      _dragStartTableY = table.positionY;
-      _dragCurrentTableX = table.positionX;
-      _dragCurrentTableY = table.positionY;
-    });
-  }
-
-  void _updateLongPressDrag(TableModel table, LongPressMoveUpdateDetails details) {
-    if (_draggingTableId != table.id) return;
-
-    final double scale = _transController.value.getMaxScaleOnAxis();
-    final double safeScale = scale > 0.05 ? scale : 1.0;
-
-    final double deltaX = (details.globalPosition.dx - _dragStartPointerGlobal.dx) / safeScale;
-    final double deltaY = (details.globalPosition.dy - _dragStartPointerGlobal.dy) / safeScale;
-
-    double newX = _dragStartTableX + deltaX;
-    double newY = _dragStartTableY + deltaY;
-
-    if (_snapToGrid) {
-      newX = (newX / _gridSize).round() * _gridSize;
-      newY = (newY / _gridSize).round() * _gridSize;
-    }
-
-    newX = newX.clamp(0.0, math.max(0.0, _canvasWidth - table.width));
-    newY = newY.clamp(0.0, math.max(0.0, _canvasHeight - table.height));
-
-    if (newX != table.positionX || newY != table.positionY) {
-      _updateTable(table.copyWith(positionX: newX, positionY: newY));
-    }
-  }
-
-  void _endLongPressDrag(TableModel table, LongPressEndDetails details) {
-    setState(() {
-      _draggingTableId = null;
-    });
-  }
-
-  // ── Movable Pan Drag Handlers ────────────────────────────────
-  void _handleMovablePanStart(TableModel table, DragStartDetails details) {
-    if (_movableTableId != table.id) return;
-    _selectFpTable(table.id);
-    setState(() {
-      _draggingTableId = table.id;
-      _dragStartPointerGlobal = details.globalPosition;
-      _dragStartTableX = table.positionX;
-      _dragStartTableY = table.positionY;
-      _dragCurrentTableX = table.positionX;
-      _dragCurrentTableY = table.positionY;
-    });
-  }
-
-  void _handleMovablePanUpdate(TableModel table, DragUpdateDetails details) {
-    if (_movableTableId != table.id || _draggingTableId != table.id) return;
-
-    final double scale = _transController.value.getMaxScaleOnAxis();
-    final double safeScale = scale > 0.05 ? scale : 1.0;
-
-    _dragCurrentTableX += details.delta.dx / safeScale;
-    _dragCurrentTableY += details.delta.dy / safeScale;
-
-    double newX = _dragCurrentTableX;
-    double newY = _dragCurrentTableY;
-
-    if (_snapToGrid) {
-      newX = (newX / _gridSize).round() * _gridSize;
-      newY = (newY / _gridSize).round() * _gridSize;
-    }
-
-    newX = newX.clamp(0.0, math.max(0.0, _canvasWidth - table.width));
-    newY = newY.clamp(0.0, math.max(0.0, _canvasHeight - table.height));
-
-    if (newX != table.positionX || newY != table.positionY) {
-      _updateTable(table.copyWith(positionX: newX, positionY: newY));
-    }
-  }
-
-  void _handleMovablePanEnd(TableModel table, DragEndDetails details) {
-    setState(() {
-      _draggingTableId = null;
-    });
-  }
-
-  // ── Canvas Zoom Controls ────────────────────────────────────
-  void _zoomCanvas(double factor) {
-    final matrix = _transController.value.clone();
-    matrix.scaleByDouble(factor, factor, 1.0, 1.0);
-    _transController.value = matrix;
-  }
-
-  void _resetCanvasView() {
-    _transController.value = Matrix4.identity();
-  }
-
   // ── Inspector Input Handlers ────────────────────────────────
   void _handleInspectorShapeChange(String newShape) {
     final t = _selectedTable;
@@ -546,154 +435,150 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   // ── Top Bar ─────────────────────────────────────────────────
   Widget _buildTopAppBar() {
     return Container(
-      height: 58,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0), width: 1)),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minWidth: MediaQuery.of(context).size.width - 32),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Back button
-                  InkWell(
-                    onTap: () => Navigator.of(context).pop(false),
+              // Back button
+              InkWell(
+                onTap: () => Navigator.of(context).pop(false),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.arrow_back_rounded, size: 16, color: Color(0xFF334155)),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Back to Settings',
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF334155),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
                   ),
-                  const SizedBox(width: 16),
-
-                  // Title
-                  Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('📐', style: TextStyle(fontSize: 18)),
-                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_back_rounded, size: 16, color: Color(0xFF334155)),
+                      const SizedBox(width: 6),
                       Text(
-                        'Floor Plan Editor',
+                        'Back to Settings',
                         style: GoogleFonts.inter(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posTextDark,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF334155),
                         ),
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-              const SizedBox(width: 24),
+              const SizedBox(width: 14),
+
+              // Title
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Floor Selector Dropdown
-                  if (_floors.isNotEmpty) ...[
-                    Text(
-                      'Floor:',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextMedium,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      height: 38,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<int>(
-                          value: _currentFloorId,
-                          icon: const Icon(Icons.arrow_drop_down_rounded, color: Color(0xFF64748B)),
-                          items: _floors.map((f) {
-                            return DropdownMenuItem<int>(
-                              value: f.id,
-                              child: Text(
-                                f.name,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppConstants.posTextDark,
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                          onChanged: (id) {
-                            if (id != null && id != _currentFloorId) {
-                              _switchFloor(id);
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                  ],
-
-                  // Save Button
-                  ElevatedButton.icon(
-                    onPressed: _isSaving ? null : _saveFloorPlan,
-                    icon: _isSaving
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                            ),
-                          )
-                        : const Icon(Icons.save_rounded, size: 16, color: Colors.white),
-                    label: Text(
-                      _isSaving ? 'Saving…' : 'Save Floor Plan',
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppConstants.posGreen,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  const Text('📐', style: TextStyle(fontSize: 18)),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Floor Plan Editor',
+                    style: GoogleFonts.inter(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
                     ),
                   ),
                 ],
               ),
             ],
           ),
-        ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Floor Selector Dropdown
+              if (_floors.isNotEmpty) ...[
+                Text(
+                  'Floor:',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: _currentFloorId,
+                      icon: const Icon(Icons.arrow_drop_down_rounded, color: Color(0xFF64748B)),
+                      items: _floors.map((f) {
+                        return DropdownMenuItem<int>(
+                          value: f.id,
+                          child: Text(
+                            f.name,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (id) {
+                        if (id != null && id != _currentFloorId) {
+                          _switchFloor(id);
+                        }
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+              ],
+
+              // Save Button
+              ElevatedButton.icon(
+                onPressed: _isSaving ? null : _saveFloorPlan,
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        ),
+                      )
+                    : const Icon(Icons.save_rounded, size: 16, color: Colors.white),
+                label: Text(
+                  _isSaving ? 'Saving…' : 'Save Floor Plan',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -710,212 +595,179 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
         color: Color(0xFFF8FAFC),
         border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0), width: 1)),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            // ── Group 1: Layout ──
-            Text(
-              'Layout:',
-              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
-            ),
-            const SizedBox(width: 8),
-            _toolButton(
-              label: 'Auto Arrange',
-              icon: Icons.grid_view_rounded,
-              tooltip: 'Auto-arrange all tables neatly in a grid',
-              onTap: () {
-                setState(() => _applyAutoArrange());
-                _showToast('Tables auto-arranged in a neat grid.');
-              },
-            ),
-            const SizedBox(width: 8),
-            _toolButton(
-              label: 'Grid Snap: ${_snapToGrid ? "ON" : "OFF"}',
-              icon: _snapToGrid ? Icons.grid_on_rounded : Icons.grid_off_rounded,
-              tooltip: 'Toggle snap to 20px grid',
-              isActive: _snapToGrid,
-              onTap: () {
-                setState(() => _snapToGrid = !_snapToGrid);
-              },
-            ),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          // ── Group 1: Layout ──
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Layout:',
+                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
+              ),
+              const SizedBox(width: 8),
+              _toolButton(
+                label: 'Auto Arrange',
+                icon: Icons.grid_view_rounded,
+                tooltip: 'Auto-arrange all tables neatly in a grid',
+                onTap: () {
+                  setState(() => _applyAutoArrange());
+                  _showToast('Tables auto-arranged in a neat grid.');
+                },
+              ),
+              const SizedBox(width: 8),
+              _toolButton(
+                label: 'Grid Snap: ${_snapToGrid ? "ON" : "OFF"}',
+                icon: _snapToGrid ? Icons.grid_on_rounded : Icons.grid_off_rounded,
+                tooltip: 'Toggle snap to 20px grid',
+                isActive: _snapToGrid,
+                onTap: () {
+                  setState(() => _snapToGrid = !_snapToGrid);
+                },
+              ),
+            ],
+          ),
 
-            _verticalDivider(),
+          // ── Group 2: Align ──
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Align:',
+                style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
+              ),
+              _toolButton(
+                label: '⫷ Left',
+                tooltip: 'Align table to left edge',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('left') : _showToast('Select a table to align.', isError: true),
+              ),
+              _toolButton(
+                label: '⫸⫷ Center',
+                tooltip: 'Align table horizontally center',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('center') : _showToast('Select a table to align.', isError: true),
+              ),
+              _toolButton(
+                label: 'Right ⫸',
+                tooltip: 'Align table to right edge',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('right') : _showToast('Select a table to align.', isError: true),
+              ),
+              _toolButton(
+                label: '⤒ Top',
+                tooltip: 'Align table to top edge',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('top') : _showToast('Select a table to align.', isError: true),
+              ),
+              _toolButton(
+                label: '⤓ Middle',
+                tooltip: 'Align table vertically middle',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('middle') : _showToast('Select a table to align.', isError: true),
+              ),
+              _toolButton(
+                label: '⤓ Bottom',
+                tooltip: 'Align table to bottom edge',
+                enabled: true,
+                onTap: () => hasSelection ? _alignSelected('bottom') : _showToast('Select a table to align.', isError: true),
+              ),
+            ],
+          ),
 
-            // ── Group 2: Zoom Viewport ──
-            Text(
-              'Zoom:',
-              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
-            ),
-            const SizedBox(width: 8),
-            _toolButton(
-              label: '+ Zoom',
-              icon: Icons.zoom_in_rounded,
-              tooltip: 'Zoom in canvas',
-              onTap: () => _zoomCanvas(1.2),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: '- Zoom',
-              icon: Icons.zoom_out_rounded,
-              tooltip: 'Zoom out canvas',
-              onTap: () => _zoomCanvas(0.8),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: 'Reset View',
-              icon: Icons.fit_screen_rounded,
-              tooltip: 'Reset canvas zoom to 100%',
-              onTap: _resetCanvasView,
-            ),
-
-            _verticalDivider(),
-
-            // ── Group 3: Align ──
-            Text(
-              'Align:',
-              style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
-            ),
-            const SizedBox(width: 8),
-            _toolButton(
-              label: '⫷ Left',
-              tooltip: 'Align table to left edge',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('left') : _showToast('Select a table to align.', isError: true),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: '⫸⫷ Center',
-              tooltip: 'Align table horizontally center',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('center') : _showToast('Select a table to align.', isError: true),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: 'Right ⫸',
-              tooltip: 'Align table to right edge',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('right') : _showToast('Select a table to align.', isError: true),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: '⤒ Top',
-              tooltip: 'Align table to top edge',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('top') : _showToast('Select a table to align.', isError: true),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: '⤓ Middle',
-              tooltip: 'Align table vertically middle',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('middle') : _showToast('Select a table to align.', isError: true),
-            ),
-            const SizedBox(width: 6),
-            _toolButton(
-              label: '⤓ Bottom',
-              tooltip: 'Align table to bottom edge',
-              enabled: true,
-              onTap: () => hasSelection ? _alignSelected('bottom') : _showToast('Select a table to align.', isError: true),
-            ),
-
-            _verticalDivider(),
-
-            // ── Group 4: Table Inspector ──
-            Opacity(
-              opacity: hasSelection ? 1.0 : 0.45,
-              child: IgnorePointer(
-                ignoring: !hasSelection,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Table: ',
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
-                    ),
-                    Text(
-                      t != null ? t.tableName : '—',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: hasSelection ? AppConstants.posGreenDark : const Color(0xFF64748B),
+          // ── Group 3: Table Inspector ──
+          Opacity(
+            opacity: hasSelection ? 1.0 : 0.45,
+            child: IgnorePointer(
+              ignoring: !hasSelection,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Table: ',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-
-                    Text(
-                      'Shape:',
-                      style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: t?.shape ?? 'Square',
-                          icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
-                          items: const [
-                            DropdownMenuItem(value: 'Square', child: Text('Square', style: TextStyle(fontSize: 12))),
-                            DropdownMenuItem(value: 'Rectangle', child: Text('Rectangle', style: TextStyle(fontSize: 12))),
-                            DropdownMenuItem(value: 'Circle', child: Text('Circle', style: TextStyle(fontSize: 12))),
-                          ],
-                          onChanged: (val) {
-                            if (val != null) _handleInspectorShapeChange(val);
-                          },
+                      Text(
+                        t != null ? t.tableName : '—',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: hasSelection ? AppConstants.posGreenDark : const Color(0xFF64748B),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-
-                    _dimensionInput(label: 'W:', controller: _wController, tooltip: 'Width (px)'),
-                    const SizedBox(width: 8),
-                    _dimensionInput(label: 'H:', controller: _hController, tooltip: 'Height (px)'),
-                    const SizedBox(width: 8),
-                    _dimensionInput(label: 'X:', controller: _xController, tooltip: 'Position X (px)'),
-                    const SizedBox(width: 8),
-                    _dimensionInput(label: 'Y:', controller: _yController, tooltip: 'Position Y (px)'),
-                    const SizedBox(width: 10),
-                    _toolButton(
-                      key: const Key('toolbar_resize_minus_btn'),
-                      label: '-',
-                      icon: Icons.remove_rounded,
-                      tooltip: 'Decrease size (-20px)',
-                      onTap: () {
-                        if (t != null) _nudgeTableSize(t, -20);
-                      },
-                    ),
-                    const SizedBox(width: 6),
-                    _toolButton(
-                      key: const Key('toolbar_resize_plus_btn'),
-                      label: '+',
-                      icon: Icons.add_rounded,
-                      tooltip: 'Increase size (+20px)',
-                      onTap: () {
-                        if (t != null) _nudgeTableSize(t, 20);
-                      },
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Shape:',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        height: 32,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFCBD5E1)),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: t?.shape ?? 'Square',
+                            icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                            items: const [
+                              DropdownMenuItem(value: 'Square', child: Text('Square', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'Rectangle', child: Text('Rectangle', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'Circle', child: Text('Circle', style: TextStyle(fontSize: 12))),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) _handleInspectorShapeChange(val);
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  _dimensionInput(label: 'W:', controller: _wController, tooltip: 'Width (px)'),
+                  _dimensionInput(label: 'H:', controller: _hController, tooltip: 'Height (px)'),
+                  _dimensionInput(label: 'X:', controller: _xController, tooltip: 'Position X (px)'),
+                  _dimensionInput(label: 'Y:', controller: _yController, tooltip: 'Position Y (px)'),
+                  _toolButton(
+                    key: const Key('toolbar_resize_minus_btn'),
+                    label: '-',
+                    icon: Icons.remove_rounded,
+                    tooltip: 'Decrease size (-20px)',
+                    onTap: () {
+                      if (t != null) _nudgeTableSize(t, -20);
+                    },
+                  ),
+                  _toolButton(
+                    key: const Key('toolbar_resize_plus_btn'),
+                    label: '+',
+                    icon: Icons.add_rounded,
+                    tooltip: 'Increase size (+20px)',
+                    onTap: () {
+                      if (t != null) _nudgeTableSize(t, 20);
+                    },
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
-  }
-
-  Widget _verticalDivider() {
-    return Container(
-      height: 24,
-      width: 1,
-      color: const Color(0xFFCBD5E1),
-      margin: const EdgeInsets.symmetric(horizontal: 14),
     );
   }
 
@@ -1025,88 +877,98 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     );
   }
 
-  // ── Canvas Area ─────────────────────────────────────────────
+  // ── Canvas Area (Responsive full-width, vertical scroll only, fixed elements) ─
   Widget _buildCanvasArea() {
     return Container(
       color: const Color(0xFFE2E8F0),
-      child: InteractiveViewer(
-        transformationController: _transController,
-        boundaryMargin: const EdgeInsets.all(300),
-        minScale: 0.35,
-        maxScale: 2.5,
-        constrained: false,
-        panEnabled: _draggingTableId == null && _movableTableId == null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            _selectFpTable(null);
-            setState(() => _movableTableId = null);
-          },
-          child: Container(
-            width: _canvasWidth,
-            height: _canvasHeight,
-            margin: const EdgeInsets.all(40),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFF94A3B8), width: 1.5),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x1F000000),
-                  blurRadius: 20,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Stack(
-              children: [
-                // 20px Grid background painter
-                Positioned.fill(
-                  child: CustomPaint(
-                    painter: _FloorPlanEditorGridPainter(gridSize: _gridSize),
-                  ),
-                ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double viewportWidth = constraints.maxWidth.isFinite && constraints.maxWidth > 0
+              ? constraints.maxWidth
+              : _canvasWidth;
+          final double viewportHeight = constraints.maxHeight.isFinite && constraints.maxHeight > 0
+              ? constraints.maxHeight
+              : _canvasHeight;
 
-                // Empty state guidance
-                if (_tables.isEmpty)
-                  Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.table_restaurant_outlined, size: 48, color: Color(0xFF94A3B8)),
-                        const SizedBox(height: 12),
-                        Text(
-                          'No tables found on ${_currentFloor?.name ?? "this floor"}',
-                          style: GoogleFonts.inter(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFF475569),
+          final double logicalWidth = _tables.fold<double>(
+            _canvasWidth,
+            (prev, t) => math.max(prev, t.positionX + t.width + 20.0),
+          );
+          final double scale = logicalWidth > 0 ? (viewportWidth / logicalWidth) : 1.0;
+
+          final double logicalHeight = _tables.fold<double>(
+            _canvasHeight,
+            (prev, t) => math.max(prev, t.positionY + t.height + 40.0),
+          );
+          final double renderHeight = math.max(viewportHeight, logicalHeight * scale);
+
+          return Scrollbar(
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              key: const Key('floor_plan_editor_vertical_scroll'),
+              scrollDirection: Axis.vertical,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _selectFpTable(null),
+                child: Container(
+                  width: viewportWidth,
+                  height: renderHeight,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: const Color(0xFF94A3B8), width: 1),
+                  ),
+                  child: Stack(
+                    children: [
+                      // Proportional grid background matching canvas scale
+                      Positioned.fill(
+                        child: CustomPaint(
+                          painter: _FloorPlanEditorGridPainter(
+                            gridSize: math.max(4.0, _gridSize * scale),
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Create tables in Settings → Floor & Table Management.',
-                          style: GoogleFonts.inter(fontSize: 12.5, color: const Color(0xFF64748B)),
-                        ),
-                      ],
-                    ),
-                  ),
+                      ),
 
-                // Table items rendered dynamically
-                for (final table in _tables)
-                  _buildCanvasTableItem(table),
-              ],
+                      // Empty state guidance
+                      if (_tables.isEmpty)
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.table_restaurant_outlined, size: 48, color: Color(0xFF94A3B8)),
+                              const SizedBox(height: 12),
+                              Text(
+                                'No tables found on ${_currentFloor?.name ?? "this floor"}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF475569),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Create tables in Settings → Floor & Table Management.',
+                                style: GoogleFonts.inter(fontSize: 12.5, color: const Color(0xFF64748B)),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                      // Table items rendered proportionally inside fixed canvas width
+                      for (final table in _tables)
+                        _buildCanvasTableItem(table, scale: scale),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildCanvasTableItem(TableModel table) {
+  Widget _buildCanvasTableItem(TableModel table, {double scale = 1.0}) {
     final bool isSelected = _selectedTableId == table.id;
-    final bool isMovable = _movableTableId == table.id;
-    final bool isDragging = _draggingTableId == table.id;
     final bool isCircle = table.shape.toLowerCase() == 'circle';
 
     // Status pill text and colors
@@ -1122,31 +984,23 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
         ? const Color(0xFFC2410C)
         : (isReserved ? const Color(0xFF475569) : const Color(0xFF15803D));
 
-    final double cardWidth = table.width;
-    final double cardHeight = table.height;
+    final double cardWidth = table.width * scale;
+    final double cardHeight = table.height * scale;
 
     return AnimatedPositioned(
-      duration: isDragging ? Duration.zero : const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 250),
       curve: Curves.easeInOutCubic,
-      left: table.positionX,
-      top: table.positionY,
+      left: table.positionX * scale,
+      top: table.positionY * scale,
       width: cardWidth,
       height: cardHeight,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _selectFpTable(table.id),
-        // Long-press activates movable state and initiates smooth drag (UNTOUCHED)
-        onLongPressStart: (details) => _startLongPressDrag(table, details),
-        onLongPressMoveUpdate: (details) => _updateLongPressDrag(table, details),
-        onLongPressEnd: (details) => _endLongPressDrag(table, details),
-        // If already movable, normal drag also repositions the table
-        onPanStart: isMovable ? (details) => _handleMovablePanStart(table, details) : null,
-        onPanUpdate: isMovable ? (details) => _handleMovablePanUpdate(table, details) : null,
-        onPanEnd: isMovable ? (details) => _handleMovablePanEnd(table, details) : null,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // Table Card Body with smooth animated properties
+            // Table Card Body (fixed & non-movable)
             AnimatedContainer(
               duration: const Duration(milliseconds: 250),
               curve: Curves.easeInOutCubic,
@@ -1158,38 +1012,22 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                 shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
                 borderRadius: isCircle ? null : BorderRadius.circular(12),
                 border: Border.all(
-                  color: isMovable
-                      ? const Color(0xFFF59E0B) // Amber for movable state
-                      : (isSelected ? AppConstants.posGreen : const Color(0xFFE2E8F0)),
-                  width: (isMovable || isSelected) ? 2.5 : 1.5,
+                  color: isSelected ? AppConstants.posGreen : const Color(0xFFE2E8F0),
+                  width: isSelected ? 2.5 : 1.5,
                 ),
                 boxShadow: [
-                  if (isDragging) ...[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.25),
-                      blurRadius: 18,
-                      spreadRadius: 3,
-                      offset: const Offset(0, 8),
-                    ),
-                  ] else if (isMovable) ...[
-                    BoxShadow(
-                      color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
-                      blurRadius: 12,
-                      spreadRadius: 2,
-                    ),
-                  ] else if (isSelected) ...[
+                  if (isSelected)
                     BoxShadow(
                       color: AppConstants.posGreen.withValues(alpha: 0.3),
                       blurRadius: 10,
                       spreadRadius: 2,
-                    ),
-                  ] else ...[
+                    )
+                  else
                     const BoxShadow(
                       color: Color(0x0A000000),
                       blurRadius: 6,
                       offset: Offset(0, 2),
                     ),
-                  ],
                 ],
               ),
               child: Center(
@@ -1200,43 +1038,32 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       // Header row: Table Name
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (isMovable) ...[
-                            const Icon(Icons.pan_tool_rounded, size: 12, color: Color(0xFFF59E0B)),
-                            const SizedBox(width: 4),
-                          ],
-                          Flexible(
-                            child: Text(
-                              table.tableName,
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF1E293B),
-                                height: 1.15,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        table.tableName,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF1E293B),
+                          height: 1.15,
+                        ),
                       ),
                       const SizedBox(height: 3),
-                      // Status pill / Movable indicator
+                      // Status pill
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
                         decoration: BoxDecoration(
-                          color: isMovable ? const Color(0xFFFEF3C7) : statusBg,
+                          color: statusBg,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
-                          isMovable ? '✋ Movable' : statusLabel,
+                          statusLabel,
                           style: GoogleFonts.inter(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
-                            color: isMovable ? const Color(0xFFB45309) : statusColor,
+                            color: statusColor,
                           ),
                         ),
                       ),
@@ -1334,7 +1161,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Click a table to select · Use + and - buttons to resize · Long-press to move',
+              'Click a table to select · Use + and - buttons to resize · Fixed layout fits screen width',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: const Color(0xFF64748B)),

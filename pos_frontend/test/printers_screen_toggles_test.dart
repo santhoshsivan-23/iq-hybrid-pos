@@ -2,8 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/data/printer_sqlite.dart';
 import 'package:flutter_frontend/models/receipt_routing_model.dart';
 import 'package:flutter_frontend/screens/printers_screen.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
@@ -109,8 +112,8 @@ void main() {
 
       expect(find.text('REPORTS OFF'), findsOneWidget);
       final switches = switchesFor(tester, 'Counter');
-      // switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports
-      expect(switches.length, 4);
+      // USB switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports, [4] Label Printer
+      expect(switches.length, 5);
       expect(switches[3].value, isFalse);
 
       await tester.tap(find.byWidget(switches[3]));
@@ -248,14 +251,37 @@ void main() {
 
       expect(find.text('REPORTS OFF'), findsOneWidget);
       final switches = switchesFor(tester, 'Counter');
-      // switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports
-      expect(switches.length, 4);
+      // USB switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports, [4] Label Printer
+      expect(switches.length, 5);
       expect(switches[3].value, isFalse);
 
       await tester.tap(find.byWidget(switches[3]));
       await tester.pumpAndSettle();
 
       expect(find.text('REPORTS ON'), findsOneWidget);
+    });
+
+    testWidgets('LAN printers do NOT display Label Printer toggle and keep 4 switches',
+        (tester) async {
+      PrinterSqlite.useInMemoryOnlyForTests = true;
+      await PrinterSqlite.instance.resetForTests();
+      PrinterService.instance.client = MockClient(
+        (_) async => http.Response('{"printer_groups": []}', 200),
+      );
+      seed([
+        printerRow(
+          id: 1,
+          name: 'Counter LAN',
+          connectionType: 'lan',
+          reports: false,
+        ),
+      ]);
+      await pumpScreen(tester);
+
+      expect(find.text('Label Printer'), findsNothing);
+      final switches = switchesFor(tester, 'Counter LAN');
+      // LAN switches remain unchanged: [0] Active, [1] Order, [2] Kitchen, [3] Reports
+      expect(switches.length, 4);
     });
 
     testWidgets('an inactive printer can still be configured', (tester) async {

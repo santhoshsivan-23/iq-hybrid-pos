@@ -1000,6 +1000,13 @@ class ReceiptData {
   /// Optional Printer Group header displayed at the top of kitchen receipts.
   final String? printerGroupName;
 
+  /// Optional Order Receipt header display settings (resolved per terminal).
+  final bool? showUserNameOnReceipt;
+  final bool? showUserRoleOnReceipt;
+  final bool? showCustomerDetailsOnReceipt;
+  final String? receiptUserName;
+  final String? receiptUserRole;
+
   const ReceiptData({
     this.businessName,
     this.logoBytes,
@@ -1015,6 +1022,11 @@ class ReceiptData {
     this.voidedItems = const [],
     this.kitchenAmendment = false,
     this.printerGroupName,
+    this.showUserNameOnReceipt,
+    this.showUserRoleOnReceipt,
+    this.showCustomerDetailsOnReceipt,
+    this.receiptUserName,
+    this.receiptUserRole,
   });
 
   ReceiptData copyWith({
@@ -1032,6 +1044,11 @@ class ReceiptData {
     List<ReceiptItem>? voidedItems,
     bool? kitchenAmendment,
     String? printerGroupName,
+    bool? showUserNameOnReceipt,
+    bool? showUserRoleOnReceipt,
+    bool? showCustomerDetailsOnReceipt,
+    String? receiptUserName,
+    String? receiptUserRole,
   }) {
     return ReceiptData(
       businessName: businessName ?? this.businessName,
@@ -1048,6 +1065,14 @@ class ReceiptData {
       voidedItems: voidedItems ?? this.voidedItems,
       kitchenAmendment: kitchenAmendment ?? this.kitchenAmendment,
       printerGroupName: printerGroupName ?? this.printerGroupName,
+      showUserNameOnReceipt:
+          showUserNameOnReceipt ?? this.showUserNameOnReceipt,
+      showUserRoleOnReceipt:
+          showUserRoleOnReceipt ?? this.showUserRoleOnReceipt,
+      showCustomerDetailsOnReceipt:
+          showCustomerDetailsOnReceipt ?? this.showCustomerDetailsOnReceipt,
+      receiptUserName: receiptUserName ?? this.receiptUserName,
+      receiptUserRole: receiptUserRole ?? this.receiptUserRole,
     );
   }
 
