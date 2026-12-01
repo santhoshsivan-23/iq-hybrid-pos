@@ -134,10 +134,61 @@ async function request(method, path, body) {
   return payload;
 }
 
+async function fetchBlob(path) {
+  const headers = {};
+  const token = AdminSession.token();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const user = AdminSession.user();
+  const bizId = readUrlBusinessId() || (user && user.business_id) || '';
+  if (bizId) {
+    headers['X-Business-Id'] = String(bizId).trim();
+  }
+
+  const cleanPath = path.startsWith('http')
+    ? path
+    : `${ADMIN_API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
+
+  let response;
+  try {
+    response = await fetch(cleanPath, { method: 'GET', headers });
+  } catch {
+    throw new AdminApiError('Cannot reach the server. Check that it is running.', 0);
+  }
+
+  if (response.status === 401) {
+    AdminSession.clear();
+    if (typeof onUnauthorizedCallback === 'function') {
+      onUnauthorizedCallback();
+    }
+    throw new AdminApiError('Your session has expired. Please sign in again.', 401);
+  }
+
+  if (!response.ok) {
+    let msg = 'Failed to fetch report PDF.';
+    try {
+      const errJson = await response.json();
+      if (errJson?.message) msg = errJson.message;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new AdminApiError(msg, response.status);
+  }
+
+  const contentDisp = response.headers.get('Content-Disposition') || '';
+  const match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+  const filename = match && match[1] ? decodeURIComponent(match[1]) : 'report.pdf';
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
 export const AdminApi = {
   get: (path) => request('GET', path),
   post: (path, body) => request('POST', path, body),
   put: (path, body) => request('PUT', path, body),
   patch: (path, body) => request('PATCH', path, body),
   del: (path) => request('DELETE', path),
+  fetchBlob,
 };

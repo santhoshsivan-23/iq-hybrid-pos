@@ -27,7 +27,11 @@
     preset: 'today',     // 'today' | 'yesterday' | 'last7' | 'thisMonth' | 'custom'
     startDate: '',
     endDate: '',
+    hourlyDate: '',
     singleDate: '',
+    appliedRange: null,  // { type, startDate, endDate }
+    lastAsyncNotice: null,
+    submittingJob: false,
     isLoading: false,
     currentReportData: null,
   };
@@ -44,9 +48,14 @@
     groupStartDate: document.getElementById('group-start-date'),
     groupEndDate: document.getElementById('group-end-date'),
     groupSingleDate: document.getElementById('group-single-date'),
+    groupApplyAction: document.getElementById('group-apply-action'),
+    rangeModeNote: document.getElementById('range-mode-note'),
     btnApplyReport: document.getElementById('btn-apply-report'),
     btnPrintReceipt: document.getElementById('btn-print-receipt'),
     btnDownloadPdf: document.getElementById('btn-download-pdf'),
+    btnViewReports: document.getElementById('btn-view-reports'),
+    rangeNoticeModal: document.getElementById('range-notice-modal'),
+    rangeNoticeOk: document.getElementById('range-notice-ok'),
     container: document.getElementById('report-content-container'),
   };
 
@@ -141,13 +150,66 @@
       });
   }
 
+  function countInclusiveDays(startDateStr, endDateStr) {
+    if (!startDateStr || !endDateStr) return 0;
+    var sp = String(startDateStr).split('-').map(Number);
+    var ep = String(endDateStr).split('-').map(Number);
+    if (sp.length !== 3 || ep.length !== 3 || !sp[0] || !sp[1] || !sp[2] || !ep[0] || !ep[1] || !ep[2]) return 0;
+    var sUtc = Date.UTC(sp[0], sp[1] - 1, sp[2]);
+    var eUtc = Date.UTC(ep[0], ep[1] - 1, ep[2]);
+    if (sUtc > eUtc) return 0;
+    return Math.floor((eUtc - sUtc) / 86400000) + 1;
+  }
+
+  function isRangeReportType(t) {
+    return t === 'today' || t === 'products' || t === 'category';
+  }
+
+  function updateRangeModeNote() {
+    if (!elements.rangeModeNote) return;
+    if (!isRangeReportType(state.reportType)) {
+      elements.rangeModeNote.style.display = 'none';
+      return;
+    }
+    var sDate = (elements.filterStartDate && elements.filterStartDate.value) || state.startDate;
+    var eDate = (elements.filterEndDate && elements.filterEndDate.value) || state.endDate;
+    var days = countInclusiveDays(sDate, eDate);
+    if (days <= 0) {
+      elements.rangeModeNote.style.display = 'none';
+      return;
+    }
+    elements.rangeModeNote.style.display = 'inline-flex';
+    if (days > 10) {
+      elements.rangeModeNote.className = 'rep-range-mode-note is-async';
+      elements.rangeModeNote.innerHTML =
+        '<span>Selected range: <strong>' + days + ' days</strong> (&gt; 10 days) — click <strong>Apply</strong> to generate the PDF in the background for the <strong>View Reports</strong> page.</span>';
+    } else {
+      elements.rangeModeNote.className = 'rep-range-mode-note';
+      elements.rangeModeNote.innerHTML =
+        '<span>Selected range: <strong>' + days + (days === 1 ? ' day' : ' days') + '</strong> (1–10 days) — click <strong>Apply</strong> to load the report on screen.</span>';
+    }
+  }
+
   function syncFilterControlsForReportType() {
-    var isSingle = state.reportType === 'product-modifiers';
-    if (elements.groupQuickRange) elements.groupQuickRange.style.display = isSingle ? 'none' : '';
-    if (elements.groupStartDate) elements.groupStartDate.style.display = isSingle ? 'none' : '';
-    if (elements.groupEndDate) elements.groupEndDate.style.display = isSingle ? 'none' : '';
-    if (elements.groupSingleDate) elements.groupSingleDate.style.display = isSingle ? '' : 'none';
-    if (elements.btnPrintReceipt) elements.btnPrintReceipt.style.display = isSingle ? 'inline-flex' : 'none';
+    var isRange = isRangeReportType(state.reportType);
+    var isHourly = state.reportType === 'hourly';
+    var isModifier = state.reportType === 'product-modifiers';
+
+    if (elements.groupQuickRange) elements.groupQuickRange.style.display = isRange ? '' : 'none';
+    if (elements.groupStartDate) elements.groupStartDate.style.display = isRange ? '' : 'none';
+    if (elements.groupEndDate) elements.groupEndDate.style.display = isRange ? '' : 'none';
+    if (elements.groupApplyAction) elements.groupApplyAction.style.display = isRange ? '' : 'none';
+
+    if (elements.groupSingleDate) elements.groupSingleDate.style.display = (isHourly || isModifier) ? '' : 'none';
+    if (elements.filterSingleDate) {
+      elements.filterSingleDate.value = isHourly ? state.hourlyDate : state.singleDate;
+    }
+
+    if (elements.btnPrintReceipt) elements.btnPrintReceipt.style.display = isModifier ? 'inline-flex' : 'none';
+    // Hide Generate Report button when Hourly Report is active
+    if (elements.btnDownloadPdf) elements.btnDownloadPdf.style.display = isHourly ? 'none' : 'inline-flex';
+    if (elements.btnViewReports) elements.btnViewReports.style.display = isModifier ? 'none' : 'inline-flex';
+
     if (elements.navStrip) {
       elements.navStrip.querySelectorAll('[data-report-tab]').forEach(function (btn) {
         btn.classList.toggle('active', btn.getAttribute('data-report-tab') === state.reportType);
@@ -156,6 +218,94 @@
     if (elements.reportTypeSelect && elements.reportTypeSelect.value !== state.reportType) {
       elements.reportTypeSelect.value = state.reportType;
     }
+    updateRangeModeNote();
+  }
+
+  function renderApplyPrompt() {
+    if (state.lastAsyncNotice) {
+      elements.container.innerHTML =
+        '<div class="rep-prompt-card">' +
+          '<h3>Background PDF Generation Initiated</h3>' +
+          '<p><strong>' + escapeHtml(state.lastAsyncNotice.reportName) + '</strong> for <strong>' + escapeHtml(state.lastAsyncNotice.rangeLabel) + '</strong> (' + state.lastAsyncNotice.days + ' days) is generating in the background. Open the <strong>View Reports</strong> page to view or download your PDF.</p>' +
+          '<a href="view-reports.html" class="btn btn-primary" style="text-decoration:none;background:#0f172a;border-color:#0f172a;">👁 Go to View Reports</a>' +
+        '</div>';
+      return;
+    }
+    elements.container.innerHTML =
+      '<div class="rep-prompt-card">' +
+        '<h3>Select Date Range &amp; Click Apply</h3>' +
+        '<p>Choose your Start Date and End Date above, then click <strong>Apply</strong>. Date ranges of 10 days or less load directly on screen; ranges over 10 days generate a PDF in the background for the <strong>View Reports</strong> page.</p>' +
+      '</div>';
+  }
+
+  function openOverTenDaysPopup() {
+    if (elements.rangeNoticeModal) {
+      elements.rangeNoticeModal.style.display = 'flex';
+    }
+  }
+
+  function closeOverTenDaysPopup() {
+    if (elements.rangeNoticeModal) {
+      elements.rangeNoticeModal.style.display = 'none';
+    }
+  }
+
+  function triggerAsyncBackgroundPdf(targetType, sDate, eDate, days) {
+    state.lastAsyncNotice = {
+      reportName: getReportLabel(targetType),
+      rangeLabel: formatRangeDisplay(sDate, eDate),
+      days: days,
+    };
+    state.currentReportData = null;
+    state.appliedRange = null;
+    renderApplyPrompt();
+    openOverTenDaysPopup();
+
+    if (state.submittingJob) return;
+    state.submittingJob = true;
+
+    Api.post('/api/reports/today/generate', {
+      startDate: sDate,
+      endDate: eDate,
+      report_type: targetType,
+      filters: {},
+    })
+      .then(function (res) {
+        toast((res && res.message) || 'Background PDF report generation started.');
+      })
+      .catch(function (err) {
+        toast((err && err.message) || 'Failed to schedule background PDF report.', 'error');
+      })
+      .finally(function () {
+        state.submittingJob = false;
+      });
+  }
+
+  function handleApplyDateRange() {
+    if (!isRangeReportType(state.reportType)) return;
+    var sDate = (elements.filterStartDate && elements.filterStartDate.value) || '';
+    var eDate = (elements.filterEndDate && elements.filterEndDate.value) || '';
+    if (!sDate || !eDate) {
+      toast('Please select both Start Date and End Date.', 'error');
+      return;
+    }
+    if (sDate > eDate) {
+      toast('Start Date cannot be later than End Date.', 'error');
+      return;
+    }
+    state.startDate = sDate;
+    state.endDate = eDate;
+
+    var days = countInclusiveDays(sDate, eDate);
+    if (days > 10) {
+      // More than 10 days: do NOT execute normal Business Reports query
+      triggerAsyncBackgroundPdf(state.reportType, sDate, eDate, days);
+      return;
+    }
+
+    state.lastAsyncNotice = null;
+    state.appliedRange = { type: state.reportType, startDate: sDate, endDate: eDate };
+    fetchCurrentReport();
   }
 
   // ── Fetch Report ───────────────────────────────────────────
@@ -171,7 +321,11 @@
     var todayStr = formatLocalDate(new Date());
     state.startDate = (elements.filterStartDate && elements.filterStartDate.value) || todayStr;
     state.endDate = (elements.filterEndDate && elements.filterEndDate.value) || state.startDate;
-    state.singleDate = (elements.filterSingleDate && elements.filterSingleDate.value) || todayStr;
+    if (state.reportType === 'hourly') {
+      state.hourlyDate = (elements.filterSingleDate && elements.filterSingleDate.value) || state.hourlyDate || todayStr;
+    } else if (state.reportType === 'product-modifiers') {
+      state.singleDate = (elements.filterSingleDate && elements.filterSingleDate.value) || state.singleDate || todayStr;
+    }
 
     renderLoading();
 
@@ -179,6 +333,10 @@
     var params;
     if (state.reportType === 'product-modifiers') {
       params = '?date=' + encodeURIComponent(state.singleDate) +
+               '&business_id=' + encodeURIComponent(state.businessId);
+    } else if (state.reportType === 'hourly') {
+      params = '?startDate=' + encodeURIComponent(state.hourlyDate) +
+               '&endDate=' + encodeURIComponent(state.hourlyDate) +
                '&business_id=' + encodeURIComponent(state.businessId);
     } else {
       params = '?startDate=' + encodeURIComponent(state.startDate) +
@@ -942,7 +1100,7 @@
             '<span>⏰</span> Hourly Sales &amp; Peak Performance Breakdown' +
           '</div>' +
           '<div class="report-banner-subtitle">' +
-            escapeHtml(getBusinessDisplayName()) + ' • ' + escapeHtml('Period: ' + formatRangeDisplay(state.startDate, state.endDate)) +
+            escapeHtml(getBusinessDisplayName()) + ' • ' + escapeHtml('Period: ' + formatDisplayDate(state.hourlyDate)) +
           '</div>' +
         '</div>' +
         '<div class="report-banner-badges">' +
@@ -1324,8 +1482,41 @@
   //  PDF GENERATION & AUTOMATIC DOWNLOAD
   // ══════════════════════════════════════════════════════════
   function downloadReportPdf() {
-    if (!state.currentReportData) {
-      toast('Please view the report before downloading PDF.', 'error');
+    if (state.reportType === 'hourly') return;
+
+    if (isRangeReportType(state.reportType)) {
+      var sDate = (elements.filterStartDate && elements.filterStartDate.value) || '';
+      var eDate = (elements.filterEndDate && elements.filterEndDate.value) || '';
+      if (!sDate || !eDate) {
+        toast('Please select both Start Date and End Date.', 'error');
+        return;
+      }
+      if (sDate > eDate) {
+        toast('Start Date cannot be later than End Date.', 'error');
+        return;
+      }
+      state.startDate = sDate;
+      state.endDate = eDate;
+
+      var days = countInclusiveDays(sDate, eDate);
+      if (days > 10) {
+        triggerAsyncBackgroundPdf(state.reportType, sDate, eDate, days);
+        return;
+      }
+
+      var matchesApplied =
+        state.appliedRange &&
+        state.appliedRange.type === state.reportType &&
+        state.appliedRange.startDate === sDate &&
+        state.appliedRange.endDate === eDate &&
+        !!state.currentReportData;
+
+      if (!matchesApplied) {
+        toast('Please click Apply to load report data for the selected date range first.', 'error');
+        return;
+      }
+    } else if (!state.currentReportData) {
+      toast('Please wait for the report to load before generating PDF.', 'error');
       return;
     }
 
@@ -1946,26 +2137,42 @@
     return doc.lastAutoTable.finalY + 20;
   }
 
+  function switchReportType(next) {
+    if (!next) return;
+    state.reportType = next;
+    state.currentReportData = null;
+    state.appliedRange = null;
+    state.lastAsyncNotice = null;
+    if (elements.reportTypeSelect) elements.reportTypeSelect.value = next;
+
+    if (next === 'hourly') {
+      var todayStr = formatLocalDate(new Date());
+      state.hourlyDate = todayStr;
+      if (elements.filterSingleDate) elements.filterSingleDate.value = todayStr;
+      syncFilterControlsForReportType();
+      fetchCurrentReport();
+    } else if (next === 'product-modifiers') {
+      syncFilterControlsForReportType();
+      fetchCurrentReport();
+    } else {
+      syncFilterControlsForReportType();
+      renderApplyPrompt();
+    }
+  }
+
   // ── Event Handlers ─────────────────────────────────────────
   function bindEvents() {
     if (elements.navStrip) {
       elements.navStrip.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-report-tab]');
         if (!btn) return;
-        var next = btn.getAttribute('data-report-tab');
-        if (!next) return;
-        state.reportType = next;
-        if (elements.reportTypeSelect) elements.reportTypeSelect.value = next;
-        syncFilterControlsForReportType();
-        fetchCurrentReport();
+        switchReportType(btn.getAttribute('data-report-tab'));
       });
     }
 
     if (elements.reportTypeSelect) {
       elements.reportTypeSelect.addEventListener('change', function () {
-        state.reportType = elements.reportTypeSelect.value;
-        syncFilterControlsForReportType();
-        fetchCurrentReport();
+        switchReportType(elements.reportTypeSelect.value);
       });
     }
 
@@ -1973,7 +2180,7 @@
       elements.datePresetSelect.addEventListener('change', function () {
         state.preset = elements.datePresetSelect.value;
         applyPreset(state.preset);
-        fetchCurrentReport();
+        updateRangeModeNote();
       });
     }
 
@@ -1981,6 +2188,8 @@
       elements.filterStartDate.addEventListener('change', function () {
         if (elements.datePresetSelect) elements.datePresetSelect.value = 'custom';
         state.preset = 'custom';
+        state.startDate = elements.filterStartDate.value || '';
+        updateRangeModeNote();
       });
     }
 
@@ -1988,19 +2197,43 @@
       elements.filterEndDate.addEventListener('change', function () {
         if (elements.datePresetSelect) elements.datePresetSelect.value = 'custom';
         state.preset = 'custom';
+        state.endDate = elements.filterEndDate.value || '';
+        updateRangeModeNote();
       });
     }
 
     if (elements.filterSingleDate) {
       elements.filterSingleDate.addEventListener('change', function () {
-        state.singleDate = elements.filterSingleDate.value || formatLocalDate(new Date());
-        fetchCurrentReport();
+        var picked = elements.filterSingleDate.value || formatLocalDate(new Date());
+        if (state.reportType === 'hourly') {
+          state.hourlyDate = picked;
+          fetchCurrentReport();
+        } else if (state.reportType === 'product-modifiers') {
+          state.singleDate = picked;
+          fetchCurrentReport();
+        }
       });
     }
 
     if (elements.btnApplyReport) {
       elements.btnApplyReport.addEventListener('click', function () {
-        fetchCurrentReport();
+        handleApplyDateRange();
+      });
+    }
+
+    if (elements.btnViewReports) {
+      elements.btnViewReports.addEventListener('click', function () {
+        window.location.href = 'view-reports.html';
+      });
+    }
+
+    if (elements.rangeNoticeOk) {
+      elements.rangeNoticeOk.addEventListener('click', closeOverTenDaysPopup);
+    }
+
+    if (elements.rangeNoticeModal) {
+      elements.rangeNoticeModal.addEventListener('click', function (e) {
+        if (e.target === elements.rangeNoticeModal) closeOverTenDaysPopup();
       });
     }
 
@@ -2020,12 +2253,12 @@
     applyPreset('today');
     var todayStr = formatLocalDate(new Date());
     state.singleDate = todayStr;
+    state.hourlyDate = todayStr;
     if (elements.filterSingleDate) elements.filterSingleDate.value = todayStr;
     syncFilterControlsForReportType();
     bindEvents();
-    loadBusinessDetails().then(function () {
-      fetchCurrentReport();
-    });
+    renderApplyPrompt();
+    loadBusinessDetails();
   }
 
   init();

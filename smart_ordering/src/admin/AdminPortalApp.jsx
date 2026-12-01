@@ -20,6 +20,7 @@ import {
 import DashboardPage from './pages/DashboardPage';
 import SalesPage from './pages/SalesPage';
 import ReportsPage from './pages/ReportsPage';
+import ViewReportsPage from './pages/ViewReportsPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import BusinessDetailsPage from './pages/BusinessDetailsPage';
 import BusinessSettingsPage from './pages/BusinessSettingsPage';
@@ -186,7 +187,21 @@ export default function AdminPortalApp() {
       case 'sales':
         return <SalesPage user={user} businessId={effectiveBizId} />;
       case 'reports':
-        return <ReportsPage user={user} businessId={effectiveBizId} />;
+        return (
+          <ReportsPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+      case 'view-reports':
+        return (
+          <ViewReportsPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
       case 'analytics':
         return <AnalyticsPage user={user} businessId={effectiveBizId} />;
       case 'business-details':
@@ -260,7 +275,7 @@ export default function AdminPortalApp() {
           <div className="admin-portal-root">
             <div className="admin-shell">
               <AdminSidebar
-                activeKey={activeKey}
+                activeKey={activeKey === 'view-reports' ? 'reports' : activeKey}
                 businessId={effectiveBizId}
                 businessName={businessName}
                 user={user}

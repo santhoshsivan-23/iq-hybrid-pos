@@ -107,6 +107,56 @@
     });
   }
 
+  function fetchBlob(path) {
+    var options = {
+      method: 'GET',
+      headers: {},
+    };
+
+    var token = Session.token();
+    if (token) options.headers.Authorization = 'Bearer ' + token;
+    var user = Session.user();
+    var bizId = user && user.business_id;
+    if (!bizId) {
+      try {
+        var sp = new URLSearchParams(window.location.search);
+        bizId = sp.get('business_id') || sp.get('businessId');
+      } catch (_) {}
+    }
+    if (bizId) options.headers['X-Business-Id'] = String(bizId);
+
+    return fetch(path, options).then(function (response) {
+      if (response.status === 401) {
+        Session.clear();
+        if (!/\/portal\/?(index\.html)?$/.test(location.pathname)) {
+          location.replace('index.html');
+        }
+        throw new ApiError('Your session has expired. Please sign in again.', 401);
+      }
+
+      if (!response.ok) {
+        return response
+          .json()
+          .catch(function () { return {}; })
+          .then(function (errJson) {
+            throw new ApiError(
+              (errJson && errJson.message) || 'Failed to fetch PDF.',
+              response.status
+            );
+          });
+      }
+
+      var contentDisp = response.headers.get('Content-Disposition') || '';
+      var match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+      var filename = match && match[1] ? decodeURIComponent(match[1]) : 'report.pdf';
+      return response.blob().then(function (blob) {
+        return { blob: blob, filename: filename };
+      });
+    }, function () {
+      throw new ApiError('Cannot reach the server. Check that it is running.', 0);
+    });
+  }
+
   var Api = {
     get: function (path) {
       return request('GET', path);
@@ -123,6 +173,7 @@
     del: function (path) {
       return request('DELETE', path);
     },
+    fetchBlob: fetchBlob,
   };
 
   // ── Helpers ───────────────────────────────────────────

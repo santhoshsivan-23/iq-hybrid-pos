@@ -39,6 +39,7 @@ const {
   ensureFloorTableSchema,
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
+  ensureReportGenerationJobsSchema,
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
   ensureRefundSchema,
@@ -65,6 +66,7 @@ const { requireAuth } = require('./middleware/requireAuth');
 const { attachUser } = require('./middleware/attachUser');
 const { requireBusinessId } = require('./middleware/requireBusinessId');
 const { sendReportEmail } = require('./controllers/emailSenderController');
+const { startEmbeddedSidequestWorker } = require('./services/reportGenerationService');
 const multer = require('multer');
 
 // Validate encryption secret on startup — fail fast if missing
@@ -167,6 +169,8 @@ const cashFloatRoutes = require('./routes/cashFloatRoutes');
 app.use('/api/cash-float', requireBusinessId, cashFloatRoutes);
 const couponRoutes = require('./routes/couponRoutes');
 app.use('/api/coupons', requireBusinessId, couponRoutes);
+const todayReportRoutes = require('./routes/todayReportRoutes');
+app.use('/api/reports/today', requireBusinessId, todayReportRoutes);
 const reportRoutes = require('./routes/reportRoutes');
 app.use('/api/reports', requireBusinessId, reportRoutes);
 const printerRoutes = require('./routes/printerRoutes');
@@ -229,8 +233,11 @@ server.listen(PORT, async () => {
   await ensurePaymentMethodsSchema();
   // Composite indexes for analytics date-range aggregations
   await ensureAnalyticsIndexes();
-  // Background report job queue
+  // Background report job queue (legacy analytics)
   await ensureReportJobsSchema();
+  // Sidequest background report PDF generation jobs & isolated forked worker
+  await ensureReportGenerationJobsSchema();
+  await startEmbeddedSidequestWorker();
   // Super Admin account schema
   await ensureSuperAdminSchema();
   // Email senders Gmail OAuth schema

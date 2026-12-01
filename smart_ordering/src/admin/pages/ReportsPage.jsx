@@ -14,9 +14,16 @@ import {
   FiBox,
   FiSliders,
   FiPrinter,
+  FiEye,
+  FiLoader,
+  FiFilter,
 } from 'react-icons/fi';
 import { AdminApi, ADMIN_API_BASE } from '../adminApi';
 import { AdminDatePicker, formatMoneyIN, useAdminFeedback } from '../adminUi';
+import {
+  buildAndDownloadDirectPdf,
+  getInclusiveDaysCount,
+} from '../utils/directReportPdf';
 import './ReportsPage.css';
 
 function formatLocalDate(d) {
@@ -55,11 +62,6 @@ function formatInt(val) {
   return Number.isNaN(n) ? '0' : n.toLocaleString('en-IN');
 }
 
-function formatMoneyPdf(amount) {
-  const val = parseFloat(amount) || 0;
-  return `Rs ${val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const existing = document.querySelector(`script[src="${src}"]`);
@@ -75,7 +77,18 @@ function loadScript(src) {
   });
 }
 
-export default function ReportsPage({ user, businessId }) {
+const REPORT_TYPE_LABELS = {
+  today: "Today's Report",
+  products: 'Product Report',
+  category: 'Category Report',
+  hourly: 'Hourly Report',
+  'product-modifiers': 'Product with Modifier Report',
+};
+
+const OVER_TEN_DAYS_POPUP_MESSAGE =
+  'The selected date range is more than 10 days. The report will be generated as a PDF and can be viewed or downloaded from the View Reports page.';
+
+export default function ReportsPage({ user, businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
   const effectiveBizId = businessId || user?.business_id || '';
 
@@ -83,11 +96,17 @@ export default function ReportsPage({ user, businessId }) {
   const [preset, setPreset] = useState('today');
   const [startDate, setStartDate] = useState(() => formatLocalDate(new Date()));
   const [endDate, setEndDate] = useState(() => formatLocalDate(new Date()));
+  const [hourlyDate, setHourlyDate] = useState(() => formatLocalDate(new Date()));
   const [selectedDate, setSelectedDate] = useState(() => formatLocalDate(new Date()));
+  const [appliedRange, setAppliedRange] = useState(null);
   const [businessInfo, setBusinessInfo] = useState(null);
   const [reportData, setReportData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const [submittingJob, setSubmittingJob] = useState(false);
+  const [rangeNoticeModal, setRangeNoticeModal] = useState(null);
+  const [lastAsyncNotice, setLastAsyncNotice] = useState(null);
 
   useEffect(() => {
     AdminApi.get('/api/account/modules')
@@ -125,158 +144,159 @@ export default function ReportsPage({ user, businessId }) {
     [effectiveBizId, reportType, startDate, endDate, selectedDate]
   );
 
-  useEffect(() => {
-    fetchReport('today', startDate, endDate, selectedDate);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const handlePresetChange = (key) => {
     setPreset(key);
     const now = new Date();
-    let s = new Date();
-    let e = new Date();
+    const s = new Date();
+    const e = new Date();
     if (key === 'yesterday') {
       s.setDate(now.getDate() - 1);
       e.setDate(now.getDate() - 1);
     } else if (key === 'last7') {
       s.setDate(now.getDate() - 6);
     } else if (key === 'thisMonth') {
-      s = new Date(now.getFullYear(), now.getMonth(), 1);
+      s.setDate(1);
     } else if (key === 'custom') {
       return;
     }
-    const sStr = formatLocalDate(s);
-    const eStr = formatLocalDate(e);
-    setStartDate(sStr);
-    setEndDate(eStr);
-    fetchReport(reportType, sStr, eStr);
+    setStartDate(formatLocalDate(s));
+    setEndDate(formatLocalDate(e));
   };
 
   const bizDisplayName =
     businessInfo?.company_name || user?.company_name || 'IQ Restaurant POS';
 
-  const handleDownloadPdf = async () => {
-    if (!reportData) {
-      toast('Please view the report before downloading PDF.', 'error');
+  const generatedByDisplay =
+    user?.username || user?.owner_name || 'Admin';
+
+  const isRangeReport =
+    reportType === 'today' || reportType === 'products' || reportType === 'category';
+  const isHourlyReport = reportType === 'hourly';
+  const isModifierReport = reportType === 'product-modifiers';
+
+  const inclusiveDays = getInclusiveDaysCount(startDate, endDate);
+  const isAsyncBackgroundRange = isRangeReport && inclusiveDays > 10;
+
+  const triggerBackgroundPdfGeneration = async (targetType, targetStart, targetEnd, totalDays) => {
+    setRangeNoticeModal({
+      reportType: targetType,
+      reportName: REPORT_TYPE_LABELS[targetType] || 'Report',
+      startDate: targetStart,
+      endDate: targetEnd,
+      days: totalDays,
+    });
+    setLastAsyncNotice({
+      reportName: REPORT_TYPE_LABELS[targetType] || 'Report',
+      rangeLabel: formatRangeDisplay(targetStart, targetEnd),
+      days: totalDays,
+    });
+
+    if (submittingJob) return;
+    setSubmittingJob(true);
+    try {
+      const res = await AdminApi.post('/api/reports/today/generate', {
+        startDate: targetStart,
+        endDate: targetEnd,
+        report_type: targetType,
+        filters: {},
+      });
+      toast(
+        res?.message ||
+          'Report generation started in the background. View progress on View Reports.'
+      );
+    } catch (err) {
+      toast(err.message || 'Failed to schedule background PDF report.', 'error');
+    } finally {
+      setSubmittingJob(false);
+    }
+  };
+
+  const handleApplyDateRange = async () => {
+    if (!isRangeReport) return;
+    if (!startDate || !endDate) {
+      toast('Please select both Start Date and End Date.', 'error');
       return;
     }
+    if (startDate > endDate) {
+      toast('Start Date cannot be later than End Date.', 'error');
+      return;
+    }
+
+    const totalDays = getInclusiveDaysCount(startDate, endDate);
+    if (totalDays > 10) {
+      // > 10 days: do NOT execute normal Business Reports query or display report data
+      setReportData(null);
+      setAppliedRange(null);
+      setError('');
+      setLoading(false);
+      await triggerBackgroundPdfGeneration(reportType, startDate, endDate, totalDays);
+      return;
+    }
+
+    // <= 10 days: validate and load Business Reports data directly on screen
+    setLastAsyncNotice(null);
+    setRangeNoticeModal(null);
+    setAppliedRange({ type: reportType, startDate, endDate });
+    await fetchReport(reportType, startDate, endDate, selectedDate);
+  };
+
+  const handleGenerateReport = async () => {
+    if (isHourlyReport) return;
+
+    if (isRangeReport) {
+      if (!startDate || !endDate) {
+        toast('Please select both Start Date and End Date.', 'error');
+        return;
+      }
+      if (startDate > endDate) {
+        toast('Start Date cannot be later than End Date.', 'error');
+        return;
+      }
+
+      if (inclusiveDays > 10) {
+        setReportData(null);
+        setAppliedRange(null);
+        setError('');
+        setLoading(false);
+        await triggerBackgroundPdfGeneration(reportType, startDate, endDate, inclusiveDays);
+        return;
+      }
+
+      const matchesApplied =
+        appliedRange &&
+        appliedRange.type === reportType &&
+        appliedRange.startDate === startDate &&
+        appliedRange.endDate === endDate &&
+        Boolean(reportData);
+
+      if (!matchesApplied) {
+        toast('Please click Apply to load report data for the selected date range first.', 'error');
+        return;
+      }
+    } else if (!reportData) {
+      toast('Please wait for report data to load before generating the PDF.', 'error');
+      return;
+    }
+
     try {
       await loadScript(`${ADMIN_API_BASE}/portal/js/vendor/jspdf.umd.min.js`);
       await loadScript(`${ADMIN_API_BASE}/portal/js/vendor/jspdf.plugin.autotable.min.js`);
       if (!window.jspdf?.jsPDF) throw new Error('jsPDF unavailable');
 
-      const jsPDF = window.jspdf.jsPDF;
-      const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
-      const activeRangeLabel =
-        reportType === 'product-modifiers'
-          ? formatDisplayDate(selectedDate)
-          : formatRangeDisplay(startDate, endDate);
-      const reportTitleText =
-        reportType === 'product-modifiers'
-          ? 'PRODUCT WITH MODIFIER REPORT'
-          : `${reportType.toUpperCase()} REPORT`;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.text(bizDisplayName, 40, 40);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10);
-      doc.text(
-        `${reportTitleText} | ${reportType === 'product-modifiers' ? 'Report Date' : 'Date'}: ${activeRangeLabel}`,
-        40,
-        58
-      );
+      const activeRangeLabel = isModifierReport
+        ? formatDisplayDate(selectedDate)
+        : formatRangeDisplay(startDate, endDate);
 
-      if (reportType === 'today') {
-        const sum = reportData.summary || {};
-        doc.autoTable({
-          startY: 75,
-          margin: { left: 40, right: 40 },
-          head: [['Gross Sales', 'Total Refunds', 'Net Sales', 'Orders', 'Status']],
-          body: [
-            [
-              formatMoneyPdf(sum.gross_sales),
-              formatMoneyPdf(sum.total_refunds),
-              formatMoneyPdf(sum.net_sales),
-              formatInt(sum.total_order_count),
-              sum.status || 'Closed',
-            ],
-          ],
-        });
-      } else if (reportType === 'product-modifiers') {
-        const normalProds = reportData.normal_products || [];
-        const comboProds = reportData.combo_products || [];
-        const sum = reportData.summary || {};
-        const productSales = parseFloat(sum.product_sales ?? sum.base_products_total) || 0;
-        const modifierSales = parseFloat(sum.modifier_sales ?? sum.modifiers_total) || 0;
-        const grandTotal = parseFloat(sum.grand_total ?? productSales + modifierSales) || 0;
-
-        const rows = [];
-        for (const p of normalProds) {
-          rows.push([p.product_name, formatInt(p.net_qty), formatMoneyPdf(p.base_net_total)]);
-          for (const m of p.modifiers || []) {
-            rows.push([`  -> ${m.modifier_name}`, formatInt(m.qty), formatMoneyPdf(m.total)]);
-          }
-        }
-        for (const c of comboProds) {
-          rows.push([`[Combo] ${c.combo_name}`, formatInt(c.net_qty), formatMoneyPdf(c.base_net_total)]);
-          for (const inc of c.included_items || []) {
-            for (const m of inc.modifiers || []) {
-              const title = `${inc.included_product_name ? `${inc.included_product_name} - ` : ''}${m.modifier_name}`;
-              rows.push([`  -> ${title}`, formatInt(m.qty), formatMoneyPdf(m.total)]);
-            }
-          }
-        }
-        doc.autoTable({
-          startY: 75,
-          margin: { left: 40, right: 40 },
-          head: [['Product / Modifier', 'Qty', 'Amount']],
-          body: rows.length ? rows : [['No sales recorded for selected date', '-', 'Rs 0.00']],
-        });
-        doc.autoTable({
-          startY: (doc.lastAutoTable?.finalY || 120) + 14,
-          margin: { left: 40, right: 40 },
-          head: [['Summary', 'Amount']],
-          body: [
-            ['Product Total (Product Sales)', formatMoneyPdf(productSales)],
-            ['Modifier Total (Modifier Sales)', formatMoneyPdf(modifierSales)],
-            ['Grand Total', formatMoneyPdf(grandTotal)],
-          ],
-        });
-      } else if (reportType === 'products' || reportType === 'category') {
-        const cats = reportData.categories || [];
-        doc.autoTable({
-          startY: 75,
-          margin: { left: 40, right: 40 },
-          head: [['Category', 'Sold Qty', 'Refund Qty', 'Net Qty', 'Net Sales']],
-          body: cats.map((c) => [
-            c.category_name,
-            formatInt(c.total_qty),
-            formatInt(c.total_refund_qty),
-            formatInt(c.total_net_qty),
-            formatMoneyPdf(c.total_amount),
-          ]),
-        });
-      } else if (reportType === 'hourly') {
-        const hours = reportData.hours || [];
-        doc.autoTable({
-          startY: 75,
-          margin: { left: 40, right: 40 },
-          head: [['Time Window', 'Orders', 'Gross Sales', 'GST', 'Net Sales']],
-          body: hours.map((h) => [
-            h.label,
-            formatInt(h.order_count),
-            formatMoneyPdf(h.gross_sales),
-            formatMoneyPdf(h.gst),
-            formatMoneyPdf(h.net_sales),
-          ]),
-        });
-      }
-
-      doc.save(
-        reportType === 'product-modifiers'
-          ? `Report_product_with_modifier_${selectedDate}.pdf`
-          : `Report_${reportType}_${startDate}.pdf`
-      );
+      buildAndDownloadDirectPdf({
+        reportType,
+        reportData,
+        bizDisplayName,
+        startDate,
+        endDate,
+        selectedDate,
+        activeRangeLabel,
+        generatedByName: generatedByDisplay,
+      });
       toast('Report PDF downloaded successfully.');
     } catch (err) {
       toast(err.message || 'Failed to generate PDF.', 'error');
@@ -296,10 +316,23 @@ export default function ReportsPage({ user, businessId }) {
 
   const selectReportTab = (nextType) => {
     setReportType(nextType);
-    fetchReport(nextType, startDate, endDate, selectedDate);
-  };
+    setError('');
+    setReportData(null);
+    setAppliedRange(null);
+    setLastAsyncNotice(null);
+    setRangeNoticeModal(null);
 
-  const isSingleDateReport = reportType === 'product-modifiers';
+    if (nextType === 'hourly') {
+      const todayStr = formatLocalDate(new Date());
+      setHourlyDate(todayStr);
+      fetchReport('hourly', todayStr, todayStr, selectedDate);
+    } else if (nextType === 'product-modifiers') {
+      fetchReport('product-modifiers', startDate, endDate, selectedDate);
+    } else {
+      // Today's Report, Product Report, Category Report load only after clicking Apply
+      setLoading(false);
+    }
+  };
 
   return (
     <div className="reports-page">
@@ -341,7 +374,9 @@ export default function ReportsPage({ user, businessId }) {
           <span className="rep-filter-heading-icon">
             <FiFileText />
           </span>
-          {isSingleDateReport ? 'SELECT REPORT & REPORT DATE' : 'SELECT REPORT & DATE RANGE'}
+          {isHourlyReport || isModifierReport
+            ? 'SELECT REPORT & REPORT DATE'
+            : 'SELECT REPORT & DATE RANGE'}
         </div>
 
         <div className="rep-filter-layout">
@@ -359,7 +394,7 @@ export default function ReportsPage({ user, businessId }) {
             </select>
           </div>
 
-          {!isSingleDateReport ? (
+          {isRangeReport ? (
             <>
               <div className="rep-form-group quick-range">
                 <label>Quick Range</label>
@@ -386,9 +421,6 @@ export default function ReportsPage({ user, businessId }) {
                   onChange={(val) => {
                     setPreset('custom');
                     setStartDate(val);
-                    if (val && endDate) {
-                      fetchReport(reportType, val, endDate, selectedDate);
-                    }
                   }}
                 />
               </div>
@@ -407,13 +439,34 @@ export default function ReportsPage({ user, businessId }) {
                   onChange={(val) => {
                     setPreset('custom');
                     setEndDate(val);
-                    if (startDate && val) {
-                      fetchReport(reportType, startDate, val, selectedDate);
-                    }
                   }}
                 />
               </div>
+
+              <button
+                type="button"
+                className="rep-btn rep-btn-primary"
+                onClick={handleApplyDateRange}
+                disabled={loading || submittingJob}
+              >
+                <FiFilter /> Apply
+              </button>
             </>
+          ) : isHourlyReport ? (
+            <div className="rep-form-group" style={{ minWidth: 185 }}>
+              <label htmlFor="rep-hourly-date">Report Date</label>
+              <AdminDatePicker
+                id="rep-hourly-date"
+                size="sm"
+                value={hourlyDate}
+                placeholder="Select date"
+                onChange={(val) => {
+                  const next = val || formatLocalDate(new Date());
+                  setHourlyDate(next);
+                  fetchReport('hourly', next, next, selectedDate);
+                }}
+              />
+            </div>
           ) : (
             <div className="rep-form-group" style={{ minWidth: 185 }}>
               <label htmlFor="rep-single-date">Report Date</label>
@@ -431,8 +484,8 @@ export default function ReportsPage({ user, businessId }) {
             </div>
           )}
 
-          <div className="rep-download-wrap" style={{ display: 'flex', gap: 10 }}>
-            {isSingleDateReport && (
+          <div className="rep-download-wrap">
+            {isModifierReport && (
               <button
                 type="button"
                 className="adm-btn adm-btn-secondary"
@@ -441,11 +494,46 @@ export default function ReportsPage({ user, businessId }) {
                 <FiPrinter /> Print Receipt
               </button>
             )}
-            <button type="button" className="rep-btn rep-btn-download" onClick={handleDownloadPdf}>
-              <FiDownload /> Download PDF
-            </button>
+            {!isHourlyReport && (
+              <button
+                type="button"
+                className="rep-btn rep-btn-download"
+                onClick={handleGenerateReport}
+                disabled={submittingJob}
+              >
+                {submittingJob ? <FiLoader className="rep-spin" /> : <FiDownload />}
+                {submittingJob ? 'Starting...' : 'Generate Report'}
+              </button>
+            )}
+            {!isModifierReport && onNavigate && (
+              <button
+                type="button"
+                className="rep-btn rep-btn-view-reports"
+                onClick={() => onNavigate('view-reports')}
+              >
+                <FiEye /> View Report
+              </button>
+            )}
           </div>
         </div>
+
+        {isRangeReport && inclusiveDays > 0 && (
+          <div className={`rep-range-mode-note ${isAsyncBackgroundRange ? 'is-async' : ''}`}>
+            <FiClock />
+            {isAsyncBackgroundRange ? (
+              <span>
+                Selected range: <strong>{inclusiveDays} days</strong> (&gt; 10 days) — click{' '}
+                <strong>Apply</strong> to generate the PDF in the background and view/download it on{' '}
+                <strong>View Reports</strong>.
+              </span>
+            ) : (
+              <span>
+                Selected range: <strong>{inclusiveDays} {inclusiveDays === 1 ? 'day' : 'days'}</strong> (1–10 days) — click{' '}
+                <strong>Apply</strong> to view the report on screen.
+              </span>
+            )}
+          </div>
+        )}
       </section>
 
       {loading ? (
@@ -456,7 +544,14 @@ export default function ReportsPage({ user, businessId }) {
           <button
             type="button"
             className="adm-btn adm-btn-secondary adm-btn-sm"
-            onClick={() => fetchReport(reportType, startDate, endDate, selectedDate)}
+            onClick={() =>
+              fetchReport(
+                reportType,
+                isHourlyReport ? hourlyDate : startDate,
+                isHourlyReport ? hourlyDate : endDate,
+                selectedDate
+              )
+            }
           >
             <FiRotateCcw /> Retry
           </button>
@@ -467,28 +562,37 @@ export default function ReportsPage({ user, businessId }) {
             <TodayReportView
               res={reportData}
               bizName={bizDisplayName}
-              rangeLabel={formatRangeDisplay(startDate, endDate)}
+              rangeLabel={formatRangeDisplay(
+                appliedRange?.startDate || startDate,
+                appliedRange?.endDate || endDate
+              )}
             />
           )}
           {reportType === 'products' && (
             <ProductReportView
               res={reportData}
               bizName={bizDisplayName}
-              rangeLabel={formatRangeDisplay(startDate, endDate)}
+              rangeLabel={formatRangeDisplay(
+                appliedRange?.startDate || startDate,
+                appliedRange?.endDate || endDate
+              )}
             />
           )}
           {reportType === 'category' && (
             <CategoryReportView
               res={reportData}
               bizName={bizDisplayName}
-              rangeLabel={formatRangeDisplay(startDate, endDate)}
+              rangeLabel={formatRangeDisplay(
+                appliedRange?.startDate || startDate,
+                appliedRange?.endDate || endDate
+              )}
             />
           )}
           {reportType === 'hourly' && (
             <HourlyReportView
               res={reportData}
               bizName={bizDisplayName}
-              rangeLabel={formatRangeDisplay(startDate, endDate)}
+              rangeLabel={formatDisplayDate(hourlyDate)}
             />
           )}
           {reportType === 'product-modifiers' && (
@@ -501,7 +605,84 @@ export default function ReportsPage({ user, businessId }) {
             />
           )}
         </>
+      ) : isRangeReport ? (
+        <div className="rep-card rep-prompt-card">
+          {lastAsyncNotice ? (
+            <>
+              <h3>Background PDF Generation Initiated</h3>
+              <p>
+                <strong>{lastAsyncNotice.reportName}</strong> for{' '}
+                <strong>{lastAsyncNotice.rangeLabel}</strong> ({lastAsyncNotice.days} days) is
+                generating in the background. Open the <strong>View Reports</strong> page to view or
+                download your generated PDF.
+              </p>
+              {onNavigate && (
+                <button
+                  type="button"
+                  className="rep-btn rep-btn-view-reports"
+                  onClick={() => onNavigate('view-reports')}
+                >
+                  <FiEye /> Go to View Reports
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <h3>Select Date Range &amp; Click Apply</h3>
+              <p>
+                Choose your Start Date and End Date above, then click <strong>Apply</strong>. Ranges
+                up to 10 days display directly on this screen; ranges longer than 10 days generate a
+                PDF in the background for the <strong>View Reports</strong> page.
+              </p>
+            </>
+          )}
+        </div>
       ) : null}
+
+      {rangeNoticeModal && (
+        <div
+          className="rep-notice-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rep-range-notice-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRangeNoticeModal(null);
+          }}
+        >
+          <div className="rep-notice-modal">
+            <div className="rep-notice-modal-head">
+              <div className="rep-notice-modal-icon">
+                <FiClock />
+              </div>
+              <div>
+                <h3 id="rep-range-notice-title">Background PDF Generation</h3>
+              </div>
+            </div>
+            <p className="rep-notice-modal-body">{OVER_TEN_DAYS_POPUP_MESSAGE}</p>
+            <div className="rep-notice-modal-actions">
+              {onNavigate && (
+                <button
+                  type="button"
+                  className="rep-btn rep-btn-view-reports"
+                  onClick={() => {
+                    setRangeNoticeModal(null);
+                    onNavigate('view-reports');
+                  }}
+                >
+                  <FiEye /> View Reports
+                </button>
+              )}
+              <button
+                type="button"
+                className="rep-btn rep-btn-primary"
+                onClick={() => setRangeNoticeModal(null)}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2826,6 +2826,81 @@ async function ensureModifierSetsSchema() {
   }
 }
 
+/**
+ * Ensures the `report_generation_jobs` table and performance composite indexes exist
+ * for Sidequest-backed async large date-range PDF report generation.
+ */
+async function ensureReportGenerationJobsSchema() {
+  try {
+    if (!(await tableExists('report_generation_jobs'))) {
+      await db.query(`
+        CREATE TABLE report_generation_jobs (
+          id                BIGINT AUTO_INCREMENT PRIMARY KEY,
+          sidequest_job_id  BIGINT NULL,
+          business_id       VARCHAR(64) NOT NULL,
+          user_id           INT NULL,
+          generated_by_name VARCHAR(150) NULL,
+          report_type       VARCHAR(64) NOT NULL DEFAULT 'today',
+          report_name       VARCHAR(255) NOT NULL,
+          filters           JSON NOT NULL,
+          filter_hash       VARCHAR(64) NOT NULL,
+          status            ENUM('Pending', 'Processing', 'Completed', 'Failed') NOT NULL DEFAULT 'Pending',
+          progress          TINYINT UNSIGNED NOT NULL DEFAULT 0,
+          file_path         VARCHAR(500) NULL,
+          error_message     TEXT NULL,
+          created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          completed_at      DATETIME NULL,
+          INDEX idx_rgj_business_id (business_id),
+          INDEX idx_rgj_status (status),
+          INDEX idx_rgj_created_at (created_at),
+          INDEX idx_rgj_biz_type_created (business_id, report_type, created_at),
+          INDEX idx_rgj_filter_hash (filter_hash),
+          INDEX idx_rgj_biz_hash_status (business_id, filter_hash, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table report_generation_jobs');
+    } else {
+      await ensureColumn('report_generation_jobs', 'sidequest_job_id', 'BIGINT NULL');
+      await ensureColumn('report_generation_jobs', 'generated_by_name', 'VARCHAR(150) NULL');
+      // Match existing pos_db table collation (utf8mb4_general_ci) to avoid cross-table join errors
+      const [colRows] = await db.execute(
+        `SELECT TABLE_COLLATION
+           FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'report_generation_jobs'
+          LIMIT 1`
+      );
+      if (colRows[0]?.TABLE_COLLATION && colRows[0].TABLE_COLLATION !== 'utf8mb4_general_ci') {
+        await db.query(
+          `ALTER TABLE report_generation_jobs CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci`
+        );
+      }
+      await ensureIndex('report_generation_jobs', 'idx_rgj_business_id', 'business_id');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_status', 'status');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_created_at', 'created_at');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_biz_type_created', 'business_id, report_type, created_at');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_filter_hash', 'filter_hash');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_biz_hash_status', 'business_id, filter_hash, status');
+    }
+
+    if (await tableExists('orders')) {
+      await ensureIndex('orders', 'idx_orders_biz_status_created_id', 'business_id, order_status, created_at, id');
+    }
+    if (await tableExists('order_items')) {
+      await ensureIndex('order_items', 'idx_order_items_order_id', 'order_id, id');
+    }
+    if (await tableExists('order_refunds')) {
+      await ensureIndex('order_refunds', 'idx_order_refunds_biz_status_created', 'business_id, refund_status, created_at');
+    }
+    if (await tableExists('cash_float_transactions')) {
+      await ensureIndex('cash_float_transactions', 'idx_cft_biz_created', 'business_id, created_at');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureReportGenerationJobsSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -2839,6 +2914,7 @@ module.exports = {
   ensureFloorTableSchema,
   ensureAnalyticsIndexes,
   ensureReportJobsSchema,
+  ensureReportGenerationJobsSchema,
   ensureSuperAdminSchema,
   ensureEmailSendersSchema,
   ensureRefundSchema,
