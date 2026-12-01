@@ -121,6 +121,7 @@ class ProductCatalog extends ChangeNotifier {
   /// Inventory, say. The next screen to ask for the catalogue re-syncs in the
   /// background instead of serving an answer already known to be out of date.
   bool _isStale = false;
+  bool get isStale => _isStale;
 
   /// The in-flight first load, so two screens mounting at once share one.
   Future<void>? _initialLoad;
@@ -218,16 +219,9 @@ class ProductCatalog extends ChangeNotifier {
   ///
   ///     already loaded ──▶ return, no request
   ///     cache has rows ──▶ publish them, no request
-  ///     cache is empty ──▶ download, store, publish
+  ///     cache is empty ──▶ publish empty local catalog, no request
   Future<void> ensureLoaded() {
     if (_status == ProductCatalogStatus.ready) {
-      // Loaded — but something may have edited the catalogue since. That is the
-      // one case a mount is allowed to reach the network, and it does so behind
-      // the products already on screen.
-      if (_isStale && !_isRefreshing) {
-        _isStale = false;
-        unawaited(refresh());
-      }
       return Future.value();
     }
 
@@ -299,8 +293,19 @@ class ProductCatalog extends ChangeNotifier {
         return;
       }
 
-      // Nothing stored — first run on this device, or straight after a sign-out.
-      await _sync();
+      // Nothing stored yet — remain ready with empty local catalog rather than
+      // triggering automatic Product / Image API calls on login or terminal entry.
+      // Operators sync manually via the header Refresh button.
+      _publish(
+        products: const <ProductModel>[],
+        categories: const <CategoryModel>[],
+        modifiers: const <ModifierModel>[],
+        modifierSets: const <ModifierSetModel>[],
+        syncedAt: null,
+      );
+      _status = ProductCatalogStatus.ready;
+      _isStale = false;
+      notifyListeners();
     } finally {
       _insideInitialLoad = false;
       _initialLoad = null;

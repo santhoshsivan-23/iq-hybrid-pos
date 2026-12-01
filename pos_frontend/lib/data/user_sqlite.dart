@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
+import '../models/business_module_config.dart';
 import '../models/user_model.dart';
 
 /// Authenticated user record persisted locally in SQLite for fast switching
@@ -20,6 +21,8 @@ class StoredUserRecord {
   final String? renewalDate;
   final String? updatedAt;
   final String? lastLoginAt;
+  final bool isActive;
+  final BusinessModuleConfig? moduleConfig;
 
   const StoredUserRecord({
     required this.user,
@@ -28,9 +31,36 @@ class StoredUserRecord {
     this.renewalDate,
     this.updatedAt,
     this.lastLoginAt,
+    this.isActive = false,
+    this.moduleConfig,
   });
 
+  StoredUserRecord copyWith({
+    UserModel? user,
+    String? sessionToken,
+    String? renewalStatus,
+    String? renewalDate,
+    String? updatedAt,
+    String? lastLoginAt,
+    bool? isActive,
+    BusinessModuleConfig? moduleConfig,
+  }) {
+    return StoredUserRecord(
+      user: user ?? this.user,
+      sessionToken: sessionToken ?? this.sessionToken,
+      renewalStatus: renewalStatus ?? this.renewalStatus,
+      renewalDate: renewalDate ?? this.renewalDate,
+      updatedAt: updatedAt ?? this.updatedAt,
+      lastLoginAt: lastLoginAt ?? this.lastLoginAt,
+      isActive: isActive ?? this.isActive,
+      moduleConfig: moduleConfig ?? this.moduleConfig,
+    );
+  }
+
   factory StoredUserRecord.fromRow(Map<String, dynamic> row) {
+    final rawActive = row['is_active'];
+    final isActive =
+        rawActive == 1 || rawActive == true || rawActive?.toString() == '1';
     return StoredUserRecord(
       user: UserModel.fromJson(row),
       sessionToken: row['session_token']?.toString() ?? '',
@@ -38,6 +68,8 @@ class StoredUserRecord {
       renewalDate: row['renewal_date']?.toString(),
       updatedAt: row['updated_at']?.toString(),
       lastLoginAt: row['last_login_at']?.toString(),
+      isActive: isActive,
+      moduleConfig: BusinessModuleConfig.fromApi(businessData: row),
     );
   }
 }
@@ -56,7 +88,7 @@ class UserSqlite {
 
   static const String _fileName = 'pos_users.db';
   static const String tableName = 'users';
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 2;
 
   /// Temporary directory override for persistent unit/integration tests.
   @visibleForTesting
@@ -150,7 +182,8 @@ class UserSqlite {
         module_stock_management INTEGER NOT NULL DEFAULT 0,
         module_smart_ordering INTEGER NOT NULL DEFAULT 0,
         session_token TEXT,
-        last_login_at TEXT
+        last_login_at TEXT,
+        is_active INTEGER NOT NULL DEFAULT 0
       )
     ''');
   }
@@ -166,10 +199,18 @@ class UserSqlite {
           await db.execute('ALTER TABLE $tableName ADD COLUMN $col TEXT');
         }
       }
+      if (!columns.contains('is_active')) {
+        await db.execute(
+          'ALTER TABLE $tableName ADD COLUMN is_active INTEGER NOT NULL DEFAULT 0',
+        );
+      }
     } catch (e) {
       debugPrint('UserSqlite migration warning: $e');
     }
   }
+
+  static bool _parseIsActive(dynamic raw) =>
+      raw == 1 || raw == true || raw?.toString() == '1';
 
   /// Inserts or updates a successfully authenticated user keyed by unique [UserModel.id].
   /// Never removes or modifies other stored users.
@@ -177,12 +218,31 @@ class UserSqlite {
     UserModel user, {
     required String sessionToken,
     Map<String, dynamic>? rawUserJson,
+    bool? isActive,
   }) async {
     final cleanToken = sessionToken.trim();
     if (user.id <= 0 || cleanToken.isEmpty) return;
 
     await open();
     final nowIso = DateTime.now().toIso8601String();
+
+    bool effectiveIsActive;
+    if (isActive != null) {
+      effectiveIsActive = isActive;
+    } else if (_db != null) {
+      final existing = await _db!.query(
+        tableName,
+        columns: ['is_active'],
+        where: 'id = ?',
+        whereArgs: [user.id],
+        limit: 1,
+      );
+      effectiveIsActive = existing.isNotEmpty
+          ? _parseIsActive(existing.first['is_active'])
+          : (_memoryFallback[user.id]?.isActive ?? false);
+    } else {
+      effectiveIsActive = _memoryFallback[user.id]?.isActive ?? false;
+    }
 
     final row = <String, Object?>{
       'id': user.id,
@@ -222,6 +282,7 @@ class UserSqlite {
           _boolToInt(rawUserJson?['module_smart_ordering'], fallback: 0),
       'session_token': cleanToken,
       'last_login_at': nowIso,
+      'is_active': effectiveIsActive ? 1 : 0,
     };
 
     final record = StoredUserRecord(
@@ -231,6 +292,8 @@ class UserSqlite {
       renewalDate: row['renewal_date'] as String?,
       updatedAt: row['updated_at'] as String?,
       lastLoginAt: nowIso,
+      isActive: effectiveIsActive,
+      moduleConfig: BusinessModuleConfig.fromApi(businessData: row),
     );
     _memoryFallback[user.id] = record;
 
@@ -241,6 +304,78 @@ class UserSqlite {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+  }
+
+  /// Marks [userId] as the sole active user (`is_active = 1`) and deactivates
+  /// all other stored users (`is_active = 0`).
+  Future<void> setActiveUser(int userId) async {
+    await open();
+    if (userId <= 0) return;
+
+    for (final entry in _memoryFallback.entries.toList()) {
+      _memoryFallback[entry.key] = entry.value.copyWith(
+        isActive: entry.key == userId,
+      );
+    }
+
+    if (_db != null) {
+      try {
+        await _db!.transaction((txn) async {
+          await txn.update(tableName, {'is_active': 0});
+          await txn.update(
+            tableName,
+            {'is_active': 1},
+            where: 'id = ?',
+            whereArgs: [userId],
+          );
+        });
+      } catch (e) {
+        debugPrint('Error setting active user $userId in SQLite: $e');
+      }
+    }
+  }
+
+  /// Marks all stored users as inactive (`is_active = 0`), e.g. on logout.
+  Future<void> deactivateAllUsers() async {
+    await open();
+    for (final entry in _memoryFallback.entries.toList()) {
+      _memoryFallback[entry.key] = entry.value.copyWith(isActive: false);
+    }
+    if (_db != null) {
+      try {
+        await _db!.update(tableName, {'is_active': 0});
+      } catch (e) {
+        debugPrint('Error deactivating stored users in SQLite: $e');
+      }
+    }
+  }
+
+  /// Returns the currently active user (`is_active = 1`), if one exists.
+  Future<StoredUserRecord?> getActiveUser() async {
+    await open();
+    if (_db != null) {
+      try {
+        final rows = await _db!.query(
+          tableName,
+          where: 'is_active = 1',
+          orderBy: "COALESCE(last_login_at, '') DESC, id DESC",
+          limit: 1,
+        );
+        if (rows.isNotEmpty) {
+          final record = StoredUserRecord.fromRow(rows.first);
+          _memoryFallback[record.user.id] = record;
+          return record;
+        }
+        return null;
+      } catch (e) {
+        debugPrint('Error reading active user from SQLite: $e');
+      }
+    }
+
+    final active = _memoryFallback.values.where((r) => r.isActive).toList();
+    if (active.isEmpty) return null;
+    active.sort((a, b) => (b.lastLoginAt ?? '').compareTo(a.lastLoginAt ?? ''));
+    return active.first;
   }
 
   static int _boolToInt(dynamic raw, {required int fallback}) {

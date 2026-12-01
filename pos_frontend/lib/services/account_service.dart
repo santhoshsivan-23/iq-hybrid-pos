@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
 import '../data/user_sqlite.dart';
@@ -32,8 +31,7 @@ class AccountService {
   /// Mirrors the freshly saved account into local storage so the header,
   /// sidebar and any later cold start read the updated details.
   Future<void> _cacheUser(UserModel user, {Map<String, dynamic>? rawUser}) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(AppConstants.prefUser, user.toJsonString());
+    await AuthService.instance.updateCachedUser(user);
     final token = await AuthService.instance.getToken();
     if (token != null && token.isNotEmpty) {
       await UserSqlite.instance.upsertUser(

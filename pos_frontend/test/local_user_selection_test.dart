@@ -18,6 +18,7 @@ import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/data/user_sqlite.dart';
 import 'package:flutter_frontend/main.dart' show resolveStartupRoute;
 import 'package:flutter_frontend/models/business_module_config.dart';
+import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/login_screen.dart';
 import 'package:flutter_frontend/screens/main_screen.dart';
@@ -26,6 +27,7 @@ import 'package:flutter_frontend/services/auth_service.dart';
 import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
 import 'package:flutter_frontend/widgets/primary_button.dart';
 import 'package:flutter_frontend/widgets/sidebar_widget.dart';
@@ -163,7 +165,7 @@ void main() {
       );
       final cols = await rawDb.rawQuery('PRAGMA table_info(users)');
       final colNames = cols.map((c) => c['name'].toString()).toSet();
-      expect(colNames, containsAll(['id', 'business_id', 'username', 'email', 'role', 'status', 'session_token']));
+      expect(colNames, containsAll(['id', 'business_id', 'username', 'email', 'role', 'status', 'session_token', 'is_active']));
       expect(colNames.contains('password'), isFalse);
       await rawDb.close();
 
@@ -173,15 +175,128 @@ void main() {
       expect(remaining.map((r) => r.user.id).toList(), [202]);
     });
 
-    test('resolveStartupRoute sends first launch to /login and subsequent launches to /user-selection', () async {
+    test('migrates existing v1 SQLite users table to add is_active, activates on setActiveUser, and switches cleanly', () async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      final tempDir = Directory.systemTemp.createTempSync('user_sqlite_v1_mig_');
+      addTearDown(() async {
+        await UserSqlite.instance.resetForTests();
+        UserSqlite.directoryOverride = null;
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final dbPath = '${tempDir.path}${Platform.pathSeparator}pos_users.db';
+      // Create legacy v1 schema without is_active and seed two existing users.
+      final legacyDb = await databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (db, version) async {
+            await db.execute('''
+              CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                business_id TEXT NOT NULL,
+                company_name TEXT,
+                username TEXT NOT NULL,
+                email TEXT NOT NULL,
+                phone TEXT,
+                industry TEXT,
+                role TEXT NOT NULL DEFAULT 'Staff',
+                created_at TEXT,
+                status TEXT NOT NULL DEFAULT 'Active',
+                updated_at TEXT,
+                customer_id TEXT,
+                owner_name TEXT,
+                expiration_date TEXT,
+                renewal_status TEXT NOT NULL DEFAULT 'None',
+                license_days_remaining INTEGER,
+                address TEXT,
+                addr_line1 TEXT,
+                addr_line2 TEXT,
+                logo_path TEXT,
+                renewal_date TEXT,
+                module_dine_in INTEGER NOT NULL DEFAULT 0,
+                module_quick_sale INTEGER NOT NULL DEFAULT 1,
+                module_analytics_dashboard INTEGER NOT NULL DEFAULT 0,
+                module_printers INTEGER NOT NULL DEFAULT 0,
+                module_barcode INTEGER NOT NULL DEFAULT 0,
+                module_email_configuration INTEGER NOT NULL DEFAULT 0,
+                module_stock_management INTEGER NOT NULL DEFAULT 0,
+                module_smart_ordering INTEGER NOT NULL DEFAULT 0,
+                session_token TEXT,
+                last_login_at TEXT
+              )
+            ''');
+          },
+        ),
+      );
+      await legacyDb.insert('users', {
+        'id': 101,
+        'business_id': '988',
+        'username': 'santhosh_admin',
+        'email': 'admin@iqbistro.test',
+        'role': 'Admin',
+        'status': 'Active',
+        'session_token': 'tok-a',
+      });
+      await legacyDb.insert('users', {
+        'id': 202,
+        'business_id': '988',
+        'username': 'cashier_ravi',
+        'email': 'ravi@iqbistro.test',
+        'role': 'Staff',
+        'status': 'Active',
+        'session_token': 'tok-b',
+      });
+      await legacyDb.close();
+
+      UserSqlite.inMemoryOnly = false;
+      UserSqlite.directoryOverride = tempDir.path;
+      await UserSqlite.instance.resetForTests();
+
+      // Reading all users triggers migration to version 2 with is_active column
+      final migratedUsers = await UserSqlite.instance.getAllUsers();
+      expect(migratedUsers.map((r) => r.user.id).toSet(), {101, 202});
+      expect(migratedUsers.every((r) => r.isActive == false), isTrue);
+      expect(await UserSqlite.instance.getActiveUser(), isNull);
+
+      // Activate User A
+      await UserSqlite.instance.setActiveUser(101);
+      expect((await UserSqlite.instance.getActiveUser())?.user.id, 101);
+      expect((await UserSqlite.instance.getUserById(101))?.isActive, isTrue);
+      expect((await UserSqlite.instance.getUserById(202))?.isActive, isFalse);
+
+      // Switch to User B -> deactivates User A (is_active=0) and sets User B (is_active=1)
+      await UserSqlite.instance.setActiveUser(202);
+      expect((await UserSqlite.instance.getActiveUser())?.user.id, 202);
+      expect((await UserSqlite.instance.getUserById(101))?.isActive, isFalse);
+      expect((await UserSqlite.instance.getUserById(202))?.isActive, isTrue);
+
+      // Logout deactivates all users
+      await UserSqlite.instance.deactivateAllUsers();
+      expect(await UserSqlite.instance.getActiveUser(), isNull);
+      expect((await UserSqlite.instance.getUserById(202))?.isActive, isFalse);
+
+      await UserSqlite.instance.resetForTests();
+      final upgradedDb = await databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(readOnly: true),
+      );
+      final cols = await upgradedDb.rawQuery('PRAGMA table_info(users)');
+      expect(cols.map((c) => c['name']?.toString()).toSet(), contains('is_active'));
+      await upgradedDb.close();
+    });
+
+    test('resolveStartupRoute restores active SQLite user without going to /user-selection, and routes inactive sessions to /user-selection', () async {
       // No users -> /login
       expect(
         await resolveStartupRoute(licenseExpired: false),
         '/login',
       );
 
-      // Save User A -> next launch goes to /user-selection
+      // Save User A without selecting terminal (is_active = 0) -> /user-selection
       await UserSqlite.instance.upsertUser(userA, sessionToken: 'tok-a');
+      await UserSqlite.instance.upsertUser(userB, sessionToken: 'tok-b');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(AppConstants.prefToken, 'stale-tok');
 
@@ -189,15 +304,44 @@ void main() {
         await resolveStartupRoute(licenseExpired: false),
         '/user-selection',
       );
-      // Stale token cleared until a user is selected and validated
+      // Stale token cleared when no active user exists
       expect(await AuthService.instance.isLoggedIn(), isFalse);
       expect(await UserSqlite.instance.hasUsers(), isTrue);
 
-      // Expired license routes to /login
+      // Activate User B (after terminal selection) without saved terminal -> /terminal (NOT /user-selection)
+      await UserSqlite.instance.setActiveUser(userB.id);
+      await TerminalService.instance.clearTerminal();
+      expect(
+        await resolveStartupRoute(licenseExpired: false),
+        '/terminal',
+      );
+      expect((await AuthService.instance.getStoredUser())?.id, userB.id);
+      expect(await AuthService.instance.getToken(), 'tok-b');
+      expect(AuthService.instance.activeUserNotifier.value?.id, userB.id);
+
+      // Reopen app with active User B AND saved terminal -> /main (NOT /user-selection)
+      const savedTerm = TerminalModel(
+        id: 12,
+        businessId: '988',
+        terminalName: 'Front Counter',
+        terminalCode: 'POS-1',
+        terminalType: 'Primary',
+        status: 'Active',
+      );
+      await TerminalService.instance.selectTerminal(savedTerm);
+      expect(
+        await resolveStartupRoute(licenseExpired: false),
+        '/main',
+      );
+      expect((await AuthService.instance.getStoredUser())?.id, userB.id);
+      expect(TerminalService.instance.current?.id, 12);
+
+      // Expired license deactivates active user and routes to /login
       expect(
         await resolveStartupRoute(licenseExpired: true),
         '/login',
       );
+      expect(await UserSqlite.instance.getActiveUser(), isNull);
     });
   });
 

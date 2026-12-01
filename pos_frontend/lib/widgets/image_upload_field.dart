@@ -201,6 +201,7 @@ class _ImageUploadFieldState extends State<ImageUploadField> {
           ? CachedUrlImage(
               imageUrl: widget.imageUrl,
               fit: BoxFit.cover,
+              allowNetworkDownload: true,
               fallback: _placeholder(Icons.broken_image_outlined),
             )
           : _placeholder(Icons.image_outlined),

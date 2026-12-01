@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -8,16 +6,10 @@ import '../models/terminal_model.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
-import '../services/kitchen_auto_print.dart';
-import '../services/notification_center.dart';
-import '../services/receipt_auto_print.dart';
-import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../services/cash_float_service.dart';
 import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
-import '../state/floor_plan_state.dart';
-import '../state/product_catalog.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
@@ -146,21 +138,13 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       });
     }
 
-    // Connect now rather than on the dashboard, so a Primary terminal is
-    // already in the business room before the first order can arrive.
-    await SocketService.instance.connect();
-    KitchenAutoPrint.instance.start();
-    // Companion service: silently prints customer receipts for Sub-terminal
-    // orders on the Primary Terminal. Checks PrintGate.allowed internally.
-    ReceiptAutoPrint.instance.start();
-    unawaited(NotificationCenter.instance.start());
+    // Persist the newly active user (`is_active = 1`) once terminal selection
+    // completes, automatically deactivating any previously active user (`is_active = 0`).
+    await AuthService.instance.markCurrentUserActive();
 
-    // Pre-load the floor plan from SQLite in the background so Dine-In
-    // opens instantly without a network request.
-    unawaited(FloorPlanState.instance.ensureLoaded());
-
-    // When connecting to the POS terminal, check product_sync_tracking for pending updates
-    unawaited(ProductCatalog.instance.syncPendingUpdates());
+    // Start terminal runtime services and load existing products and images
+    // from SQLite/local storage without triggering Product/Image API syncs.
+    await startActiveTerminalServices();
 
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/main');

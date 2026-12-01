@@ -10,14 +10,13 @@ import '../state/product_catalog.dart';
 //  LOCAL PRODUCT IMAGE WIDGETS
 //
 //  Displays product images strictly from local Android/desktop storage.
-//  NEVER falls back to Image.network, completely preventing repeated
-//  GET /uploads/... requests on app launch, scroll, or rebuild.
+//  NEVER falls back to Image.network or triggers automatic background image
+//  downloads during login / POS rendering.
 //
 //  1. Check product.localImagePath on disk -> Image.file.
 //  2. Check getCachedLocalPath (product ID + URL hash) -> Image.file.
-//  3. If missing from disk, downloads ONCE to local storage via
-//     ImageSyncService.ensureCachedLocally, saves to disk, updates SQLite,
-//     and renders Image.file. While downloading or offline: shows fallback.
+//  3. Otherwise shows fallback until the user triggers a manual header Refresh
+//     or product sync.
 // ══════════════════════════════════════════════════════
 
 class ProductImage extends StatefulWidget {
@@ -40,7 +39,6 @@ class ProductImage extends StatefulWidget {
 
 class _ProductImageState extends State<ProductImage> {
   String? _resolvedLocalPath;
-  bool _downloadInitiated = false;
 
   @override
   void initState() {
@@ -55,7 +53,6 @@ class _ProductImageState extends State<ProductImage> {
         oldWidget.product.imageUrl != widget.product.imageUrl ||
         oldWidget.product.localImagePath != widget.product.localImagePath) {
       _resolvedLocalPath = null;
-      _downloadInitiated = false;
       _resolveOrCacheLocally();
     }
   }
@@ -81,7 +78,7 @@ class _ProductImageState extends State<ProductImage> {
       }
     }
 
-    // Disk cache check by product ID + canonical URL hash
+    // Disk cache check by product ID + canonical URL hash (local storage only)
     final cached = ImageSyncService.getCachedLocalPath(product.id, remoteUrl);
     if (cached != null && cached.isNotEmpty) {
       final file = File(cached);
@@ -90,21 +87,6 @@ class _ProductImageState extends State<ProductImage> {
         ProductCatalog.instance.attachLocalImagePath(product.id, cached);
         return;
       }
-    }
-
-    // Not on disk: download ONCE into local storage (never call Image.network)
-    if (!_downloadInitiated) {
-      _downloadInitiated = true;
-      ImageSyncService.instance.ensureCachedLocally(product).then((savedPath) {
-        if (savedPath != null && savedPath.isNotEmpty) {
-          ProductCatalog.instance.attachLocalImagePath(product.id, savedPath);
-          if (mounted) {
-            setState(() {
-              _resolvedLocalPath = savedPath;
-            });
-          }
-        }
-      });
     }
   }
 
@@ -142,6 +124,7 @@ class CachedUrlImage extends StatefulWidget {
   final BoxFit fit;
   final Widget fallback;
   final BorderRadius? borderRadius;
+  final bool allowNetworkDownload;
 
   const CachedUrlImage({
     super.key,
@@ -149,6 +132,7 @@ class CachedUrlImage extends StatefulWidget {
     this.fit = BoxFit.cover,
     required this.fallback,
     this.borderRadius,
+    this.allowNetworkDownload = false,
   });
 
   @override
@@ -168,7 +152,8 @@ class _CachedUrlImageState extends State<CachedUrlImage> {
   @override
   void didUpdateWidget(covariant CachedUrlImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.imageUrl != widget.imageUrl) {
+    if (oldWidget.imageUrl != widget.imageUrl ||
+        oldWidget.allowNetworkDownload != widget.allowNetworkDownload) {
       _resolvedLocalPath = null;
       _downloadInitiated = false;
       _resolveOrCache();
@@ -188,7 +173,7 @@ class _CachedUrlImageState extends State<CachedUrlImage> {
       }
     }
 
-    if (!_downloadInitiated) {
+    if (widget.allowNetworkDownload && !_downloadInitiated) {
       _downloadInitiated = true;
       ImageSyncService.instance.ensureCachedByUrl(url).then((savedPath) {
         if (mounted && savedPath != null && savedPath.isNotEmpty) {

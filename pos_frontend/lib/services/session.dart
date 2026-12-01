@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../models/user_model.dart';
 import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
@@ -59,8 +61,24 @@ Future<void> resetRuntimeServices() async {
   PrinterService.instance.clearSessionCache();
 }
 
+/// Starts background/local services bound to an authenticated POS terminal
+/// without triggering automatic Product API or Product Image API network syncs.
+Future<void> startActiveTerminalServices() async {
+  // Connect now so the terminal joins its business room for live events.
+  await SocketService.instance.connect();
+  KitchenAutoPrint.instance.start();
+  // Companion service: silently prints customer receipts for Sub-terminal
+  // orders on the Primary Terminal. Checks PrintGate.allowed internally.
+  ReceiptAutoPrint.instance.start();
+  unawaited(NotificationCenter.instance.start());
+
+  // Pre-load the floor plan and product catalogue strictly from SQLite / local storage.
+  unawaited(FloorPlanState.instance.ensureLoaded());
+  unawaited(ProductCatalog.instance.ensureLoaded());
+}
+
 /// Tears down everything a signed-in session owns while keeping previously
-/// authenticated users saved in SQLite `users` for fast switching.
+/// authenticated users saved in SQLite `users` with `is_active = 0`.
 Future<void> signOut() async {
   await resetRuntimeServices();
   await AuthService.instance.logout();

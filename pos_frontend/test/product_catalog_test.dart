@@ -15,8 +15,8 @@ import 'package:flutter_frontend/state/product_catalog.dart';
 // ══════════════════════════════════════════════════════
 //  The behaviour the local-first catalogue exists for:
 //
-//    • a first load with an empty cache downloads, and stores what it got
-//    • every later load is answered locally, with no request at all
+//    • an initial load reads only local cache with ZERO automatic API calls
+//    • Refresh downloads the full catalogue and stores what it got
 //    • a restart reads the stored catalogue instead of downloading again
 //    • Refresh forces a download even though the cache is full
 //    • a failed Refresh leaves the previous catalogue on the till
@@ -85,6 +85,17 @@ http.Client _client() {
       );
     }
 
+    if (path == '/api/products/sync-ack') {
+      return http.Response(jsonEncode({'success': true}), 200);
+    }
+
+    if (path == '/api/products/modifiers/sync') {
+      return http.Response(
+        jsonEncode({'success': true, 'modifiers': [], 'modifier_sets': []}),
+        200,
+      );
+    }
+
     if (path.startsWith('/api/products')) {
       _productRequests.add(request.url);
       if (_productsFail) {
@@ -136,10 +147,17 @@ void main() {
     await ProductCatalog.instance.resetForTests();
   });
 
-  group('first load', () {
-    test('an empty cache downloads once and stores what it got', () async {
+  group('first load & manual refresh', () {
+    test('an empty cache loads locally with ZERO API calls until Refresh is clicked',
+        () async {
       await ProductCatalog.instance.ensureLoaded();
 
+      expect(_productRequests, isEmpty);
+      expect(ProductCatalog.instance.products, isEmpty);
+      expect(ProductCatalog.instance.status, ProductCatalogStatus.ready);
+
+      final ok = await ProductCatalog.instance.refresh(forceFull: true);
+      expect(ok, isTrue);
       expect(_productRequests, hasLength(1));
       expect(ProductCatalog.instance.products, hasLength(3));
 
@@ -149,18 +167,17 @@ void main() {
       expect(stored.syncedAt, isNotNull);
     });
 
-    test('the whole catalogue is paged down, not just the first page',
+    test('the whole catalogue is paged down on Refresh, not just the first page',
         () async {
-      // The screens used to ask for one page of 100 and take whatever came
-      // back, which silently hid every product past the hundredth.
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
 
       expect(_productRequests.single.queryParameters['limit'], '500');
       expect(_productRequests.single.queryParameters['page'], '1');
     });
 
-    test('Inactive products are cached but kept off the menu', () async {
-      await ProductCatalog.instance.ensureLoaded();
+    test('Inactive products are cached on Refresh but kept off the menu',
+        () async {
+      await ProductCatalog.instance.refresh(forceFull: true);
 
       expect(ProductCatalog.instance.products, hasLength(3));
       expect(ProductCatalog.instance.menuProducts, hasLength(2));
@@ -172,8 +189,8 @@ void main() {
   });
 
   group('navigation', () {
-    test('a second load makes no request at all', () async {
-      await ProductCatalog.instance.ensureLoaded();
+    test('repeated screen loads make no request at all', () async {
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(1));
 
       // Quick Sale → Dine-In → Quick Sale: three more mounts, no more requests.
@@ -184,13 +201,13 @@ void main() {
       expect(_productRequests, hasLength(1));
     });
 
-    test('two screens mounting at once share one download', () async {
+    test('two screens mounting at once trigger zero requests', () async {
       await Future.wait([
         ProductCatalog.instance.ensureLoaded(),
         ProductCatalog.instance.ensureLoaded(),
       ]);
 
-      expect(_productRequests, hasLength(1));
+      expect(_productRequests, isEmpty);
     });
   });
 
@@ -216,7 +233,7 @@ void main() {
 
   group('refresh', () {
     test('forces a request even though the cache is full', () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(1));
 
       _serverProducts = [
@@ -233,7 +250,7 @@ void main() {
     });
 
     test('a removed product leaves the cache rather than lingering', () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
 
       _serverProducts = [_product(1, 'Paneer Tikka', sku: 'PT-1')];
       await ProductCatalog.instance.refresh();
@@ -243,7 +260,7 @@ void main() {
     });
 
     test('a failure keeps the existing products and reports why', () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       final before = ProductCatalog.instance.products;
 
       _productsFail = true;
@@ -260,7 +277,7 @@ void main() {
     });
 
     test('two presses at once are one download', () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(1));
 
       final results = await Future.wait([
@@ -276,7 +293,7 @@ void main() {
 
   group('search and filtering', () {
     setUp(() async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
     });
 
     test('filters by category without a request', () async {
@@ -321,7 +338,7 @@ void main() {
 
   group('sign-out', () {
     test('drops the loaded catalogue but keeps the stored one', () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect((await cache.read(_shop)).products, isNotEmpty);
 
       ProductCatalog.instance.endSession();
@@ -335,7 +352,7 @@ void main() {
 
     test('the same business signing back in reads the cache, not the API',
         () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(1));
 
       ProductCatalog.instance.endSession();
@@ -347,9 +364,9 @@ void main() {
       expect(ProductCatalog.instance.products, hasLength(3));
     });
 
-    test('a different business gets its own menu, and the old one is gone',
+    test('a different business clears old business cache on load without auto-downloading, then Refresh fetches its menu',
         () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(ProductCatalog.instance.businessId, _shop);
       expect((await cache.read(_shop)).products, hasLength(3));
 
@@ -362,21 +379,26 @@ void main() {
       await ProductCatalog.instance.ensureLoaded();
 
       expect(ProductCatalog.instance.businessId, _otherShop);
+      expect(ProductCatalog.instance.products, isEmpty);
+      // Still only the initial Refresh request from above; zero auto API calls on load.
+      expect(_productRequests, hasLength(1));
+
+      // First restaurant's menu was cleared cleanly for the different business.
+      expect((await cache.read(_shop)).products, isEmpty);
+
+      // Clicking Refresh downloads the new business's menu.
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(
         ProductCatalog.instance.products.map((p) => p.name),
         ['Their Special'],
       );
       expect(_productRequests, hasLength(2));
-
-      // And the first restaurant's menu is off the device entirely, not merely
-      // filtered out of the queries.
-      expect((await cache.read(_shop)).products, isEmpty);
       expect((await cache.read(_otherShop)).products, hasLength(1));
     });
 
     test('clear() wipes every business, for when that is what is wanted',
         () async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
 
       await ProductCatalog.instance.clear();
 
@@ -394,7 +416,7 @@ void main() {
 
   group('product write-through', () {
     setUp(() async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
     });
 
     test('an edit reaches the state and the cache without a request', () async {
@@ -445,7 +467,7 @@ void main() {
 
   group('category write-through', () {
     setUp(() async {
-      await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
     });
 
     test('a new category appears in the tabs', () async {
@@ -515,19 +537,19 @@ void main() {
   });
 
   group('inventory edits', () {
-    test('a marked-stale catalogue re-syncs on the next screen open', () async {
-      await ProductCatalog.instance.ensureLoaded();
+    test('ensureLoaded does not auto-resync even when marked stale; only Refresh hits Product API', () async {
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(1));
 
       _serverProducts = [_product(1, 'Paneer Tikka', price: 99, sku: 'PT-1')];
       ProductCatalog.instance.markStale();
 
       await ProductCatalog.instance.ensureLoaded();
-      // The re-sync runs behind the products already on screen, so it is not
-      // awaited by `ensureLoaded` — settle the microtasks it queued.
-      await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
 
+      expect(_productRequests, hasLength(1));
+
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(_productRequests, hasLength(2));
       expect(ProductCatalog.instance.products.single.price, 99);
     });

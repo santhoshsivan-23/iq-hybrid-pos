@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../data/business_details_sqlite.dart';
+import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import '../screens/login_screen.dart';
 import 'auth_service.dart';
@@ -63,6 +64,12 @@ class StartupLicenseService {
     UserModel? storedUser;
     try {
       storedUser = await AuthService.instance.getStoredUser();
+      if (storedUser == null) {
+        final activeRecord = await UserSqlite.instance.getActiveUser();
+        if (activeRecord != null) {
+          storedUser = activeRecord.user;
+        }
+      }
     } catch (e) {
       debugPrint('[StartupLicenseService] Error reading stored user: $e');
     }

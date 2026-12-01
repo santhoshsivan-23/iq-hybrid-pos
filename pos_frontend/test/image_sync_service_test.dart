@@ -312,6 +312,15 @@ void main() {
             200,
           );
         }
+        if (path == '/api/products/sync-ack') {
+          return http.Response(jsonEncode({'success': true}), 200);
+        }
+        if (path == '/api/products/modifiers/sync') {
+          return http.Response(
+            jsonEncode({'success': true, 'modifiers': [], 'modifier_sets': []}),
+            200,
+          );
+        }
         if (path.startsWith('/api/products')) {
           recordedProductRequests.add(request.url);
           if (failProductsApi) {
@@ -361,8 +370,8 @@ void main() {
     });
 
     test('full sync on refresh handles added, updated, and deleted products + images + offline SQLite', () async {
-      // ── Step 1: Initial load ───────────────────────────────
-      await ProductCatalog.instance.ensureLoaded();
+      // ── Step 1: Manual full refresh syncs products & images ─────
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(recordedProductRequests, hasLength(1));
       expect(recordedProductRequests.single.queryParameters['updated_since'], isNull);
 
@@ -562,8 +571,8 @@ void main() {
         );
       });
 
-      // Step 1: Initial load downloads images for #1 and #2 once.
-      await ProductCatalog.instance.ensureLoaded();
+      // Step 1: Manual refresh downloads images for #1 and #2 once.
+      await ProductCatalog.instance.refresh(forceFull: true);
       expect(recordedProductRequests, hasLength(1));
       expect(downloadedImagePaths, hasLength(2));
       final initialBurgerPath = ProductCatalog.instance.productById(1)!.localImagePath!;

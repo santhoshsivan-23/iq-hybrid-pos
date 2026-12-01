@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'constants/app_constants.dart';
+import 'data/business_details_sqlite.dart';
 import 'data/user_sqlite.dart';
 import 'screens/app_restart_loading_screen.dart';
 import 'screens/login_screen.dart';
@@ -13,10 +14,12 @@ import 'screens/terminal_selection_screen.dart';
 import 'screens/user_selection_screen.dart';
 import 'printing/inbuilt_printer.dart';
 import 'services/auth_service.dart';
+import 'services/business_module_service.dart';
 import 'services/license_reminder_service.dart';
 import 'services/image_sync_service.dart';
 import 'services/session.dart';
 import 'services/startup_license_service.dart';
+import 'services/terminal_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -34,11 +37,23 @@ void main() async {
   // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+  // Restore any active SQLite user credentials before validating license on startup.
+  if (!await AuthService.instance.isLoggedIn()) {
+    final activeRecord = await UserSqlite.instance.getActiveUser();
+    if (activeRecord != null && activeRecord.sessionToken.trim().isNotEmpty) {
+      await AuthService.instance.restoreActiveUserSession(activeRecord);
+    }
+  }
+
   // Validate license on startup (calls POS Modules API, updates locally stored expiration date)
   final licenseResult = await StartupLicenseService.instance.validateStartupLicense();
   final initialRoute = await resolveStartupRoute(
     licenseExpired: licenseResult.isExpired,
   );
+
+  if (initialRoute == '/main') {
+    unawaited(startActiveTerminalServices());
+  }
 
   runApp(
     RestartWidget(
@@ -48,11 +63,13 @@ void main() async {
   );
 }
 
-/// Resolves which authentication entry screen the app opens onto.
+/// Resolves which screen the app opens onto on normal startup or reopen.
 ///
-/// Opens `/user-selection` whenever local SQLite holds previously
-/// authenticated users (after clearing any leftover runtime session/terminal),
-/// or `/login` on first-time launch or license expiry.
+/// If an active user (`is_active = 1`) exists in local SQLite, restores their
+/// session directly into `/main` (when a terminal is saved) or `/terminal`
+/// without forcing `/user-selection`. Opens `/user-selection` only after logout
+/// (when stored users exist with `is_active = 0`), or `/login` on first launch
+/// or license expiry.
 Future<String> resolveStartupRoute({required bool licenseExpired}) async {
   final isLoggedIn = await AuthService.instance.isLoggedIn();
   var hasStoredUsers = await UserSqlite.instance.hasUsers();
@@ -62,19 +79,39 @@ Future<String> resolveStartupRoute({required bool licenseExpired}) async {
     final storedUser = await AuthService.instance.getStoredUser();
     final storedToken = await AuthService.instance.getToken();
     if (storedUser != null && storedToken != null && storedToken.isNotEmpty) {
+      final savedTerminal = await TerminalService.instance.loadStoredTerminal();
       await UserSqlite.instance.upsertUser(
         storedUser,
         sessionToken: storedToken,
+        isActive: savedTerminal != null,
       );
       hasStoredUsers = true;
     }
   }
 
   if (licenseExpired) {
-    if (isLoggedIn) {
+    if (isLoggedIn || await UserSqlite.instance.getActiveUser() != null) {
       await signOut();
     }
     return '/login';
+  }
+
+  final activeRecord = await UserSqlite.instance.getActiveUser();
+  if (activeRecord != null && activeRecord.sessionToken.trim().isNotEmpty) {
+    await AuthService.instance.restoreActiveUserSession(activeRecord);
+    final bizId = activeRecord.user.businessId;
+    if (bizId.isNotEmpty) {
+      final localConfig =
+          await BusinessDetailsSqlite.instance.getBusinessDetails(bizId);
+      final fallbackConfig = activeRecord.moduleConfig;
+      if (localConfig != null) {
+        BusinessModuleService.instance.configNotifier.value = localConfig;
+      } else if (fallbackConfig != null) {
+        BusinessModuleService.instance.configNotifier.value = fallbackConfig;
+      }
+    }
+    final savedTerminal = await TerminalService.instance.loadStoredTerminal();
+    return savedTerminal != null ? '/main' : '/terminal';
   }
 
   if (hasStoredUsers) {

@@ -300,6 +300,7 @@ void main() {
       // Monday 2026-06-01 at 09:30 AM
       ProductCatalog.instance.clock = () => DateTime(2026, 6, 1, 9, 30);
       await ProductCatalog.instance.ensureLoaded();
+      await ProductCatalog.instance.refresh(forceFull: true);
 
       // Inventory holds all 6 rows unfiltered
       expect(ProductCatalog.instance.products, hasLength(6));
@@ -441,6 +442,7 @@ void main() {
       ProductService.instance.client = mockClient;
       CategoryService.instance.client = mockClient;
       await ProductCatalog.instance.resetForTests();
+      await ProductCatalog.instance.refresh(forceFull: true);
     });
 
     testWidgets(

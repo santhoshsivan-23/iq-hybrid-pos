@@ -76,6 +76,7 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _loadUser();
+    AuthService.instance.activeUserNotifier.addListener(_onActiveUserChanged);
     _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
     SettingsService.instance.getViewOrdersMode().then((_) {
       if (mounted) setState(() {});
@@ -105,8 +106,16 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _orderSub?.cancel();
+    AuthService.instance.activeUserNotifier.removeListener(_onActiveUserChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     super.dispose();
+  }
+
+  void _onActiveUserChanged() {
+    final nextUser = AuthService.instance.activeUserNotifier.value;
+    if (mounted) {
+      setState(() => _currentUser = nextUser);
+    }
   }
 
   void _onSettingsSynced() {

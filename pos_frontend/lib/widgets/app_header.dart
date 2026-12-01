@@ -58,6 +58,7 @@ class _AppHeaderState extends State<AppHeader> {
   void initState() {
     super.initState();
     _loadUser();
+    AuthService.instance.activeUserNotifier.addListener(_onActiveUserChanged);
     // Ticks the clock display once a second.
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
@@ -70,9 +71,17 @@ class _AppHeaderState extends State<AppHeader> {
 
   @override
   void dispose() {
+    AuthService.instance.activeUserNotifier.removeListener(_onActiveUserChanged);
     _clock?.cancel();
     _liveSub?.cancel();
     super.dispose();
+  }
+
+  void _onActiveUserChanged() {
+    final nextUser = AuthService.instance.activeUserNotifier.value;
+    if (mounted) {
+      setState(() => _user = nextUser);
+    }
   }
 
   Future<void> _loadUser() async {

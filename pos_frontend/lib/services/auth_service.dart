@@ -41,6 +41,11 @@ class AuthService {
   @visibleForTesting
   http.Client client = http.Client();
 
+  /// Reactive active user holder so headers, sidebars, and screens stay synced
+  /// whenever a user logs in, switches, updates profile, or logs out.
+  final ValueNotifier<UserModel?> activeUserNotifier =
+      ValueNotifier<UserModel?>(null);
+
   // ── Register ──────────────────────────────────────
   /// Sends a registration request to the backend.
   /// Returns a [Map] with `success`, `message`, and optionally `user`.
@@ -191,15 +196,47 @@ class AuthService {
     required UserModel user,
     required String token,
     Map<String, dynamic>? rawUserJson,
+    bool? isActive,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.prefToken, token);
     await prefs.setString(AppConstants.prefUser, user.toJsonString());
+    activeUserNotifier.value = user;
     await UserSqlite.instance.upsertUser(
       user,
       sessionToken: token,
       rawUserJson: rawUserJson,
+      isActive: isActive,
     );
+  }
+
+  /// Marks the currently stored user as active (`is_active = 1`) in SQLite
+  /// and deactivates all previously active users (`is_active = 0`).
+  Future<void> markCurrentUserActive() async {
+    final user = await getStoredUser();
+    if (user != null && user.id > 0) {
+      await UserSqlite.instance.setActiveUser(user.id);
+      activeUserNotifier.value = user;
+    }
+  }
+
+  /// Restores the active user's session credentials from SQLite back into
+  /// [SharedPreferences] and updates [activeUserNotifier].
+  Future<void> restoreActiveUserSession(StoredUserRecord record) async {
+    final token = record.sessionToken.trim();
+    if (token.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefToken, token);
+    await prefs.setString(AppConstants.prefUser, record.user.toJsonString());
+    activeUserNotifier.value = record.user;
+  }
+
+  /// Updates the cached [UserModel] in [SharedPreferences] and notifies UI
+  /// listeners (header, shell permissions) without altering `is_active`.
+  Future<void> updateCachedUser(UserModel user) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefUser, user.toJsonString());
+    activeUserNotifier.value = user;
   }
 
   /// Validates a locally stored user's saved session token against the backend
@@ -318,16 +355,24 @@ class AuthService {
   // ── Session helpers ───────────────────────────────
   /// Returns the stored JWT token, or null if not logged in.
   Future<String?> getToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(AppConstants.prefToken);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getString(AppConstants.prefToken);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Returns the stored [UserModel], or null if not logged in.
   Future<UserModel?> getStoredUser() async {
-    final prefs = await SharedPreferences.getInstance();
-    final json = prefs.getString(AppConstants.prefUser);
-    if (json == null) return null;
-    return UserModel.fromJsonString(json);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final json = prefs.getString(AppConstants.prefUser);
+      if (json == null) return null;
+      return UserModel.fromJsonString(json);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Returns the current business ID from the stored session user, or null if not logged in.
@@ -366,6 +411,8 @@ class AuthService {
         await prefs.setString(AppConstants.prefUser, jsonEncode(map));
       } catch (_) {}
     }
+    activeUserNotifier.value = null;
+    await UserSqlite.instance.deactivateAllUsers();
     BusinessModuleService.instance.resetToDefault();
   }
 
