@@ -60,6 +60,12 @@ class ExportStorage {
   /// `IQ POS/Barcode PDF`, as path segments.
   static const List<String> barcodePdfPath = [appFolder, barcodePdfFolder];
 
+  /// The uploaded label logos folder inside [appFolder].
+  static const String logoFolder = 'Logo';
+
+  /// `IQ POS/Logo`, as path segments.
+  static const List<String> logoPath = [appFolder, logoFolder];
+
   /// The table QR code sheets' folder inside it.
   static const String tableQrPdfFolder = 'Table QR Codes';
 
@@ -121,6 +127,29 @@ class ExportStorage {
       fileName: fileName,
       folders: reportsPath,
       mimeType: 'application/pdf',
+    );
+  }
+
+  /// Resolves the `IQ POS/Logo` directory path at the same level as
+  /// `IQ POS/Barcode PDF` **without creating it on disk**.
+  Future<Directory> resolveLogoDirectory() async {
+    final root = rootOverride ?? (await getApplicationDocumentsDirectory()).path;
+    return Directory(p.joinAll([root, ...logoPath]));
+  }
+
+  /// Best-effort mirror of a newly saved logo into Android shared Downloads so
+  /// it appears under `Downloads/IQ POS/Logo` alongside `Barcode PDF`.
+  Future<void> mirrorLogoToSharedStorage({
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    if (rootOverride != null || kIsWeb || !Platform.isAndroid) return;
+    await save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: logoPath,
+      mimeType: mimeType,
     );
   }
 

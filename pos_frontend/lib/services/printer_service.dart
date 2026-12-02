@@ -16,11 +16,13 @@ import '../printing/android_usb_printer.dart';
 import '../printing/esc_pos.dart';
 import '../printing/inbuilt_printer.dart';
 import '../printing/label_printer_commands.dart';
+import '../printing/logo_label_commands.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
+import 'label_logo_service.dart';
 import 'settings_service.dart';
 import 'upload_service.dart';
 
@@ -1639,6 +1641,85 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       return PrintResult(
         success: false,
         error: 'Test label print failed: ${_message(err)}',
+      );
+    }
+  }
+
+  /// Sends an independent Logo & Text sticker to one active USB printer in
+  /// Label Printer mode (`isUsbLabelPrinterMode == true`).
+  ///
+  /// Completely independent of product label printing, order/kitchen receipts,
+  /// and barcode export/printing.
+  Future<PrintResult> printLogoAndTextLabel(
+    int id, {
+    required Uint8List logoBytes,
+    String topText = '',
+    LogoTextAlignment alignment = LogoTextAlignment.center,
+    bool enabled = true,
+  }) async {
+    if (!enabled) {
+      return const PrintResult(
+        success: false,
+        error: 'Print Logo is disabled.',
+      );
+    }
+    if (logoBytes.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'Please select a logo to print.',
+      );
+    }
+
+    final printer = await getById(id);
+    if (printer == null) {
+      return const PrintResult(success: false, error: 'Printer not found.');
+    }
+    if (!printer.isEnabled || !printer.isUsbLabelPrinterMode) {
+      return const PrintResult(
+        success: false,
+        error: 'Logo printing requires an active USB Label Printer (toggle OFF).',
+      );
+    }
+
+    final size = printer.resolvedLabelSize;
+    final bytes = await buildLogoAndTextLabelBytes(
+      logoBytes: logoBytes,
+      topText: topText,
+      alignment: alignment,
+      protocol: printer.labelProtocol,
+      widthMm: size.widthMm,
+      heightMm: size.heightMm,
+    );
+    if (bytes.isEmpty) {
+      return const PrintResult(
+        success: false,
+        error: 'Could not encode logo image for label printer.',
+      );
+    }
+
+    final jobReceipt = ReceiptData(
+      businessName:
+          printer.businessName.trim().isNotEmpty ? printer.businessName.trim() : 'IQ POS',
+      order: ReceiptOrder(
+        orderNumber: 'LOGO-LABEL',
+        status: 'logo label',
+        subtotal: 0,
+        total: 0,
+        orderType: 'QuickSale',
+        createdAt: DateTime.now(),
+      ),
+      items: const [],
+      paperSize: printer.paperSize,
+      document: PrintDocument.receipt,
+    );
+
+    try {
+      await _sendRawLabelBytes(printer, jobReceipt, bytes);
+      return PrintResult(success: true, printerName: printer.printerName);
+    } catch (err) {
+      return PrintResult(
+        success: false,
+        error: 'Logo label print failed: ${_message(err)}',
       );
     }
   }

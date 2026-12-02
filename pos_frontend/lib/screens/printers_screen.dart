@@ -17,6 +17,7 @@ import '../printing/inbuilt_printer.dart';
 import '../services/auth_service.dart';
 import '../services/printer_service.dart';
 import '../widgets/app_dropdown.dart';
+import '../widgets/label_logo_dialog.dart';
 
 /// Whether this build drives USB printers off the device's own USB bus.
 ///
@@ -220,6 +221,10 @@ class _PrintersScreenState extends State<PrintersScreen> {
       if (!mounted) return;
       setState(() => _testStatus[id] = null);
     });
+  }
+
+  Future<void> _handleOpenAddLogoDialog(PrinterSettings printer) async {
+    await showLabelLogoDialog(context, printer: printer);
   }
 
   Future<void> _handleEditPrinterGroups(PrinterSettings printer) async {
@@ -1407,6 +1412,13 @@ class _PrintersScreenState extends State<PrintersScreen> {
                       () => _handleTestLabelPrint(printer.id),
                       icon: Icons.label_outline_rounded,
                     ),
+                    if (printer.isEnabled)
+                      _smallButton(
+                        'Add Logo',
+                        () => _handleOpenAddLogoDialog(printer),
+                        icon: Icons.add_photo_alternate_outlined,
+                        buttonKey: Key('usb_add_logo_button_${printer.id}'),
+                      ),
                     _smallButton('Delete', () => _handleDelete(printer.id),
                         danger: true, icon: Icons.delete_outline_rounded),
                   ],
@@ -1863,8 +1875,9 @@ class _PrintersScreenState extends State<PrintersScreen> {
       );
 
   Widget _smallButton(String label, VoidCallback onTap,
-          {bool danger = false, IconData? icon}) =>
+          {bool danger = false, IconData? icon, Key? buttonKey}) =>
       InkWell(
+        key: buttonKey,
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Container(
