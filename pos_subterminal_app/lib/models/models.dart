@@ -490,6 +490,12 @@ class FloorModel {
         name: json['name']?.toString() ?? '',
         tableCount: AppConstants.parseInt(json['table_count']),
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'table_count': tableCount,
+      };
 }
 
 class TableModel {
@@ -529,6 +535,15 @@ class TableModel {
   bool get isAvailable => status == 'Available' && !hasActiveOrder;
   bool get isReserved => status == 'Reserved' && !hasActiveOrder;
   bool get isInKitchen => hasActiveOrder;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'floor_id': floorId,
+        if (floorName != null) 'floor_name': floorName,
+        'table_name': tableName,
+        'status': status,
+        'has_active_order': hasActiveOrder,
+      };
 }
 
 // ── Cart ────────────────────────────────────────────

@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import '../models/tax_model.dart';
+import '../services/settings_service.dart';
 import '../state/menu_layout_preference.dart';
 import '../state/product_catalog.dart';
 import '../utils/kitchen_delta.dart';
+import '../utils/order_pricing.dart';
 import '../widgets/modifier_selection_dialogs.dart';
 import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/refresh_products_button.dart';
+import '../widgets/tax_breakdown_dialog.dart';
 
 /// The order-building screen, shared by Dining and Quick Sale.
 ///
@@ -100,14 +104,25 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   /// [CartItem.kitchenKey]. Empty for a fresh table and for every quick sale.
   Map<String, int> _kitchenSent = {};
 
-  static const double _taxPercentage = 5.0;
+  final SettingsService _settings = SettingsService.instance;
+  double _taxPercentage = SettingsService.instance.taxPercentageSync;
+  TaxGroupModel? _activeTaxGroup =
+      SettingsService.instance.getActiveTaxGroupSync();
+  bool _roundOffEnabled =
+      SettingsService.instance.getRoundOffSettingsSync().enabled;
+  String _roundOffType =
+      SettingsService.instance.getRoundOffSettingsSync().type;
+  double _roundOffValue =
+      SettingsService.instance.getRoundOffSettingsSync().value;
 
   @override
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
     _layoutPref.addListener(_onLayoutChanged);
+    _settings.syncRevision.addListener(_onSettingsChanged);
     _layoutPref.ensureLoaded();
+    _loadSettings();
     // Cache-first, and a no-op once the catalogue is loaded. Opening a second
     // table issues no product request at all.
     _catalog.ensureLoaded();
@@ -118,9 +133,30 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
     _layoutPref.removeListener(_onLayoutChanged);
+    _settings.syncRevision.removeListener(_onSettingsChanged);
     _searchCtrl.dispose();
     _customerCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    if (!mounted) return;
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    await _settings.ensureLoaded(forceReload: true);
+    final tax = await _settings.getTaxPercentage();
+    final activeGroup = await _settings.getLocalActiveTaxGroup(forceReload: true);
+    final roundOff = await _settings.getRoundOffSettings();
+    if (!mounted) return;
+    setState(() {
+      _taxPercentage = tax;
+      _activeTaxGroup = activeGroup;
+      _roundOffEnabled = roundOff.enabled;
+      _roundOffType = roundOff.type;
+      _roundOffValue = roundOff.value;
+    });
   }
 
   void _onLayoutChanged() {
@@ -361,8 +397,27 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   double get _subtotal =>
       _cart.fold<double>(0, (sum, item) => sum + item.lineTotal);
-  double get _taxAmount => _subtotal * _taxPercentage / 100;
-  double get _grandTotal => _subtotal + _taxAmount;
+
+  List<OrderPricingItem> get _pricingItems => _cart
+      .map(
+        (item) => OrderPricingItem(
+          productId: item.product.id,
+          lineSubtotal: item.lineTotal,
+        ),
+      )
+      .toList();
+
+  OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
+        subtotal: _subtotal,
+        taxPercentage: _taxPercentage,
+        taxGroup: _activeTaxGroup,
+        roundOffEnabled: _roundOffEnabled,
+        roundOffType: _roundOffType,
+        roundOffValue: _roundOffValue,
+        items: _pricingItems,
+      );
+
+  double get _grandTotal => _pricing.payableAmount;
   int get _itemCount => _cart.fold<int>(0, (sum, item) => sum + item.quantity);
 
   /// The cart collapsed the way the kitchen counts it.
@@ -1609,6 +1664,23 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                             size: 17,
                             color: AppConstants.textMedium,
                           ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _pricing.hasTaxGroup
+                                  ? '· ${_pricing.taxGroupName} (${formatTaxPercentLabel(_pricing.taxPercentage)}%)'
+                                  : '· Tax ${formatTaxPercentLabel(_pricing.taxPercentage)}%',
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: _pricing.hasTaxGroup
+                                    ? AppConstants.greenDark
+                                    : AppConstants.textLight,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         ],
                       ),
                       Text(
@@ -1781,20 +1853,41 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-            child: Column(
-              children: [
-                _totalRow('Subtotal', _subtotal),
-                const SizedBox(height: 5),
-                _totalRow(
-                  'Tax (${_taxPercentage.toStringAsFixed(0)}%)',
-                  _taxAmount,
-                ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 9),
-                  child: Divider(height: 1, color: AppConstants.border),
-                ),
-                _totalRow('Total', _grandTotal, emphasise: true),
-              ],
+            child: Builder(
+              builder: (_) {
+                final pricing = _pricing;
+                return Column(
+                  children: [
+                    _totalRow('Subtotal', pricing.subtotal),
+                    const SizedBox(height: 5),
+                    CartTaxSummaryRow(pricing: pricing),
+                    if (pricing.hasRoundOff) ...[
+                      const SizedBox(height: 5),
+                      _totalRow('Total', pricing.originalAmount),
+                      const SizedBox(height: 5),
+                      _roundOffRow(
+                        'Round-Off (${pricing.roundOffType})',
+                        pricing.roundOffAmount,
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 9),
+                        child: Divider(height: 1, color: AppConstants.border),
+                      ),
+                      _totalRow(
+                        'Payable Amount',
+                        pricing.payableAmount,
+                        emphasise: true,
+                      ),
+                    ] else ...[
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 9),
+                        child: Divider(height: 1, color: AppConstants.border),
+                      ),
+                      _totalRow('Total', pricing.grandTotal, emphasise: true),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
           SafeArea(
@@ -1943,6 +2036,35 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
           color: enabled ? AppConstants.textDark : AppConstants.textLight,
         ),
       ),
+    );
+  }
+
+  Widget _roundOffRow(String label, double amount) {
+    final isPositive = amount > 0;
+    final formatted = isPositive
+        ? '+${AppConstants.money(amount)}'
+        : '-${AppConstants.money(amount.abs())}';
+    final amountColor = isPositive ? AppConstants.greenDark : AppConstants.red;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            color: AppConstants.textMedium,
+          ),
+        ),
+        Text(
+          formatted,
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: amountColor,
+          ),
+        ),
+      ],
     );
   }
 

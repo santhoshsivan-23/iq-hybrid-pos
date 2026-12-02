@@ -4,7 +4,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import '../models/tax_model.dart';
+import '../utils/order_pricing.dart';
 import 'auth_service.dart';
+import 'settings_service.dart';
 
 /// Everything the Mobile POS reads and writes, in one service.
 ///
@@ -73,6 +76,10 @@ class PosService {
   /// same seam the tablet app's services use.
   @visibleForTesting
   http.Client client = http.Client();
+
+  /// Active HTTP client used by services; delegates to [client] so tests
+  /// mocking [PosService.instance.client] also cover settings sync requests.
+  http.Client get httpClient => client;
 
   static const String typeQuickSale = 'QuickSale';
   static const String typeDineIn = 'DineIn';
@@ -696,7 +703,12 @@ class PosService {
     required String orderType,
     required String orderStatus,
     String? businessId,
-    double taxPercentage = 5.0,
+    double? taxPercentage,
+    TaxGroupModel? taxGroup,
+    bool useConfiguredTaxGroup = true,
+    bool? roundOffEnabled,
+    String? roundOffType,
+    double? roundOffValue,
     int? floorId,
     String? floorName,
     int? tableId,
@@ -710,22 +722,45 @@ class PosService {
       return {'success': false, 'message': 'Add at least one item first.'};
     }
 
-    // Same order of operations as the tablet POS: discount comes off the
-    // subtotal first, then tax applies to what is left. Computing it any other
-    // way would make the same basket total differently depending on which app
-    // rang it, and Sales History would show a figure the handheld never had.
-    final subtotal = items.fold<double>(0, (sum, i) => sum + i.lineTotal);
+    // Same order of operations as the main POS: discount comes off the
+    // subtotal first, then active Tax Group (or fallback Normal Tax) applies,
+    // and finally Round-Off (Round Up / Round Down) produces the payable total.
+    await SettingsService.instance.ensureLoaded(forceReload: true);
+    final effectiveTaxPct =
+        taxPercentage ?? await SettingsService.instance.getTaxPercentage();
+    final effectiveTaxGroup = taxGroup ??
+        (useConfiguredTaxGroup
+            ? SettingsService.instance.getActiveTaxGroupSync()
+            : null);
+    final roCfg = await SettingsService.instance.getRoundOffSettings();
+    final effectiveRoEnabled = roundOffEnabled ?? roCfg.enabled;
+    final effectiveRoType =
+        (roundOffType != null && roundOffType.trim().isNotEmpty)
+            ? SettingsService.normalizeRoundOffType(roundOffType)
+            : roCfg.type;
+    final effectiveRoValue =
+        (roundOffValue != null && roundOffValue > 0)
+            ? roundOffValue
+            : roCfg.value;
 
-    double discountAmount = 0;
-    if (discountType == 'fixed') {
-      discountAmount = discountValue > subtotal ? subtotal : discountValue;
-    } else if (discountType == 'percentage') {
-      discountAmount = (subtotal * discountValue / 100).clamp(0, subtotal);
-    }
-
-    final taxable = (subtotal - discountAmount).clamp(0, double.infinity);
-    final taxAmount = taxable * taxPercentage / 100;
-    final grandTotal = taxable + taxAmount;
+    final pricing = OrderPricing.computeTotals(
+      subtotal: items.fold<double>(0, (sum, i) => sum + i.lineTotal),
+      normalDiscountType: discountType,
+      normalDiscountValue: discountValue,
+      taxPercentage: effectiveTaxPct,
+      taxGroup: effectiveTaxGroup,
+      roundOffEnabled: effectiveRoEnabled,
+      roundOffType: effectiveRoType,
+      roundOffValue: effectiveRoValue,
+      items: items
+          .map(
+            (i) => OrderPricingItem(
+              productId: i.product.id,
+              lineSubtotal: i.lineTotal,
+            ),
+          )
+          .toList(),
+    );
 
     try {
       final resolvedBizId = await _resolveBusinessId(businessId);
@@ -742,13 +777,29 @@ class PosService {
               if (resolvedBizId.isNotEmpty) 'business_id': resolvedBizId,
               'terminal_id': _terminal?.id,
               'items': items.map((i) => i.toOrderItem()).toList(),
-              'subtotal': subtotal,
+              'subtotal': pricing.subtotal,
               'discount_type': discountType,
               'discount_value': discountValue,
-              'discount_amount': discountAmount,
-              'tax_percentage': taxPercentage,
-              'tax_amount': taxAmount,
-              'grand_total': grandTotal,
+              'discount_amount': pricing.normalDiscountAmount,
+              'tax_percentage': pricing.taxPercentage,
+              'tax_amount': pricing.taxAmount,
+              'tax_group_id': pricing.taxGroupId,
+              if (pricing.taxGroupName != null &&
+                  pricing.taxGroupName!.isNotEmpty)
+                'tax_group_name': pricing.taxGroupName,
+              if (pricing.taxBreakdown.isNotEmpty)
+                'tax_breakdown':
+                    pricing.taxBreakdown.map((t) => t.toJson()).toList(),
+              if (pricing.itemTaxBreakdowns.isNotEmpty)
+                'item_tax_breakdowns':
+                    pricing.itemTaxBreakdowns.map((t) => t.toJson()).toList(),
+              'original_amount': pricing.originalAmount,
+              'round_off_amount': pricing.roundOffAmount,
+              'payable_amount': pricing.payableAmount,
+              'round_off_enabled': pricing.roundOffEnabled,
+              'round_off_type': pricing.roundOffType,
+              'round_off_value': pricing.roundOffValue,
+              'grand_total': pricing.payableAmount,
               'order_status': orderStatus,
               'order_type': orderType,
               'floor_id': floorId,

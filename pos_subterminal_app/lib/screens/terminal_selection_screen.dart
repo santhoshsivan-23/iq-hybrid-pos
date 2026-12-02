@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../services/auth_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
+import '../services/settings_service.dart';
 
 /// Sub terminal picker, shown after sign-in.
 ///
@@ -131,6 +132,11 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     }
 
     await PosService.instance.selectTerminal(terminal);
+    try {
+      await SettingsService.instance
+          .syncSettings()
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {}
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/home');
   }

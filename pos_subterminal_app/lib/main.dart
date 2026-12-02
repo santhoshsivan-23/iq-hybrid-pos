@@ -8,6 +8,7 @@ import 'screens/login_screen.dart';
 import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/pos_service.dart';
+import 'services/settings_service.dart';
 import 'state/menu_layout_preference.dart';
 import 'state/product_catalog.dart';
 
@@ -34,11 +35,10 @@ Future<void> main() async {
     } else {
       initialRoute = '/home';
 
-      // Deliberately not awaited. The stored catalogue is read while the first
-      // frame is drawn, so the first table a waiter opens shows a menu instead of
-      // a spinner — but a slow disk, or an empty cache that has to download 5,000
-      // products over the restaurant's wifi, must never stand between a waiter
-      // and a running app.
+      // Immediately hydrate stored settings and refresh in background so the
+      // latest Tax Group, Normal Tax, and Round-Off rules are ready.
+      await SettingsService.instance.ensureLoaded();
+      unawaited(SettingsService.instance.syncSettings());
       unawaited(ProductCatalog.instance.ensureLoaded());
     }
   }

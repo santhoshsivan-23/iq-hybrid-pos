@@ -19,6 +19,13 @@ class AppConstants {
 
   static const String loginEndpoint = '/api/auth/login';
   static const String terminalsEndpoint = '/api/terminals';
+  static const String syncSettingsEndpoint = '/api/settings/sync';
+  static const String settingsEndpoint = '/api/settings';
+  static const String taxesEndpoint = '/api/taxes';
+  static const String floorsEndpoint = '/api/floors';
+  static const String tablesEndpoint = '/api/tables';
+  static const String paymentMethodsEndpoint = '/api/payment-methods';
+  static const String printersEndpoint = '/api/printers';
 
   static const Map<String, String> apiHeaders = {
     'ngrok-skip-browser-warning': 'true',
@@ -34,6 +41,27 @@ class AppConstants {
   static const String prefUser = 'auth_user';
   static const String prefTerminal = 'selected_terminal';
   static const String prefMenuLayout = 'menu_layout_mode';
+  static const String prefSyncedBusinessId = 'synced_settings_business_id';
+  static const String prefSyncedSettingsAt = 'synced_settings_at';
+  static const String prefSyncedSettingsJson = 'synced_settings_json';
+  static const String prefTax = 'configured_tax_percentage';
+  static const String prefSyncedTax = 'synced_tax_percentage';
+  static const String prefTaxesJson = 'synced_taxes_json';
+  static const String prefTaxGroupsJson = 'synced_tax_groups_json';
+  static const String prefActiveTaxGroupId = 'synced_active_tax_group_id';
+  static const String prefActiveTaxGroupJson = 'synced_active_tax_group_json';
+  static const String prefRoundOffEnabled = 'configured_round_off_enabled';
+  static const String prefRoundOffType = 'configured_round_off_type';
+  static const String prefRoundOffValue = 'configured_round_off_value';
+  static const String prefSyncedRoundOffEnabled = 'synced_round_off_enabled';
+  static const String prefSyncedRoundOffType = 'synced_round_off_type';
+  static const String prefSyncedRoundOffValue = 'synced_round_off_value';
+  static const String prefSyncedFloorsJson = 'synced_floors_json';
+  static const String prefSyncedTablesJson = 'synced_tables_json';
+  static const String prefSyncedPaymentMethodsJson = 'synced_payment_methods_json';
+  static const String prefSyncedLanPrinterCount = 'synced_lan_printer_count';
+  static const String prefQrOrderType = 'configured_qr_order_type';
+  static const String prefSyncedQrOrderType = 'synced_qr_order_type';
 
   // ── Palette (matches the tablet POS light theme) ──
   static const Color green = Color(0xFF3DB83A);

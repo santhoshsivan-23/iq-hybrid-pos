@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import '../models/tax_model.dart';
 import '../services/auth_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
+import '../services/settings_service.dart';
 import '../state/menu_layout_preference.dart';
 import '../widgets/refresh_products_button.dart';
 
@@ -21,18 +23,110 @@ class AccountScreen extends StatefulWidget {
 
 class _AccountScreenState extends State<AccountScreen> {
   UserModel? _user;
+  bool _isSyncingSettings = false;
+  String? _syncSettingsFeedback;
+  bool _syncSettingsOk = true;
+  DateTime? _lastSyncedSettingsAt;
+  double _syncedTax = 5.0;
+  int _syncedTaxCount = 0;
+  int _syncedTaxGroupCount = 0;
+  TaxGroupModel? _syncedActiveTaxGroup;
+  ({bool enabled, String type, double value}) _syncedRoundOff = (
+    enabled: true,
+    type: SettingsService.kRoundOffTypeUp,
+    value: 0.05,
+  );
+  int _syncedFloorCount = 0;
+  int _syncedTableCount = 0;
+  int _syncedPaymentMethodCount = 0;
 
   @override
   void initState() {
     super.initState();
     MenuLayoutPreference.instance.ensureLoaded();
+    SettingsService.instance.syncRevision.addListener(_onSettingsRevision);
     _load();
+    _loadSettingsStatus();
+  }
+
+  @override
+  void dispose() {
+    SettingsService.instance.syncRevision.removeListener(_onSettingsRevision);
+    super.dispose();
+  }
+
+  void _onSettingsRevision() {
+    if (!mounted) return;
+    _loadSettingsStatus();
   }
 
   Future<void> _load() async {
     final user = await AuthService.instance.getStoredUser();
     if (!mounted) return;
     setState(() => _user = user);
+  }
+
+  Future<void> _loadSettingsStatus() async {
+    final svc = SettingsService.instance;
+    await svc.ensureLoaded(forceReload: true);
+    final lastAt = await svc.getLastSyncedSettingsAt();
+    final tax = await svc.getTaxPercentage();
+    final taxes = await svc.getLocalTaxes(forceReload: true);
+    final taxGroups = await svc.getLocalTaxGroups(forceReload: true);
+    final activeGroup = await svc.getLocalActiveTaxGroup(forceReload: true);
+    final ro = await svc.getRoundOffSettings();
+    final floors = await svc.getLocalFloors(forceReload: true);
+    final tables = await svc.getLocalTables(forceReload: true);
+    final paymentMethods = await svc.getLocalPaymentMethods(forceReload: true);
+    if (!mounted) return;
+    setState(() {
+      _lastSyncedSettingsAt = lastAt;
+      _syncedTax = tax;
+      _syncedTaxCount = taxes.length;
+      _syncedTaxGroupCount = taxGroups.length;
+      _syncedActiveTaxGroup = activeGroup;
+      _syncedRoundOff = ro;
+      _syncedFloorCount = floors.length;
+      _syncedTableCount = tables.length;
+      _syncedPaymentMethodCount = paymentMethods.length;
+    });
+  }
+
+  Future<void> _syncSettingsNow() async {
+    if (_isSyncingSettings) return;
+    setState(() {
+      _isSyncingSettings = true;
+      _syncSettingsFeedback = null;
+    });
+
+    final res = await SettingsService.instance.syncSettings();
+    if (!mounted) return;
+
+    final ok = res['success'] == true;
+    setState(() {
+      _isSyncingSettings = false;
+      _syncSettingsOk = ok;
+      _syncSettingsFeedback = ok
+          ? 'Settings synced and saved locally.'
+          : (res['message']?.toString() ?? 'Unable to sync settings.');
+    });
+
+    if (ok) {
+      await _loadSettingsStatus();
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _syncSettingsFeedback!,
+          style: GoogleFonts.inter(color: Colors.white, fontSize: 13.5),
+        ),
+        backgroundColor: ok ? AppConstants.greenDark : AppConstants.red,
+        duration: Duration(seconds: ok ? 2 : 4),
+      ),
+    );
   }
 
   Future<void> _confirmLogout() async {
@@ -94,6 +188,8 @@ class _AccountScreenState extends State<AccountScreen> {
           _buildProductSyncCard(),
           const SizedBox(height: 14),
           _buildMenuLayoutCard(),
+          const SizedBox(height: 14),
+          _buildSyncSettingsCard(),
           const SizedBox(height: 14),
           if (terminal != null) _buildTerminalCard(terminal),
           const SizedBox(height: 14),
@@ -219,6 +315,264 @@ class _AccountScreenState extends State<AccountScreen> {
           ),
           const SizedBox(width: 8),
           const RefreshProductsButton(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSyncSettingsCard() {
+    final hasSynced = _lastSyncedSettingsAt != null;
+
+    String syncedAtLabel() {
+      final dt = _lastSyncedSettingsAt;
+      if (dt == null) return 'Never synced';
+      final local = dt.toLocal();
+      final h = local.hour.toString().padLeft(2, '0');
+      final m = local.minute.toString().padLeft(2, '0');
+      final d = local.day.toString().padLeft(2, '0');
+      final mo = local.month.toString().padLeft(2, '0');
+      return 'Last synced: $d/$mo/${local.year} $h:$m';
+    }
+
+    String taxLabel() {
+      if (!hasSynced) return '—';
+      if (_syncedActiveTaxGroup != null) {
+        final pct = formatTaxPercentLabel(
+          _syncedActiveTaxGroup!.effectivePercentage,
+        );
+        return '${_syncedActiveTaxGroup!.name} ($pct%)';
+      }
+      final fallbackPct = formatTaxPercentLabel(_syncedTax);
+      if (_syncedTaxGroupCount > 0) {
+        return '$fallbackPct% fallback · $_syncedTaxGroupCount group${_syncedTaxGroupCount == 1 ? '' : 's'}';
+      }
+      if (_syncedTaxCount > 0) {
+        return '$fallbackPct% · $_syncedTaxCount tax${_syncedTaxCount == 1 ? '' : 'es'}';
+      }
+      return '$fallbackPct%';
+    }
+
+    String roundOffLabel() {
+      if (!hasSynced) return '—';
+      if (!_syncedRoundOff.enabled) return 'Disabled';
+      return '${_syncedRoundOff.type} (${_syncedRoundOff.value.toStringAsFixed(2)})';
+    }
+
+    return Container(
+      key: const Key('account_sync_settings_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppConstants.surface,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppConstants.green.withValues(alpha: 0.11),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.sync_rounded,
+                  color: AppConstants.green,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Sync Settings',
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.textDark,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Download taxes, tax groups, round-off, floors & payment types',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: AppConstants.textMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _syncStatusChip(
+                icon: Icons.receipt_long_rounded,
+                label: 'Taxes',
+                value: taxLabel(),
+                synced: hasSynced,
+              ),
+              _syncStatusChip(
+                icon: Icons.price_change_outlined,
+                label: 'Round-Off',
+                value: roundOffLabel(),
+                synced: hasSynced,
+              ),
+              _syncStatusChip(
+                icon: Icons.domain_rounded,
+                label: 'Floors',
+                value: hasSynced ? '$_syncedFloorCount' : '—',
+                synced: hasSynced,
+              ),
+              _syncStatusChip(
+                icon: Icons.table_bar_rounded,
+                label: 'Tables',
+                value: hasSynced ? '$_syncedTableCount' : '—',
+                synced: hasSynced,
+              ),
+              _syncStatusChip(
+                icon: Icons.payments_rounded,
+                label: 'Payment Types',
+                value: hasSynced ? '$_syncedPaymentMethodCount' : '—',
+                synced: hasSynced,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                hasSynced
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.info_outline_rounded,
+                size: 14,
+                color: hasSynced
+                    ? AppConstants.greenDark
+                    : AppConstants.textLight,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  syncedAtLabel(),
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: hasSynced
+                        ? AppConstants.greenDark
+                        : AppConstants.textLight,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          if (_syncSettingsFeedback != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _syncSettingsFeedback!,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _syncSettingsOk ? AppConstants.greenDark : AppConstants.red,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: ElevatedButton.icon(
+              key: const Key('account_sync_settings_btn'),
+              onPressed: _isSyncingSettings ? null : _syncSettingsNow,
+              icon: _isSyncingSettings
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 18),
+              label: Text(
+                _isSyncingSettings ? 'Syncing Settings…' : 'Sync Settings',
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.green,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor:
+                    AppConstants.green.withValues(alpha: 0.55),
+                disabledForegroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _syncStatusChip({
+    required IconData icon,
+    required String label,
+    required String value,
+    required bool synced,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: synced ? AppConstants.greenLight : AppConstants.background,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: synced ? AppConstants.greenBorder : const Color(0xFFE5E7EB),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: 14,
+            color: synced ? AppConstants.greenDark : AppConstants.textLight,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$label: ',
+            style: GoogleFonts.inter(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.textMedium,
+            ),
+          ),
+          Flexible(
+            child: Text(
+              value,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: synced ? AppConstants.greenDark : AppConstants.textLight,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );

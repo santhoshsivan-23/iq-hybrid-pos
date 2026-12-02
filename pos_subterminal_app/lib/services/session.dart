@@ -1,6 +1,7 @@
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'pos_service.dart';
+import 'settings_service.dart';
 
 /// Clears every part of a session.
 ///
@@ -16,6 +17,7 @@ import 'pos_service.dart';
 /// same restaurant's staff signing in tomorrow — pay for a download.
 Future<void> signOut() async {
   ProductCatalog.instance.endSession();
+  SettingsService.instance.endSession();
   await PosService.instance.clearTerminal();
   await AuthService.instance.logout();
 }
