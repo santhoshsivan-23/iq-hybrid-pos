@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,18 +9,18 @@ import '../services/floor_table_service.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/api_error_helper.dart';
 import '../widgets/api_error_dialog.dart';
+import '../widgets/app_dropdown.dart';
 
 /// Full-screen visual Floor Plan Editor for POS Frontend.
 ///
-/// Replicates the Admin Panel Floor Plan Editor with all features:
-/// - Drag-and-drop table repositioning with 20px grid snapping
-/// - + and - buttons on selected table for resizing (preserves 1:1 aspect ratio for Circle/Square)
-/// - Auto-arrange tables in a clean 5-column grid
-/// - Alignment toolbar (Left, Center, Right, Top, Middle, Bottom)
-/// - Property inspector (Table name, Shape, Width, Height, X, Y coordinates)
+/// Features:
+/// - Long-press & movable drag-and-drop table repositioning across the 20px grid
+/// - Single-tap (1 grid block) and long-press smooth continuous (2 grid blocks/sec) directional controls
+/// - Selected-table header with Shape dropdown popup and touchscreen + / - size controls
+/// - Auto-arrange tables in a clean 5-column grid & horizontal/vertical centering
 /// - Multi-floor dropdown selector
-/// - 💾 Save Floor Plan with immediate persistence and local cache sync
-/// - Returns to Settings → Floor Plan Management after saving
+/// - Full-width responsive layout with vertical-only scrolling
+/// - Save Floor Plan with immediate persistence and local cache sync
 class FloorPlanEditorScreen extends StatefulWidget {
   final int? initialFloorId;
 
@@ -32,6 +33,8 @@ class FloorPlanEditorScreen extends StatefulWidget {
   State<FloorPlanEditorScreen> createState() => _FloorPlanEditorScreenState();
 }
 
+enum _MoveDirection { left, right, top, bottom }
+
 class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   bool _isLoading = true;
   bool _isSaving = false;
@@ -43,6 +46,13 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   // Editable in-memory table instances for the current floor
   List<TableModel> _tables = [];
   int? _selectedTableId;
+  int? _movableTableId;
+  int? _draggingTableId;
+  Offset _dragStartPointerGlobal = Offset.zero;
+  double _dragStartTableX = 0;
+  double _dragStartTableY = 0;
+  double _dragCurrentTableX = 0;
+  double _dragCurrentTableY = 0;
 
   // Toolbar settings
   bool _snapToGrid = true;
@@ -50,28 +60,22 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   double _canvasWidth = 1200.0;
   double _canvasHeight = 800.0;
 
-  // Inspector text editing controllers
-  late final TextEditingController _wController;
-  late final TextEditingController _hController;
-  late final TextEditingController _xController;
-  late final TextEditingController _yController;
+  // Directional smooth movement timer
+  _MoveDirection? _activeMoveDirection;
+  Timer? _moveTimer;
+  double _continuousMoveX = 0;
+  double _continuousMoveY = 0;
 
   @override
   void initState() {
     super.initState();
-    _wController = TextEditingController();
-    _hController = TextEditingController();
-    _xController = TextEditingController();
-    _yController = TextEditingController();
     _loadInitialData();
   }
 
   @override
   void dispose() {
-    _wController.dispose();
-    _hController.dispose();
-    _xController.dispose();
-    _yController.dispose();
+    _moveTimer?.cancel();
+    _moveTimer = null;
     super.dispose();
   }
 
@@ -111,8 +115,11 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
   }
 
   void _switchFloor(int floorId, {bool notifyState = true}) {
+    _stopContinuousMove(snap: false);
     _currentFloorId = floorId;
     _selectedTableId = null;
+    _movableTableId = null;
+    _draggingTableId = null;
 
     final floorMatch = _floors.where((f) => f.id == floorId);
     _currentFloor = floorMatch.isNotEmpty ? floorMatch.first : null;
@@ -123,7 +130,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     final rawTables = FloorPlanState.instance.tablesForFloor(floorId);
 
     _tables = rawTables.map((t) {
-      final rawShape = t.shape.isNotEmpty ? t.shape : 'Square';
+      final rawShape = _normalizeShape(t.shape);
       final defaultW = rawShape == 'Rectangle' ? 140.0 : 100.0;
       final defaultH = rawShape == 'Rectangle' ? 90.0 : 100.0;
       final w = t.width > 0 ? t.width : defaultW;
@@ -144,10 +151,19 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
       _applyAutoArrange();
     }
 
-    _updateInspectorInputs();
-
     if (notifyState && mounted) {
       setState(() {});
+    }
+  }
+
+  static String _normalizeShape(String? shape) {
+    switch ((shape ?? '').trim().toLowerCase()) {
+      case 'rectangle':
+        return 'Rectangle';
+      case 'circle':
+        return 'Circle';
+      default:
+        return 'Square';
     }
   }
 
@@ -159,25 +175,16 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
 
   void _selectFpTable(int? id) {
     if (_selectedTableId == id) return;
+    _stopContinuousMove(snap: false);
     setState(() {
       _selectedTableId = id;
-      _updateInspectorInputs();
+      if (id == null) {
+        _movableTableId = null;
+        _draggingTableId = null;
+      } else if (_movableTableId != null && _movableTableId != id) {
+        _movableTableId = null;
+      }
     });
-  }
-
-  void _updateInspectorInputs() {
-    final t = _selectedTable;
-    if (t == null) {
-      _wController.text = '';
-      _hController.text = '';
-      _xController.text = '';
-      _yController.text = '';
-    } else {
-      _wController.text = t.width.round().toString();
-      _hController.text = t.height.round().toString();
-      _xController.text = t.positionX.round().toString();
-      _yController.text = t.positionY.round().toString();
-    }
   }
 
   // ── Auto Arrange ───────────────────────────────────────────
@@ -211,7 +218,6 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     }
 
     _tables = updated;
-    _updateInspectorInputs();
   }
 
   // ── Table Alignment Actions ────────────────────────────────
@@ -258,8 +264,243 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
       if (idx != -1) {
         _tables[idx] = updated;
       }
-      _updateInspectorInputs();
     });
+  }
+
+  double _snapToValidGrid(double value, double maxBound) {
+    if (maxBound <= 0) return 0.0;
+    double snapped = (value / _gridSize).round() * _gridSize;
+    if (snapped > maxBound) {
+      snapped = (maxBound / _gridSize).floor() * _gridSize;
+    }
+    return snapped.clamp(0.0, maxBound);
+  }
+
+  // ── Directional Movement Controls (Left / Right / Top / Bottom) ──────────
+  void _stepMoveSelected(_MoveDirection dir) {
+    final t = _selectedTable;
+    if (t == null) {
+      _showToast('Select a table to move.', isError: true);
+      return;
+    }
+
+    double dx = 0.0;
+    double dy = 0.0;
+    switch (dir) {
+      case _MoveDirection.left:
+        dx = -_gridSize;
+      case _MoveDirection.right:
+        dx = _gridSize;
+      case _MoveDirection.top:
+        dy = -_gridSize;
+      case _MoveDirection.bottom:
+        dy = _gridSize;
+    }
+
+    final double maxX = math.max(0.0, _canvasWidth - t.width);
+    final double maxY = math.max(0.0, _canvasHeight - t.height);
+    final double newX = (t.positionX + dx).clamp(0.0, maxX);
+    final double newY = (t.positionY + dy).clamp(0.0, maxY);
+
+    if (newX != t.positionX || newY != t.positionY) {
+      _updateTable(t.copyWith(positionX: newX, positionY: newY));
+    }
+  }
+
+  void _startContinuousMove(_MoveDirection dir) {
+    _stopContinuousMove(snap: false);
+    final t = _selectedTable;
+    if (t == null) {
+      _showToast('Select a table to move.', isError: true);
+      return;
+    }
+
+    setState(() {
+      _activeMoveDirection = dir;
+      _continuousMoveX = t.positionX;
+      _continuousMoveY = t.positionY;
+    });
+
+    // Smooth ~60fps motion advancing exactly 2 grid blocks (40px) per second.
+    const Duration tickInterval = Duration(milliseconds: 16);
+    final double stepPerTick = (_gridSize * 2.0) * (tickInterval.inMilliseconds / 1000.0);
+
+    _moveTimer = Timer.periodic(tickInterval, (timer) {
+      if (!mounted || _activeMoveDirection != dir) {
+        timer.cancel();
+        return;
+      }
+      final current = _selectedTable;
+      if (current == null) {
+        _stopContinuousMove(snap: false);
+        return;
+      }
+
+      double dx = 0.0;
+      double dy = 0.0;
+      switch (dir) {
+        case _MoveDirection.left:
+          dx = -stepPerTick;
+        case _MoveDirection.right:
+          dx = stepPerTick;
+        case _MoveDirection.top:
+          dy = -stepPerTick;
+        case _MoveDirection.bottom:
+          dy = stepPerTick;
+      }
+
+      final double maxX = math.max(0.0, _canvasWidth - current.width);
+      final double maxY = math.max(0.0, _canvasHeight - current.height);
+
+      _continuousMoveX = (_continuousMoveX + dx).clamp(0.0, maxX);
+      _continuousMoveY = (_continuousMoveY + dy).clamp(0.0, maxY);
+
+      if (_continuousMoveX != current.positionX ||
+          _continuousMoveY != current.positionY) {
+        _updateTable(
+          current.copyWith(
+            positionX: _continuousMoveX,
+            positionY: _continuousMoveY,
+          ),
+        );
+      }
+    });
+  }
+
+  void _stopContinuousMove({bool snap = true}) {
+    _moveTimer?.cancel();
+    _moveTimer = null;
+
+    final bool wasMoving = _activeMoveDirection != null;
+    if (!wasMoving) return;
+
+    final current = _selectedTable;
+    if (!mounted) {
+      _activeMoveDirection = null;
+      return;
+    }
+
+    setState(() {
+      _activeMoveDirection = null;
+      if (snap && current != null) {
+        final double maxX = math.max(0.0, _canvasWidth - current.width);
+        final double maxY = math.max(0.0, _canvasHeight - current.height);
+        final double snappedX = _snapToValidGrid(current.positionX, maxX);
+        final double snappedY = _snapToValidGrid(current.positionY, maxY);
+        final idx = _tables.indexWhere((t) => t.id == current.id);
+        if (idx != -1) {
+          _tables[idx] = current.copyWith(
+            positionX: snappedX,
+            positionY: snappedY,
+          );
+        }
+      }
+    });
+  }
+
+  // ── Long-Press & Smooth Grid Table Dragging ──────────────────────────────
+  void _startLongPressDrag(TableModel table, LongPressStartDetails details) {
+    _stopContinuousMove(snap: false);
+    setState(() {
+      _selectedTableId = table.id;
+      _movableTableId = table.id;
+      _draggingTableId = table.id;
+      _dragStartPointerGlobal = details.globalPosition;
+      _dragStartTableX = table.positionX;
+      _dragStartTableY = table.positionY;
+      _dragCurrentTableX = table.positionX;
+      _dragCurrentTableY = table.positionY;
+    });
+  }
+
+  void _updateLongPressDrag(
+    TableModel table,
+    LongPressMoveUpdateDetails details, {
+    required double scale,
+  }) {
+    if (_draggingTableId != table.id) return;
+
+    final double safeScale = scale > 0.05 ? scale : 1.0;
+    final double deltaX =
+        (details.globalPosition.dx - _dragStartPointerGlobal.dx) / safeScale;
+    final double deltaY =
+        (details.globalPosition.dy - _dragStartPointerGlobal.dy) / safeScale;
+
+    final double maxX = math.max(0.0, _canvasWidth - table.width);
+    final double maxY = math.max(0.0, _canvasHeight - table.height);
+
+    final double newX = (_dragStartTableX + deltaX).clamp(0.0, maxX);
+    final double newY = (_dragStartTableY + deltaY).clamp(0.0, maxY);
+    _dragCurrentTableX = newX;
+    _dragCurrentTableY = newY;
+
+    if (newX != table.positionX || newY != table.positionY) {
+      _updateTable(table.copyWith(positionX: newX, positionY: newY));
+    }
+  }
+
+  void _endLongPressDrag(TableModel table) {
+    if (_draggingTableId != table.id) return;
+    final current = _tables.firstWhere(
+      (t) => t.id == table.id,
+      orElse: () => table,
+    );
+    final double maxX = math.max(0.0, _canvasWidth - current.width);
+    final double maxY = math.max(0.0, _canvasHeight - current.height);
+    final double finalX = _snapToGrid
+        ? _snapToValidGrid(current.positionX, maxX)
+        : current.positionX.clamp(0.0, maxX);
+    final double finalY = _snapToGrid
+        ? _snapToValidGrid(current.positionY, maxY)
+        : current.positionY.clamp(0.0, maxY);
+
+    setState(() {
+      _draggingTableId = null;
+      final idx = _tables.indexWhere((t) => t.id == current.id);
+      if (idx != -1) {
+        _tables[idx] = current.copyWith(positionX: finalX, positionY: finalY);
+      }
+    });
+  }
+
+  void _handleMovablePanStart(TableModel table, DragStartDetails details) {
+    if (_movableTableId != table.id) return;
+    _stopContinuousMove(snap: false);
+    setState(() {
+      _selectedTableId = table.id;
+      _draggingTableId = table.id;
+      _dragStartPointerGlobal = details.globalPosition;
+      _dragStartTableX = table.positionX;
+      _dragStartTableY = table.positionY;
+      _dragCurrentTableX = table.positionX;
+      _dragCurrentTableY = table.positionY;
+    });
+  }
+
+  void _handleMovablePanUpdate(
+    TableModel table,
+    DragUpdateDetails details, {
+    required double scale,
+  }) {
+    if (_movableTableId != table.id || _draggingTableId != table.id) return;
+
+    final double safeScale = scale > 0.05 ? scale : 1.0;
+    _dragCurrentTableX += details.delta.dx / safeScale;
+    _dragCurrentTableY += details.delta.dy / safeScale;
+
+    final double maxX = math.max(0.0, _canvasWidth - table.width);
+    final double maxY = math.max(0.0, _canvasHeight - table.height);
+
+    final double newX = _dragCurrentTableX.clamp(0.0, maxX);
+    final double newY = _dragCurrentTableY.clamp(0.0, maxY);
+
+    if (newX != table.positionX || newY != table.positionY) {
+      _updateTable(table.copyWith(positionX: newX, positionY: newY));
+    }
+  }
+
+  void _handleMovablePanEnd(TableModel table) {
+    _endLongPressDrag(table);
   }
 
   // ── Table Size Nudge ────────────────────────────────────────
@@ -294,7 +535,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     }
   }
 
-  // ── Inspector Input Handlers ────────────────────────────────
+  // ── Shape Selection Handler ─────────────────────────────────
   void _handleInspectorShapeChange(String newShape) {
     final t = _selectedTable;
     if (t == null) return;
@@ -311,34 +552,12 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
       h = size;
     }
 
+    final double maxW = math.max(60.0, _canvasWidth - t.positionX);
+    final double maxH = math.max(60.0, _canvasHeight - t.positionY);
+    w = w.clamp(60.0, maxW);
+    h = h.clamp(60.0, maxH);
+
     _updateTable(t.copyWith(shape: newShape, width: w, height: h));
-  }
-
-  void _handleInspectorDimensionChange() {
-    final t = _selectedTable;
-    if (t == null) return;
-
-    final double? parsedW = double.tryParse(_wController.text);
-    final double? parsedH = double.tryParse(_hController.text);
-    final double? parsedX = double.tryParse(_xController.text);
-    final double? parsedY = double.tryParse(_yController.text);
-
-    double w = parsedW ?? t.width;
-    double h = parsedH ?? t.height;
-    double x = parsedX ?? t.positionX;
-    double y = parsedY ?? t.positionY;
-
-    w = w.clamp(50.0, _canvasWidth);
-    h = h.clamp(50.0, _canvasHeight);
-    x = x.clamp(0.0, math.max(0.0, _canvasWidth - w));
-    y = y.clamp(0.0, math.max(0.0, _canvasHeight - h));
-
-    _updateTable(t.copyWith(
-      width: w,
-      height: h,
-      positionX: x,
-      positionY: y,
-    ));
   }
 
   // ── Save Floor Plan Layout ──────────────────────────────────
@@ -631,62 +850,72 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
             ],
           ),
 
-          // ── Group 2: Align ──
+          // ── Group 2: Directional Movement & Center Align ──
           Wrap(
             spacing: 6,
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                'Align:',
+                'Move:',
                 style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
               ),
-              _toolButton(
-                label: '⫷ Left',
-                tooltip: 'Align table to left edge',
-                enabled: true,
-                onTap: () => hasSelection ? _alignSelected('left') : _showToast('Select a table to align.', isError: true),
+              _directionalMoveButton(
+                key: const Key('move_left_btn'),
+                label: 'Left',
+                icon: Icons.arrow_back_rounded,
+                tooltip: 'Tap: move 1 block left · Hold: smooth move left',
+                direction: _MoveDirection.left,
+              ),
+              _directionalMoveButton(
+                key: const Key('move_right_btn'),
+                label: 'Right',
+                icon: Icons.arrow_forward_rounded,
+                tooltip: 'Tap: move 1 block right · Hold: smooth move right',
+                direction: _MoveDirection.right,
+              ),
+              _directionalMoveButton(
+                key: const Key('move_top_btn'),
+                label: 'Top',
+                icon: Icons.arrow_upward_rounded,
+                tooltip: 'Tap: move 1 block up · Hold: smooth move up',
+                direction: _MoveDirection.top,
+              ),
+              _directionalMoveButton(
+                key: const Key('move_bottom_btn'),
+                label: 'Bottom',
+                icon: Icons.arrow_downward_rounded,
+                tooltip: 'Tap: move 1 block down · Hold: smooth move down',
+                direction: _MoveDirection.bottom,
               ),
               _toolButton(
-                label: '⫸⫷ Center',
+                key: const Key('align_center_btn'),
+                label: 'Center',
+                icon: Icons.align_horizontal_center_rounded,
                 tooltip: 'Align table horizontally center',
-                enabled: true,
                 onTap: () => hasSelection ? _alignSelected('center') : _showToast('Select a table to align.', isError: true),
               ),
               _toolButton(
-                label: 'Right ⫸',
-                tooltip: 'Align table to right edge',
-                enabled: true,
-                onTap: () => hasSelection ? _alignSelected('right') : _showToast('Select a table to align.', isError: true),
-              ),
-              _toolButton(
-                label: '⤒ Top',
-                tooltip: 'Align table to top edge',
-                enabled: true,
-                onTap: () => hasSelection ? _alignSelected('top') : _showToast('Select a table to align.', isError: true),
-              ),
-              _toolButton(
-                label: '⤓ Middle',
+                key: const Key('align_middle_btn'),
+                label: 'Middle',
+                icon: Icons.align_vertical_center_rounded,
                 tooltip: 'Align table vertically middle',
-                enabled: true,
                 onTap: () => hasSelection ? _alignSelected('middle') : _showToast('Select a table to align.', isError: true),
-              ),
-              _toolButton(
-                label: '⤓ Bottom',
-                tooltip: 'Align table to bottom edge',
-                enabled: true,
-                onTap: () => hasSelection ? _alignSelected('bottom') : _showToast('Select a table to align.', isError: true),
               ),
             ],
           ),
 
-          // ── Group 3: Table Inspector ──
-          Opacity(
-            opacity: hasSelection ? 1.0 : 0.45,
-            child: IgnorePointer(
-              ignoring: !hasSelection,
+          // ── Group 3: Selected Table Header (Shape Popup & Large Touch + / - Size Controls) ──
+          if (t != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppConstants.posGreenBorder),
+              ),
               child: Wrap(
-                spacing: 8,
+                spacing: 10,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
@@ -698,11 +927,11 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                         style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w700, color: const Color(0xFF64748B)),
                       ),
                       Text(
-                        t != null ? t.tableName : '—',
+                        t.tableName,
                         style: GoogleFonts.inter(
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: FontWeight.w800,
-                          color: hasSelection ? AppConstants.posGreenDark : const Color(0xFF64748B),
+                          color: AppConstants.posGreenDark,
                         ),
                       ),
                     ],
@@ -715,58 +944,152 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                         style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
                       ),
                       const SizedBox(width: 6),
-                      Container(
-                        height: 32,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFFCBD5E1)),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: t?.shape ?? 'Square',
-                            icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
-                            items: const [
-                              DropdownMenuItem(value: 'Square', child: Text('Square', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'Rectangle', child: Text('Rectangle', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'Circle', child: Text('Circle', style: TextStyle(fontSize: 12))),
-                            ],
-                            onChanged: (val) {
-                              if (val != null) _handleInspectorShapeChange(val);
-                            },
-                          ),
-                        ),
+                      AppDropdown<String>(
+                        key: const Key('table_shape_dropdown'),
+                        value: t.shape,
+                        hint: 'Shape',
+                        width: 132,
+                        height: 36,
+                        items: const [
+                          AppDropdownItem(value: 'Square', label: 'Square'),
+                          AppDropdownItem(value: 'Rectangle', label: 'Rectangle'),
+                          AppDropdownItem(value: 'Circle', label: 'Circle'),
+                        ],
+                        onChanged: _handleInspectorShapeChange,
                       ),
                     ],
                   ),
-                  _dimensionInput(label: 'W:', controller: _wController, tooltip: 'Width (px)'),
-                  _dimensionInput(label: 'H:', controller: _hController, tooltip: 'Height (px)'),
-                  _dimensionInput(label: 'X:', controller: _xController, tooltip: 'Position X (px)'),
-                  _dimensionInput(label: 'Y:', controller: _yController, tooltip: 'Position Y (px)'),
-                  _toolButton(
-                    key: const Key('toolbar_resize_minus_btn'),
-                    label: '-',
-                    icon: Icons.remove_rounded,
-                    tooltip: 'Decrease size (-20px)',
-                    onTap: () {
-                      if (t != null) _nudgeTableSize(t, -20);
-                    },
-                  ),
-                  _toolButton(
-                    key: const Key('toolbar_resize_plus_btn'),
-                    label: '+',
-                    icon: Icons.add_rounded,
-                    tooltip: 'Increase size (+20px)',
-                    onTap: () {
-                      if (t != null) _nudgeTableSize(t, 20);
-                    },
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Size:',
+                        style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
+                      ),
+                      const SizedBox(width: 6),
+                      _headerResizeButton(
+                        key: Key('table_resize_minus_${t.id}'),
+                        icon: Icons.remove_rounded,
+                        tooltip: 'Decrease size (-20px)',
+                        isPlus: false,
+                        onTap: () => _nudgeTableSize(t, -20),
+                      ),
+                      const SizedBox(width: 8),
+                      _headerResizeButton(
+                        key: Key('table_resize_plus_${t.id}'),
+                        icon: Icons.add_rounded,
+                        tooltip: 'Increase size (+20px)',
+                        isPlus: true,
+                        onTap: () => _nudgeTableSize(t, 20),
+                      ),
+                    ],
                   ),
                 ],
               ),
+            )
+          else
+            Text(
+              'Table: —',
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: const Color(0xFF94A3B8),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _directionalMoveButton({
+    required Key key,
+    required String label,
+    required IconData icon,
+    required String tooltip,
+    required _MoveDirection direction,
+  }) {
+    final bool isHolding = _activeMoveDirection == direction;
+    return Tooltip(
+      message: tooltip,
+      child: Listener(
+        onPointerUp: (_) => _stopContinuousMove(),
+        onPointerCancel: (_) => _stopContinuousMove(),
+        child: GestureDetector(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _stepMoveSelected(direction),
+          onLongPressStart: (_) => _startContinuousMove(direction),
+          onLongPressEnd: (_) => _stopContinuousMove(),
+          onLongPressCancel: () => _stopContinuousMove(),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: isHolding ? const Color(0xFFDCFCE7) : Colors.white,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: isHolding ? AppConstants.posGreen : const Color(0xFFCBD5E1),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: isHolding ? AppConstants.posGreenDark : const Color(0xFF334155),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: isHolding ? AppConstants.posGreenDark : const Color(0xFF334155),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _headerResizeButton({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required bool isPlus,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 44,
+            height: 38,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isPlus ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: isPlus ? AppConstants.posGreen : const Color(0xFF94A3B8),
+                width: 1.5,
+              ),
+            ),
+            child: Icon(
+              icon,
+              size: 22,
+              color: isPlus ? AppConstants.posGreenDark : const Color(0xFF1E293B),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -828,56 +1151,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     );
   }
 
-  Widget _dimensionInput({
-    required String label,
-    required TextEditingController controller,
-    required String tooltip,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: AppConstants.posTextDark),
-          ),
-          const SizedBox(width: 4),
-          SizedBox(
-            width: 56,
-            height: 32,
-            child: TextField(
-              controller: controller,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              style: GoogleFonts.robotoMono(fontSize: 12, fontWeight: FontWeight.w600),
-              decoration: InputDecoration(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: const BorderSide(color: AppConstants.posGreen, width: 1.5),
-                ),
-              ),
-              onChanged: (_) => _handleInspectorDimensionChange(),
-              onSubmitted: (_) => _handleInspectorDimensionChange(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ── Canvas Area (Responsive full-width, vertical scroll only, fixed elements) ─
+  // ── Canvas Area (Responsive full-width, vertical scroll only) ─
   Widget _buildCanvasArea() {
     return Container(
       color: const Color(0xFFE2E8F0),
@@ -907,6 +1181,9 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
             child: SingleChildScrollView(
               key: const Key('floor_plan_editor_vertical_scroll'),
               scrollDirection: Axis.vertical,
+              physics: (_draggingTableId != null || _activeMoveDirection != null)
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => _selectFpTable(null),
@@ -969,6 +1246,10 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
 
   Widget _buildCanvasTableItem(TableModel table, {double scale = 1.0}) {
     final bool isSelected = _selectedTableId == table.id;
+    final bool isMovable = _movableTableId == table.id;
+    final bool isDragging = _draggingTableId == table.id;
+    final bool isMovingContinuously =
+        isSelected && _activeMoveDirection != null;
     final bool isCircle = table.shape.toLowerCase() == 'circle';
 
     // Status pill text and colors
@@ -988,7 +1269,9 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
     final double cardHeight = table.height * scale;
 
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 250),
+      duration: (isDragging || isMovingContinuously)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
       curve: Curves.easeInOutCubic,
       left: table.positionX * scale,
       top: table.positionY * scale,
@@ -997,47 +1280,77 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _selectFpTable(table.id),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            // Table Card Body (fixed & non-movable)
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeInOutCubic,
-              width: cardWidth,
-              height: cardHeight,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
-                borderRadius: isCircle ? null : BorderRadius.circular(12),
-                border: Border.all(
-                  color: isSelected ? AppConstants.posGreen : const Color(0xFFE2E8F0),
-                  width: isSelected ? 2.5 : 1.5,
+        onLongPressStart: (details) => _startLongPressDrag(table, details),
+        onLongPressMoveUpdate: (details) =>
+            _updateLongPressDrag(table, details, scale: scale),
+        onLongPressEnd: (_) => _endLongPressDrag(table),
+        onLongPressCancel: () => _endLongPressDrag(table),
+        onPanStart:
+            isMovable ? (details) => _handleMovablePanStart(table, details) : null,
+        onPanUpdate: isMovable
+            ? (details) => _handleMovablePanUpdate(table, details, scale: scale)
+            : null,
+        onPanEnd: isMovable ? (_) => _handleMovablePanEnd(table) : null,
+        child: AnimatedContainer(
+          key: ValueKey('table_card_body_${table.id}_${table.shape}'),
+          duration: isDragging ? Duration.zero : const Duration(milliseconds: 220),
+          curve: Curves.easeInOutCubic,
+          width: cardWidth,
+          height: cardHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+            borderRadius: isCircle ? null : BorderRadius.circular(12),
+            border: Border.all(
+              color: isMovable
+                  ? const Color(0xFFF59E0B)
+                  : (isSelected ? AppConstants.posGreen : const Color(0xFFE2E8F0)),
+              width: (isMovable || isSelected) ? 2.5 : 1.5,
+            ),
+            boxShadow: [
+              if (isDragging)
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.22),
+                  blurRadius: 16,
+                  spreadRadius: 2,
+                  offset: const Offset(0, 6),
+                )
+              else if (isMovable)
+                BoxShadow(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                  blurRadius: 12,
+                  spreadRadius: 2,
+                )
+              else if (isSelected)
+                BoxShadow(
+                  color: AppConstants.posGreen.withValues(alpha: 0.3),
+                  blurRadius: 10,
+                  spreadRadius: 2,
+                )
+              else
+                const BoxShadow(
+                  color: Color(0x0A000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 2),
                 ),
-                boxShadow: [
-                  if (isSelected)
-                    BoxShadow(
-                      color: AppConstants.posGreen.withValues(alpha: 0.3),
-                      blurRadius: 10,
-                      spreadRadius: 2,
-                    )
-                  else
-                    const BoxShadow(
-                      color: Color(0x0A000000),
-                      blurRadius: 6,
-                      offset: Offset(0, 2),
-                    ),
-                ],
-              ),
-              child: Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
+            ],
+          ),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      // Header row: Table Name
+                      if (isMovable) ...[
+                        const Icon(Icons.pan_tool_rounded, size: 12, color: Color(0xFFF59E0B)),
+                        const SizedBox(width: 4),
+                      ],
                       Text(
                         table.tableName,
                         textAlign: TextAlign.center,
@@ -1050,96 +1363,27 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
                           height: 1.15,
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      // Status pill
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: statusBg,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          statusLabel,
-                          style: GoogleFonts.inter(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: statusColor,
-                          ),
-                        ),
-                      ),
-
-                      // When clicking the table (selected), display + and - buttons
-                      if (isSelected) ...[
-                        const SizedBox(height: 5),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // Minus (-) button: decreases table size
-                            _buildResizeButton(
-                              key: Key('table_resize_minus_${table.id}'),
-                              icon: Icons.remove_rounded,
-                              tooltip: 'Decrease size (-20px)',
-                              onTap: () => _nudgeTableSize(table, -20),
-                              isPlus: false,
-                            ),
-                            const SizedBox(width: 8),
-                            // Plus (+) button: increases table size
-                            _buildResizeButton(
-                              key: Key('table_resize_plus_${table.id}'),
-                              icon: Icons.add_rounded,
-                              tooltip: 'Increase size (+20px)',
-                              onTap: () => _nudgeTableSize(table, 20),
-                              isPlus: true,
-                            ),
-                          ],
-                        ),
-                      ],
                     ],
                   ),
-                ),
+                  const SizedBox(height: 3),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: isMovable ? const Color(0xFFFEF3C7) : statusBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isMovable ? '✋ Movable' : statusLabel,
+                      style: GoogleFonts.inter(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: isMovable ? const Color(0xFFB45309) : statusColor,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildResizeButton({
-    required Key key,
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback onTap,
-    required bool isPlus,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        key: key,
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: isPlus ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: isPlus ? AppConstants.posGreen : const Color(0xFFCBD5E1),
-              width: 1.2,
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x14000000),
-                blurRadius: 3,
-                offset: Offset(0, 1),
-              ),
-            ],
-          ),
-          child: Icon(
-            icon,
-            size: 15,
-            color: isPlus ? AppConstants.posGreenDark : const Color(0xFF334155),
           ),
         ),
       ),
@@ -1161,7 +1405,7 @@ class _FloorPlanEditorScreenState extends State<FloorPlanEditorScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Click a table to select · Use + and - buttons to resize · Fixed layout fits screen width',
+              'Tap to select · Long-press table to drag smoothly · Use Left/Right/Top/Bottom & + / - in header',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w500, color: const Color(0xFF64748B)),

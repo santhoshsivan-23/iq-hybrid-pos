@@ -75,15 +75,19 @@ void main() {
       // Floor dropdown
       expect(find.text('Ground Floor'), findsOneWidget);
 
-      // Toolbar groups
+      // Toolbar groups (W/H/X/Y inputs removed; Left/Right/Top/Bottom movement buttons present)
       expect(find.text('Layout:'), findsOneWidget);
       expect(find.text('Auto Arrange'), findsOneWidget);
       expect(find.text('Grid Snap: ON'), findsOneWidget);
-      expect(find.text('Align:'), findsOneWidget);
-      expect(find.text('⫷ Left'), findsOneWidget);
-      expect(find.text('⫸⫷ Center'), findsOneWidget);
-      expect(find.text('Right ⫸'), findsOneWidget);
-      expect(find.text('Table: '), findsOneWidget);
+      expect(find.text('Move:'), findsOneWidget);
+      expect(find.byKey(const Key('move_left_btn')), findsOneWidget);
+      expect(find.byKey(const Key('move_right_btn')), findsOneWidget);
+      expect(find.byKey(const Key('move_top_btn')), findsOneWidget);
+      expect(find.byKey(const Key('move_bottom_btn')), findsOneWidget);
+      expect(find.byKey(const Key('align_center_btn')), findsOneWidget);
+      expect(find.byKey(const Key('align_middle_btn')), findsOneWidget);
+      expect(find.text('Table: —'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
 
       // Canvas tables
       expect(find.text('T-01'), findsOneWidget);
@@ -91,11 +95,16 @@ void main() {
       expect(find.text('T-03'), findsOneWidget);
 
       // Bottom footer
-      expect(find.textContaining('Click a table to select'), findsOneWidget);
+      expect(find.textContaining('Long-press table to drag smoothly'), findsOneWidget);
       expect(find.text('3 tables'), findsOneWidget);
     });
 
-    testWidgets('tapping table selects it and populates property inspector', (tester) async {
+    testWidgets('tapping table shows selected table header with Shape dropdown popup and large + / - controls', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1400, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       await tester.pumpWidget(
         const MaterialApp(
           home: FloorPlanEditorScreen(initialFloorId: 1),
@@ -103,17 +112,47 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially no table selected
-      expect(find.text('—'), findsOneWidget);
+      // Initially no table selected and no header + / - or shape dropdown
+      expect(find.text('Table: —'), findsOneWidget);
+      expect(find.byKey(const Key('table_shape_dropdown')), findsNothing);
+      expect(find.byKey(const Key('table_resize_plus_101')), findsNothing);
+      expect(find.byKey(const Key('table_resize_minus_101')), findsNothing);
 
       // Tap table T-01
       await tester.tap(find.text('T-01'));
       await tester.pumpAndSettle();
 
-      // Inspector now displays T-01 properties
-      expect(find.text('T-01'), findsNWidgets(2)); // On table card and in inspector
-      expect(find.text('100'), findsWidgets); // W and H
-      expect(find.text('50'), findsWidgets); // X and Y
+      // Header displays T-01, Shape dropdown popup, and + / - OUTSIDE the table card
+      expect(find.text('T-01'), findsNWidgets(2));
+      expect(find.byKey(const Key('table_shape_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('table_resize_plus_101')), findsOneWidget);
+      expect(find.byKey(const Key('table_resize_minus_101')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AnimatedPositioned),
+          matching: find.byIcon(Icons.add_rounded),
+        ),
+        findsNothing,
+      );
+
+      // Select Circle from Shape dropdown popup
+      await tester.tap(find.byKey(const Key('table_shape_dropdown')));
+      await tester.pumpAndSettle();
+      expect(find.text('Rectangle'), findsOneWidget);
+      expect(find.text('Circle'), findsOneWidget);
+      await tester.tap(find.text('Circle').last);
+      await tester.pumpAndSettle();
+
+      final tableContainer = tester.widget<AnimatedContainer>(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('T-01').last,
+            matching: find.byType(AnimatedPositioned),
+          ),
+          matching: find.byType(AnimatedContainer),
+        ),
+      );
+      expect((tableContainer.decoration as BoxDecoration).shape, BoxShape.circle);
     });
 
     testWidgets('Grid Snap toggle switches between ON and OFF', (tester) async {
@@ -172,9 +211,9 @@ void main() {
       expect(find.text('Open'), findsOneWidget);
     });
 
-    testWidgets('tables are fixed and non-movable on long-press and drag', (tester) async {
+    testWidgets('long-press activates movable mode and smoothly drags table across the grid', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1200, 900);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -185,24 +224,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Table T-01 is initially Available and non-movable
       expect(find.text('✋ Movable'), findsNothing);
 
-      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final table01Finder = find.descendant(
+        of: find.byType(AnimatedPositioned),
+        matching: find.text('T-01'),
+      );
+      final positionedFinder = find.ancestor(
+        of: table01Finder,
+        matching: find.byType(AnimatedPositioned),
+      );
+      final before = tester.widget<AnimatedPositioned>(positionedFinder);
+      final startX = before.left ?? 0;
+      final startY = before.top ?? 0;
 
-      // Long press table T-01 does NOT activate Movable mode
-      await tester.longPress(table01Card);
+      // Long-press and drag table T-01 across the grid
+      final center = tester.getCenter(table01Finder);
+      final gesture = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('✋ Movable'), findsOneWidget);
+
+      await gesture.moveBy(const Offset(100, 60));
+      await tester.pump();
+      await gesture.up();
       await tester.pumpAndSettle();
-      expect(find.text('✋ Movable'), findsNothing);
 
-      // Dragging table T-01 does NOT reposition it (X and Y remain 50)
-      await tester.timedDrag(table01Card, const Offset(80, 80), const Duration(milliseconds: 200));
-      await tester.pumpAndSettle();
-
-      expect(find.widgetWithText(TextField, '50'), findsWidgets);
+      final after = tester.widget<AnimatedPositioned>(positionedFinder);
+      expect((after.left ?? 0), greaterThan(startX + 40));
+      expect((after.top ?? 0), greaterThan(startY + 20));
     });
 
-    testWidgets('tapping table displays + and - buttons; clicking + increases size, clicking - decreases size without altering position', (tester) async {
+    testWidgets('tapping table displays large + / - buttons in header only; +/- resizes without moving position', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -215,45 +267,47 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially no resize buttons visible
+      // Initially no resize buttons visible anywhere
       expect(find.byKey(const Key('table_resize_plus_101')), findsNothing);
       expect(find.byKey(const Key('table_resize_minus_101')), findsNothing);
 
       // Tap table T-01 on canvas
       final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final positioned01 = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
+      final initialPos = tester.widget<AnimatedPositioned>(positioned01);
       await tester.tap(table01Card);
       await tester.pumpAndSettle();
 
-      // + and - buttons are displayed!
+      // Touchscreen-sized + and - buttons appear in the header (not inside table body)
       final plusBtn = find.byKey(const Key('table_resize_plus_101'));
       final minusBtn = find.byKey(const Key('table_resize_minus_101'));
       expect(plusBtn, findsOneWidget);
       expect(minusBtn, findsOneWidget);
+      expect(tester.getSize(plusBtn).width, greaterThanOrEqualTo(40));
+      expect(tester.getSize(plusBtn).height, greaterThanOrEqualTo(36));
+      expect(find.descendant(of: positioned01, matching: plusBtn), findsNothing);
 
-      // Initial dimensions in inspector are 100x100 at position (50, 50)
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
-      expect(find.widgetWithText(TextField, '50'), findsWidgets);
-
-      // Click + button to increase size (+20px)
+      // Click + button to increase size (+20px) cleanly without moving left/top
       await tester.tap(plusBtn);
       await tester.pumpAndSettle();
+      final afterPlus = tester.widget<AnimatedPositioned>(positioned01);
+      expect(afterPlus.width, closeTo((initialPos.width ?? 0) * 1.2, 1.5));
+      expect(afterPlus.height, closeTo((initialPos.height ?? 0) * 1.2, 1.5));
+      expect(afterPlus.left, closeTo(initialPos.left ?? 0, 0.1));
+      expect(afterPlus.top, closeTo(initialPos.top ?? 0, 0.1));
 
-      // Size increased to 120x120! Position remains strictly 50, 50!
-      expect(find.widgetWithText(TextField, '120'), findsWidgets);
-      expect(find.widgetWithText(TextField, '50'), findsWidgets);
-
-      // Click - button twice to decrease size (-20px each -> 120 -> 100 -> 80)
+      // Click - button twice (120 -> 100 -> 80) without altering position
       await tester.tap(minusBtn);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
-
       await tester.tap(minusBtn);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, '80'), findsWidgets);
-      expect(find.widgetWithText(TextField, '50'), findsWidgets); // Position untouched!
+      final afterMinus = tester.widget<AnimatedPositioned>(positioned01);
+      expect(afterMinus.width, closeTo((initialPos.width ?? 0) * 0.8, 1.5));
+      expect(afterMinus.left, closeTo(initialPos.left ?? 0, 0.1));
+      expect(afterMinus.top, closeTo(initialPos.top ?? 0, 0.1));
     });
 
-    testWidgets('green swipe controls are completely removed and swiping does not trigger expand', (tester) async {
+    testWidgets('green swipe controls are completely removed', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1600, 900);
       addTearDown(tester.view.resetPhysicalSize);
@@ -270,17 +324,73 @@ void main() {
       expect(find.byKey(const Key('green_expand_btn_101')), findsNothing);
       expect(find.byKey(const Key('green_resize_handle_101')), findsNothing);
       expect(find.byTooltip('Expand table'), findsNothing);
-
-      final table02Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-02'));
-
-      // Swiping table does not expand or mutate table
-      await tester.drag(table02Card, const Offset(80, 0));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('green_expand_btn_102')), findsNothing);
     });
 
-    testWidgets('toolbar Auto Arrange and Align respond properly and canvas fits full screen width with vertical-only scroll', (tester) async {
+    testWidgets('directional buttons move 1 grid block on tap and smoothly advance 2 blocks/sec on hold then snap on release', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1200, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Select T-01 (initial logical position 50, 50; viewport width 1200 = canvasWidth 1200 -> scale 1.0)
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final positioned01 = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
+      await tester.tap(table01Card);
+      await tester.pumpAndSettle();
+
+      // Single tap Bottom -> moves down by 1 grid block (+20px -> top: 70), NOT to bottom!
+      await tester.tap(find.byKey(const Key('move_bottom_btn')));
+      await tester.pumpAndSettle();
+      var pos = tester.widget<AnimatedPositioned>(positioned01);
+      expect(pos.left, closeTo(50.0, 0.5));
+      expect(pos.top, closeTo(70.0, 0.5));
+
+      // Single tap Right -> moves right by 1 grid block (+20px -> left: 70)
+      await tester.tap(find.byKey(const Key('move_right_btn')));
+      await tester.pumpAndSettle();
+      pos = tester.widget<AnimatedPositioned>(positioned01);
+      expect(pos.left, closeTo(70.0, 0.5));
+      expect(pos.top, closeTo(70.0, 0.5));
+
+      // Single tap Top -> moves up by 1 grid block (-20px -> top: 50)
+      await tester.tap(find.byKey(const Key('move_top_btn')));
+      await tester.pumpAndSettle();
+      pos = tester.widget<AnimatedPositioned>(positioned01);
+      expect(pos.top, closeTo(50.0, 0.5));
+
+      // Single tap Left -> moves left by 1 grid block (-20px -> left: 50)
+      await tester.tap(find.byKey(const Key('move_left_btn')));
+      await tester.pumpAndSettle();
+      pos = tester.widget<AnimatedPositioned>(positioned01);
+      expect(pos.left, closeTo(50.0, 0.5));
+
+      // Long-press hold Right for 1.0s -> smooth ~2 grid blocks/sec (40px/s -> ~90) -> release snaps to grid (80 or 100)!
+      final rightCenter = tester.getCenter(find.byKey(const Key('move_right_btn')));
+      final hold = await tester.startGesture(rightCenter);
+      await tester.pump(const Duration(milliseconds: 600)); // trigger longPressStart
+      for (int i = 0; i < 62; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final midPos = tester.widget<AnimatedPositioned>(positioned01);
+      // Should advance smoothly roughly 2 blocks (~40px from 50 -> ~90), never jumping straight to edge!
+      expect(midPos.left, inInclusiveRange(80.0, 100.0));
+
+      // Release -> immediately stops and snaps cleanly to valid 20px grid block
+      await hold.up();
+      await tester.pumpAndSettle();
+      final snappedPos = tester.widget<AnimatedPositioned>(positioned01);
+      expect((snappedPos.left ?? 0) % 20.0, closeTo(0.0, 0.01));
+      expect(snappedPos.left, inInclusiveRange(80.0, 100.0));
+    });
+
+    testWidgets('canvas fits full screen width with vertical-only scroll and Auto Arrange works cleanly', (tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1024, 720);
       addTearDown(tester.view.resetPhysicalSize);
@@ -313,20 +423,6 @@ void main() {
         expect(rect.left, greaterThanOrEqualTo(0));
         expect(rect.right, lessThanOrEqualTo(1024.0));
       }
-
-      // Select table T-01 on canvas
-      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
-      await tester.tap(table01Card);
-      await tester.pumpAndSettle();
-
-      // Tap alignment buttons
-      await tester.tap(find.text('⫷ Left'));
-      await tester.pumpAndSettle();
-      expect(find.text('20'), findsWidgets); // Left aligned to 20px
-
-      await tester.tap(find.text('⤒ Top'));
-      await tester.pumpAndSettle();
-      expect(find.text('20'), findsWidgets); // Top aligned to 20px
 
       // Tap Auto Arrange
       await tester.tap(find.text('Auto Arrange'));

@@ -49,6 +49,9 @@ class AppDropdown<T> extends StatefulWidget {
   /// Fixed width. Null lets the field fill its parent.
   final double? width;
 
+  /// Closed trigger field height. Defaults to 46.
+  final double height;
+
   /// Rows visible before the list starts scrolling.
   final int maxVisibleItems;
 
@@ -70,6 +73,7 @@ class AppDropdown<T> extends StatefulWidget {
     this.searchHint = 'Search…',
     this.icon,
     this.width,
+    this.height = 46,
     this.maxVisibleItems = 5,
     this.emptyText = 'No matches',
     this.enabled = true,
@@ -457,8 +461,10 @@ class _AppDropdownState<T> extends State<AppDropdown<T>> {
             behavior: HitTestBehavior.opaque,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 13),
+              height: widget.height,
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.height < 40 ? 10 : 13,
+              ),
               decoration: BoxDecoration(
                 // Light green when open or filled, so a chosen value reads as
                 // part of the same family as the popup it came from.
@@ -489,7 +495,7 @@ class _AppDropdownState<T> extends State<AppDropdown<T>> {
                     child: Text(
                       selected?.label ?? widget.hint,
                       style: GoogleFonts.inter(
-                        fontSize: 13.5,
+                        fontSize: widget.height < 40 ? 12.5 : 13.5,
                         fontWeight: selected == null
                             ? FontWeight.w400
                             : FontWeight.w600,

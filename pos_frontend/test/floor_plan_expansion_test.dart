@@ -93,41 +93,9 @@ void main() {
       expect(find.byKey(const Key('table_resize_minus_2')), findsNothing);
     });
 
-    testWidgets('Clicking + increases table size without modifying its position', (tester) async {
+    testWidgets('Clicking + increases table size in header without modifying its position', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: FloorPlanEditorScreen(initialFloorId: 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Click table T-01
-      await tester.tap(find.text('T-01'));
-      await tester.pumpAndSettle();
-
-      // Verify initial dimensions (100x100) and position (100, 100)
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
-
-      // Tap + button
-      final plusBtn = find.byKey(const Key('table_resize_plus_1'));
-      await tester.tap(plusBtn);
-      await tester.pumpAndSettle();
-
-      // Width and Height increased to 120 (by 20px)
-      expect(find.widgetWithText(TextField, '120'), findsWidgets);
-
-      // Position (X: 100, Y: 100) remains strictly unchanged!
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
-    });
-
-    testWidgets('Clicking - decreases table size without modifying its position', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1200, 900);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -139,24 +107,27 @@ void main() {
       await tester.pumpAndSettle();
 
       // Click table T-01 (100x100 at 100, 100)
-      await tester.tap(find.text('T-01'));
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final posFinder = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
+      await tester.tap(table01Card);
       await tester.pumpAndSettle();
 
-      // Tap - button
-      final minusBtn = find.byKey(const Key('table_resize_minus_1'));
-      await tester.tap(minusBtn);
+      // Tap + button in selected header
+      final plusBtn = find.byKey(const Key('table_resize_plus_1'));
+      expect(plusBtn, findsOneWidget);
+      await tester.tap(plusBtn);
       await tester.pumpAndSettle();
 
-      // Width and Height decreased to 80 (-20px)
-      expect(find.widgetWithText(TextField, '80'), findsWidgets);
-
-      // Position (X: 100, Y: 100) remains strictly unchanged!
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
+      final after = tester.widget<AnimatedPositioned>(posFinder);
+      expect(after.width, closeTo(120.0, 0.5));
+      expect(after.height, closeTo(120.0, 0.5));
+      expect(after.left, closeTo(100.0, 0.5));
+      expect(after.top, closeTo(100.0, 0.5));
     });
 
-    testWidgets('Table size clamps at minimum 60px when repeatedly clicking -', (tester) async {
+    testWidgets('Clicking - decreases table size without modifying its position', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1200, 900);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -167,7 +138,39 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('T-01'));
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final posFinder = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
+      await tester.tap(table01Card);
+      await tester.pumpAndSettle();
+
+      // Tap - button in selected header
+      final minusBtn = find.byKey(const Key('table_resize_minus_1'));
+      await tester.tap(minusBtn);
+      await tester.pumpAndSettle();
+
+      final after = tester.widget<AnimatedPositioned>(posFinder);
+      expect(after.width, closeTo(80.0, 0.5));
+      expect(after.height, closeTo(80.0, 0.5));
+      expect(after.left, closeTo(100.0, 0.5));
+      expect(after.top, closeTo(100.0, 0.5));
+    });
+
+    testWidgets('Table size clamps at minimum 60px when repeatedly clicking -', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1200, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: FloorPlanEditorScreen(initialFloorId: 1),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final posFinder = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
+      await tester.tap(table01Card);
       await tester.pumpAndSettle();
 
       final minusBtn = find.byKey(const Key('table_resize_minus_1'));
@@ -180,7 +183,9 @@ void main() {
       await tester.tap(minusBtn);
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(TextField, '60'), findsWidgets);
+      final after = tester.widget<AnimatedPositioned>(posFinder);
+      expect(after.width, closeTo(60.0, 0.5));
+      expect(after.height, closeTo(60.0, 0.5));
     });
 
     testWidgets('Existing green swipe functionality is completely removed', (tester) async {
@@ -208,13 +213,13 @@ void main() {
       // Green corner resize handle must not exist
       expect(find.byKey(const Key('green_resize_handle_1')), findsNothing);
 
-      // Footer information text references + / - buttons instead of green swipe
-      expect(find.textContaining('Use + and - buttons to resize'), findsOneWidget);
+      // Footer mentions long-press & header + / - buttons
+      expect(find.textContaining('+ / - in header'), findsOneWidget);
     });
 
-    testWidgets('Tables remain fixed and non-movable when long-pressed or dragged in editor', (tester) async {
+    testWidgets('Long-press activates movable mode and drags table across canvas while quick drag without long-press leaves table fixed', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1200, 900);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -226,28 +231,31 @@ void main() {
       await tester.pumpAndSettle();
 
       final table01Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-01'));
+      final posFinder = find.ancestor(of: table01Card, matching: find.byType(AnimatedPositioned));
 
-      // Table is initially Available (not Movable)
-      expect(find.text('✋ Movable'), findsNothing);
-
-      // Long press on table body selects table without activating Movable mode
-      await tester.longPress(table01Card);
-      await tester.pumpAndSettle();
-
-      expect(find.text('✋ Movable'), findsNothing);
-
-      // Dragging table does NOT change its position (X: 100, Y: 100 remain untouched)
+      // Quick drag without long-press does NOT move table
       await tester.timedDrag(table01Card, const Offset(60, 60), const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedPositioned>(posFinder).left, closeTo(100.0, 0.5));
+      expect(find.text('✋ Movable'), findsNothing);
 
-      await tester.tap(table01Card);
+      // Long-press activates Movable mode and moves table smoothly
+      final g = await tester.startGesture(tester.getCenter(table01Card));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('✋ Movable'), findsOneWidget);
+      await g.moveBy(const Offset(80, 40));
+      await tester.pump();
+      await g.up();
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, '100'), findsWidgets);
+
+      final afterMove = tester.widget<AnimatedPositioned>(posFinder);
+      expect(afterMove.left, closeTo(180.0, 20.0));
+      expect(afterMove.top, closeTo(140.0, 20.0));
     });
 
-    testWidgets('Toolbar inspector + and - buttons also resize the selected table', (tester) async {
+    testWidgets('Selected table header resizes Rectangle table cleanly with + and - buttons', (tester) async {
       tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.physicalSize = const Size(1200, 900);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -258,20 +266,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Select table T-02 (140x90)
-      await tester.tap(find.text('T-02'));
+      final table02Card = find.descendant(of: find.byType(AnimatedPositioned), matching: find.text('T-02'));
+      final posFinder = find.ancestor(of: table02Card, matching: find.byType(AnimatedPositioned));
+      await tester.tap(table02Card);
       await tester.pumpAndSettle();
 
-      // Toolbar has + and - buttons
-      final toolbarPlus = find.byKey(const Key('toolbar_resize_plus_btn'));
-      expect(toolbarPlus, findsOneWidget);
+      final plusBtn = find.byKey(const Key('table_resize_plus_2'));
+      expect(plusBtn, findsOneWidget);
 
-      await tester.tap(toolbarPlus);
+      await tester.tap(plusBtn);
       await tester.pumpAndSettle();
 
-      // Width increased from 140 to 160, Height from 90 to 110
-      expect(find.widgetWithText(TextField, '160'), findsOneWidget);
-      expect(find.widgetWithText(TextField, '110'), findsOneWidget);
+      final after = tester.widget<AnimatedPositioned>(posFinder);
+      expect(after.width, closeTo(160.0, 0.5));
+      // Grid Snap: ON snaps 90 + 20 (110) to nearest 20px grid increment (120)
+      expect(after.height, closeTo(120.0, 0.5));
     });
 
     testWidgets('Floor switching preserves floor plan state', (tester) async {
