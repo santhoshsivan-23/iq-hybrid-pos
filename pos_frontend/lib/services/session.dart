@@ -15,6 +15,7 @@ import 'receipt_auto_print.dart';
 import 'settings_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
+import 'today_report_background_service.dart';
 
 /// Tears down terminal-scoped services and clears the stored terminal selection
 /// while keeping the user signed in so they can select a terminal on `/terminal`.
@@ -55,6 +56,7 @@ Future<void> resetRuntimeServices() async {
   // Socket & notifications before clearing token/terminal so reconnects cannot
   // race teardown.
   await NotificationCenter.instance.stop();
+  TodayReportBackgroundService.instance.reset();
   await SocketService.instance.disconnect();
   await TerminalService.instance.clearTerminal();
   CashFloatService.instance.isOpen.value = false;

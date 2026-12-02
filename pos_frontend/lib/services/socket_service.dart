@@ -80,10 +80,16 @@ class OrderEvent {
   bool get isFromSubTerminal => terminalType == 'Sub';
 
   /// Whether this order was placed through Smart Ordering.
-  bool get isSmartOrdering =>
-      orderSource == 'Smart Ordering' ||
-      terminalType == 'SmartOrdering' ||
-      terminalName == 'Smart Ordering';
+  bool get isSmartOrdering {
+    final src = (orderSource ?? '').trim().toLowerCase();
+    final type = (terminalType ?? '').trim().toLowerCase();
+    final name = terminalName.trim().toLowerCase();
+    return src == 'smart ordering' ||
+        src == 'smart_ordering' ||
+        type == 'smartordering' ||
+        type == 'smart_ordering' ||
+        name == 'smart ordering';
+  }
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.

@@ -1,6 +1,6 @@
 {
-    "name": "pos_subterminal_app",
-    "short_name": "pos_subterminal_app",
+    "name": "IQ Waiter",
+    "short_name": "IQ Waiter",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

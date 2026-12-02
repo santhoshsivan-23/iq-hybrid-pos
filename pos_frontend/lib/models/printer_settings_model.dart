@@ -47,15 +47,24 @@ class UsbLabelSize {
     heightMm: 30,
   );
 
+  static const UsbLabelSize square = UsbLabelSize(
+    key: 'square',
+    name: 'Square',
+    widthMm: 50,
+    heightMm: 50,
+  );
+
   static const List<UsbLabelSize> presets = [
     standard,
     compact,
     wide,
     large,
+    square,
   ];
 
   static UsbLabelSize byKey(String? rawKey) {
     final k = (rawKey ?? '').trim().toLowerCase();
+    if (k == '50x50' || k == '50*50') return square;
     for (final preset in presets) {
       if (preset.key == k) return preset;
     }

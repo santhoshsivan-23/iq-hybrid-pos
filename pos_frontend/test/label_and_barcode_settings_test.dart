@@ -241,6 +241,7 @@ void main() {
         UsbLabelSize.compact, // 38x25
         UsbLabelSize.wide, // 50x25
         UsbLabelSize.large, // 50x30
+        UsbLabelSize.square, // 50x50
       ];
 
       for (final size in sizes) {

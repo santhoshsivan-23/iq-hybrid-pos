@@ -8,6 +8,12 @@ const {
   retryReportJob,
   resolveVerifiedReportFilePath,
 } = require('../services/reportGenerationService');
+const {
+  resolveTargetDateRange,
+  calculateTodaysReportData,
+  calculateProductReportData,
+  calculateHourlyReportData,
+} = require('../services/reportCalculationService');
 
 function resolveAuthorizedScope(req) {
   const tokenBiz = req.user?.business_id != null ? String(req.user.business_id).trim() : '';
@@ -166,37 +172,47 @@ async function getGeneratedReportStatus(req, res) {
   }
 }
 
+async function loadVerifiedCompletedReportRow(req) {
+  const scope = resolveAuthorizedScope(req);
+  if (scope.errorStatus) {
+    return { errorStatus: scope.errorStatus, message: scope.message };
+  }
+
+  const jobId = parsePositiveIntId(req.params.id);
+  if (!jobId) {
+    return { errorStatus: 400, message: 'Invalid report job ID.' };
+  }
+
+  const row = await getRawReportJobById(jobId, scope.businessId);
+  if (!row) {
+    return { errorStatus: 404, message: 'Generated report not found.' };
+  }
+
+  if (row.status !== 'Completed') {
+    return {
+      errorStatus: 409,
+      message: `Report is currently '${row.status}' and is not ready yet.`,
+    };
+  }
+
+  const verified = await resolveVerifiedReportFilePath(row.file_path);
+  if (!verified) {
+    return {
+      errorStatus: 404,
+      message: 'Generated PDF file is missing on server storage. Please retry generation.',
+    };
+  }
+
+  return { scope, row, verified };
+}
+
 async function streamReportFile(req, res, disposition = 'inline') {
   try {
-    const scope = resolveAuthorizedScope(req);
-    if (scope.errorStatus) {
-      return res.status(scope.errorStatus).json({ success: false, message: scope.message });
+    const check = await loadVerifiedCompletedReportRow(req);
+    if (check.errorStatus) {
+      return res.status(check.errorStatus).json({ success: false, message: check.message });
     }
-
-    const jobId = parsePositiveIntId(req.params.id);
-    if (!jobId) {
-      return res.status(400).json({ success: false, message: 'Invalid report job ID.' });
-    }
-
-    const row = await getRawReportJobById(jobId, scope.businessId);
-    if (!row) {
-      return res.status(404).json({ success: false, message: 'Generated report not found.' });
-    }
-
-    if (row.status !== 'Completed') {
-      return res.status(409).json({
-        success: false,
-        message: `Report is currently '${row.status}' and is not ready yet.`,
-      });
-    }
-
-    const verified = await resolveVerifiedReportFilePath(row.file_path);
-    if (!verified) {
-      return res.status(404).json({
-        success: false,
-        message: 'Generated PDF file is missing on server storage. Please retry generation.',
-      });
-    }
+    const { verified } = check;
 
     const downloadFilename = path.basename(verified.absolutePath).replace(/"/g, '');
     res.setHeader('Content-Type', 'application/pdf');
@@ -226,6 +242,77 @@ async function streamReportFile(req, res, disposition = 'inline') {
         error: error.message,
       });
     }
+  }
+}
+
+/**
+ * GET /api/reports/today/generated/:id/data
+ * Returns the structured report JSON computed for a completed background job
+ * (used by POS Frontend to render receipt preview cleanly without recomputing).
+ */
+async function getGeneratedReportData(req, res) {
+  try {
+    const check = await loadVerifiedCompletedReportRow(req);
+    if (check.errorStatus) {
+      return res.status(check.errorStatus).json({ success: false, message: check.message });
+    }
+    const { scope, row, verified } = check;
+
+    let filters = {};
+    if (row.filters && typeof row.filters === 'object') {
+      filters = row.filters;
+    } else if (typeof row.filters === 'string') {
+      try {
+        filters = JSON.parse(row.filters) || {};
+      } catch {
+        filters = {};
+      }
+    }
+
+    const dataPath = `${verified.absolutePath}.data.json`;
+    let reportData = null;
+
+    try {
+      const rawJson = await fs.promises.readFile(dataPath, 'utf8');
+      reportData = JSON.parse(rawJson);
+    } catch {
+      // Backfill once for any completed job generated before companion JSON storage was added
+      const range = resolveTargetDateRange({
+        startDate: filters.startDate,
+        endDate: filters.endDate,
+      });
+      if (!range) {
+        return res.status(404).json({
+          success: false,
+          message: 'Report date range metadata unavailable.',
+        });
+      }
+      if (row.report_type === 'products' || row.report_type === 'category') {
+        reportData = await calculateProductReportData(scope.businessId, range);
+      } else if (row.report_type === 'hourly') {
+        reportData = await calculateHourlyReportData(scope.businessId, range);
+      } else {
+        reportData = await calculateTodaysReportData(scope.businessId, range);
+      }
+      fs.promises.writeFile(dataPath, JSON.stringify(reportData), 'utf8').catch(() => {});
+    }
+
+    return res.status(200).json({
+      success: true,
+      job_id: Number(row.id),
+      report_type: row.report_type,
+      start_date: filters.startDate || reportData?.startDate || null,
+      end_date: filters.endDate || reportData?.endDate || null,
+      completed_at: row.completed_at,
+      data: reportData,
+    });
+  } catch (error) {
+    console.error('getGeneratedReportData error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load generated report data.',
+      error: error.message,
+    });
   }
 }
 
@@ -279,6 +366,7 @@ module.exports = {
   generateBackgroundReport,
   listGeneratedReports,
   getGeneratedReportStatus,
+  getGeneratedReportData,
   viewGeneratedReport,
   downloadGeneratedReport,
   retryGeneratedReport,

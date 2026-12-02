@@ -13,6 +13,10 @@ class NotificationSound {
   final AudioPlayer _player = AudioPlayer();
   bool _muted = false;
 
+  /// Test seam to intercept audio playback in headless unit/widget tests.
+  @visibleForTesting
+  Future<void> Function()? playOverride;
+
   bool get isMuted => _muted;
   void setMuted(bool value) => _muted = value;
 
@@ -23,6 +27,11 @@ class NotificationSound {
   /// and the refreshed order list.
   Future<void> playNewOrder() async {
     if (_muted) return;
+
+    if (playOverride != null) {
+      await playOverride!();
+      return;
+    }
 
     try {
       // Restarts cleanly when two orders land within the chime's length,

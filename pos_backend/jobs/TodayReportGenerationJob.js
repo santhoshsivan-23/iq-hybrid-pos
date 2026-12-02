@@ -204,6 +204,21 @@ class TodayReportGenerationJob extends Job {
         throw new Error('Generated PDF failed post-write file verification.');
       }
 
+      // Persist structured calculation JSON alongside PDF so POS Frontend can render
+      // receipt previews directly on View without recalculating or touching Admin UI.
+      try {
+        await fs.promises.writeFile(
+          `${absoluteFilePath}.data.json`,
+          JSON.stringify(reportData),
+          'utf8'
+        );
+      } catch (dataErr) {
+        console.warn(
+          `[ReportGeneration] Failed to persist companion data JSON for job #${reportJobId}:`,
+          dataErr.message
+        );
+      }
+
       await db.execute(
         `UPDATE report_generation_jobs
             SET status = 'Completed',

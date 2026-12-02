@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -7,8 +9,11 @@ import '../services/print_gate.dart';
 import '../services/receipt_service.dart';
 import '../services/report_service.dart';
 import '../services/settings_service.dart';
+import '../services/today_report_background_service.dart';
+import '../services/today_report_storage.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/thermal_receipt_preview.dart';
+import '../widgets/today_report_notification_banner.dart';
 
 enum _ReportOption {
   todaysReport,
@@ -88,6 +93,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   // ── Today's Report state ──
   Map<String, dynamic>? _todaysSummary;
+  bool _showingViewedBackgroundReport = false;
+  TodayReportBgStatus _lastBgStatus = TodayReportBgStatus.idle;
 
   // ── Product Report state ──
   String _productDate = '';
@@ -130,7 +137,97 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   String get _todayDateStr => ReportService.formatLocalDate(DateTime.now());
 
+  DateTime? _parseDateYMD(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final parts = raw.trim().split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
+  Future<bool> _confirmBackgroundGenerationPopup() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        key: const Key('reports_over_10_days_dialog'),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppConstants.posGreenBorder),
+              ),
+              child: const Icon(
+                Icons.hourglass_top_rounded,
+                color: AppConstants.posGreenDark,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Background Report Generation',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'The selected date range is more than 10 days. The report will be generated in the background. We will notify you once it is completed.',
+          style: GoogleFonts.inter(
+            fontSize: 13.5,
+            height: 1.5,
+            color: AppConstants.posTextMedium,
+          ),
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        actions: [
+          OutlinedButton(
+            key: const Key('bg_report_confirm_cancel_btn'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppConstants.posTextMedium,
+              side: const BorderSide(color: AppConstants.posBorderMedium),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            key: const Key('bg_report_confirm_proceed_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.posGreen,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text('Proceed'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _pickDateRange() async {
+    if (TodayReportBackgroundService.instance.isGenerating) return;
     final picked = await showDialog<DateTimeRange>(
       context: context,
       barrierDismissible: true,
@@ -146,10 +243,33 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ),
     );
 
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
+
+    final days =
+        TodayReportBackgroundService.countInclusiveDays(picked.start, picked.end);
+    if (_selectedOption == _ReportOption.todaysReport && days > 10) {
+      final proceed = await _confirmBackgroundGenerationPopup();
+      if (!proceed || !mounted) return;
+
+      setState(() {
+        _startDate = picked.start;
+        _endDate = picked.end;
+        _errorMessage = null;
+        _todaysSummary = null;
+        _isLoading = false;
+        _showingViewedBackgroundReport = false;
+      });
+      await TodayReportBackgroundService.instance.startGeneration(
+        startDate: picked.start,
+        endDate: picked.end,
+      );
+      return;
+    }
+
     setState(() {
       _startDate = picked.start;
       _endDate = picked.end;
+      _showingViewedBackgroundReport = false;
     });
     await _refreshCurrentReport();
   }
@@ -169,7 +289,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
     _startDate = DateTime(now.year, now.month, now.day);
     _endDate = DateTime(now.year, now.month, now.day);
     _printedAtStamp = _formatNowStamp();
+    _lastBgStatus = TodayReportBackgroundService.instance.status;
     SettingsService.instance.syncRevision.addListener(_onExternalSettingsSync);
+    TodayReportBackgroundService.instance.addListener(_onBgReportServiceChanged);
     _initScreen();
   }
 
@@ -177,6 +299,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
   void dispose() {
     SettingsService.instance.syncRevision
         .removeListener(_onExternalSettingsSync);
+    TodayReportBackgroundService.instance
+        .removeListener(_onBgReportServiceChanged);
+    if (TodayReportBackgroundService.instance.viewedFromNotification) {
+      unawaited(TodayReportBackgroundService.instance.clearAfterViewing());
+    }
     _receiptScrollController.dispose();
     super.dispose();
   }
@@ -185,7 +312,115 @@ class _ReportsScreenState extends State<ReportsScreen> {
     _loadHeaderInfo();
   }
 
+  void _applySavedBackgroundReport(SavedTodayReportData saved) {
+    final sDate = _parseDateYMD(saved.startDate);
+    final eDate = _parseDateYMD(saved.endDate);
+    setState(() {
+      _selectedOption = _ReportOption.todaysReport;
+      if (sDate != null) _startDate = sDate;
+      if (eDate != null) _endDate = eDate;
+      _todaysSummary = Map<String, dynamic>.from(saved.summary);
+      _printedAtStamp = saved.printedAtLabel;
+      _isLoading = false;
+      _errorMessage = null;
+      _showingViewedBackgroundReport = true;
+    });
+  }
+
+  void _onBgReportServiceChanged() {
+    if (!mounted) return;
+    final bg = TodayReportBackgroundService.instance;
+    final prevStatus = _lastBgStatus;
+    _lastBgStatus = bg.status;
+
+    if (bg.isGenerating) {
+      setState(() {
+        _selectedOption = _ReportOption.todaysReport;
+        if (bg.startDate != null) _startDate = bg.startDate!;
+        if (bg.endDate != null) _endDate = bg.endDate!;
+        _isLoading = false;
+        _errorMessage = null;
+        _showingViewedBackgroundReport = false;
+      });
+      return;
+    }
+
+    if (bg.hasCompletedReport && bg.viewedFromNotification && bg.completedReport != null) {
+      _applySavedBackgroundReport(bg.completedReport!);
+      return;
+    }
+
+    if (bg.hasCompletedReport && !bg.viewedFromNotification) {
+      setState(() {
+        if (bg.startDate != null) _startDate = bg.startDate!;
+        if (bg.endDate != null) _endDate = bg.endDate!;
+        _isLoading = false;
+        _errorMessage = null;
+        _todaysSummary = null;
+        _showingViewedBackgroundReport = false;
+      });
+      return;
+    }
+
+    // Scenario 4 (or Scenario 3): notification was closed or viewed report cleared while on screen.
+    if (bg.status == TodayReportBgStatus.idle &&
+        (prevStatus == TodayReportBgStatus.completed ||
+            _showingViewedBackgroundReport)) {
+      final now = DateTime.now();
+      setState(() {
+        _startDate = DateTime(now.year, now.month, now.day);
+        _endDate = DateTime(now.year, now.month, now.day);
+        _todaysSummary = null;
+        _showingViewedBackgroundReport = false;
+        _errorMessage = null;
+        _isLoading = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = false;
+    });
+  }
+
   Future<void> _initScreen() async {
+    final bg = TodayReportBackgroundService.instance;
+    if (bg.isGenerating) {
+      setState(() {
+        _selectedOption = _ReportOption.todaysReport;
+        if (bg.startDate != null) _startDate = bg.startDate!;
+        if (bg.endDate != null) _endDate = bg.endDate!;
+        _isLoading = false;
+        _errorMessage = null;
+      });
+      await _loadHeaderInfo();
+      return;
+    }
+
+    if (bg.hasCompletedReport && bg.viewedFromNotification) {
+      await _loadHeaderInfo();
+      final local = await TodayReportStorage.instance.readLatestReportData();
+      if (!mounted) return;
+      final saved = local ?? bg.completedReport;
+      if (saved != null) {
+        _applySavedBackgroundReport(saved);
+        return;
+      }
+    }
+
+    if (bg.hasCompletedReport && !bg.viewedFromNotification) {
+      setState(() {
+        _selectedOption = _ReportOption.todaysReport;
+        if (bg.startDate != null) _startDate = bg.startDate!;
+        if (bg.endDate != null) _endDate = bg.endDate!;
+        _isLoading = false;
+        _errorMessage = null;
+        _todaysSummary = null;
+      });
+      await _loadHeaderInfo();
+      return;
+    }
+
     await Future.wait([
       _loadHeaderInfo(),
       _loadTodaysReport(),
@@ -368,9 +603,42 @@ class _ReportsScreenState extends State<ReportsScreen> {
   // ══════════════════════════════════════════════════════
 
   Future<void> _onSelectOption(_ReportOption option) async {
+    final bg = TodayReportBackgroundService.instance;
+    if (bg.isGenerating) return;
+
+    if (option == _ReportOption.todaysReport) {
+      if (bg.hasCompletedReport && bg.viewedFromNotification) {
+        final local = await bg.loadLocallyStoredReportForView();
+        if (local != null && mounted) {
+          _applySavedBackgroundReport(local);
+          return;
+        }
+      }
+      final days = TodayReportBackgroundService.countInclusiveDays(
+        _startDate,
+        _endDate,
+      );
+      if (days > 10 && !bg.hasCompletedReport) {
+        final proceed = await _confirmBackgroundGenerationPopup();
+        if (!proceed || !mounted) return;
+        setState(() {
+          _selectedOption = _ReportOption.todaysReport;
+          _errorMessage = null;
+          _todaysSummary = null;
+          _isLoading = false;
+          _showingViewedBackgroundReport = false;
+        });
+        await bg.startGeneration(startDate: _startDate, endDate: _endDate);
+        return;
+      }
+    }
+
     setState(() {
       _selectedOption = option;
       _errorMessage = null;
+      if (option != _ReportOption.todaysReport) {
+        _showingViewedBackgroundReport = false;
+      }
     });
 
     if (_receiptScrollController.hasClients) {
@@ -379,7 +647,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     switch (option) {
       case _ReportOption.todaysReport:
-        await _loadTodaysReport();
+        if (bg.hasCompletedReport && !bg.viewedFromNotification) {
+          setState(() {
+            _isLoading = false;
+            _todaysSummary = null;
+          });
+        } else {
+          await _loadTodaysReport();
+        }
       case _ReportOption.productReport:
         await _loadProductReport();
       case _ReportOption.categoryReport:
@@ -390,6 +665,28 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _refreshCurrentReport() async {
+    final bg = TodayReportBackgroundService.instance;
+    if (bg.isGenerating) return;
+
+    if (_selectedOption == _ReportOption.todaysReport) {
+      final days = TodayReportBackgroundService.countInclusiveDays(
+        _startDate,
+        _endDate,
+      );
+      if (days > 10) {
+        final proceed = await _confirmBackgroundGenerationPopup();
+        if (!proceed || !mounted) return;
+        setState(() {
+          _errorMessage = null;
+          _todaysSummary = null;
+          _isLoading = false;
+          _showingViewedBackgroundReport = false;
+        });
+        await bg.startGeneration(startDate: _startDate, endDate: _endDate);
+        return;
+      }
+    }
+
     await _loadHeaderInfo();
     if (!mounted) return;
     switch (_selectedOption) {
@@ -402,6 +699,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       case _ReportOption.hourlyReport:
         await _loadHourlyReport();
     }
+  }
+
+  Future<void> _openLocalPdfFromBannerOrReadyCard() {
+    return TodayReportNotificationBanner.openLocalPdf(context);
   }
 
   // ══════════════════════════════════════════════════════
@@ -733,46 +1034,53 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _buildCompactOptionChip(_ReportNavMeta meta) {
     final isSelected = _selectedOption == meta.option;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => _onSelectOption(meta.option),
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color:
-                isSelected ? AppConstants.posGreenLight : const Color(0xFFF9FAFB),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
+    final isBgLocked = TodayReportBackgroundService.instance.isGenerating;
+    final isDisabledOther = isBgLocked && meta.option != _ReportOption.todaysReport;
+
+    return Opacity(
+      opacity: isDisabledOther ? 0.48 : 1.0,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: isBgLocked ? null : () => _onSelectOption(meta.option),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
               color: isSelected
-                  ? AppConstants.posGreen
-                  : AppConstants.posBorderMedium,
-              width: isSelected ? 1.5 : 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                meta.icon,
-                size: 17,
+                  ? AppConstants.posGreenLight
+                  : const Color(0xFFF9FAFB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
                 color: isSelected
-                    ? AppConstants.posGreenDark
-                    : AppConstants.posTextMedium,
+                    ? AppConstants.posGreen
+                    : AppConstants.posBorderMedium,
+                width: isSelected ? 1.5 : 1,
               ),
-              const SizedBox(width: 8),
-              Text(
-                meta.title,
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isDisabledOther ? Icons.lock_outline_rounded : meta.icon,
+                  size: 17,
                   color: isSelected
                       ? AppConstants.posGreenDark
-                      : AppConstants.posTextDark,
+                      : AppConstants.posTextMedium,
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                Text(
+                  meta.title,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    color: isSelected
+                        ? AppConstants.posGreenDark
+                        : AppConstants.posTextDark,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -781,69 +1089,77 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _buildOptionTile(_ReportNavMeta meta) {
     final isSelected = _selectedOption == meta.option;
+    final isBgLocked = TodayReportBackgroundService.instance.isGenerating;
+    final isDisabledOther = isBgLocked && meta.option != _ReportOption.todaysReport;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => _onSelectOption(meta.option),
-        borderRadius: BorderRadius.circular(12),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: isSelected ? AppConstants.posGreenLight : Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected ? AppConstants.posGreen : AppConstants.posBorder,
-              width: isSelected ? 1.5 : 1,
+    return Opacity(
+      opacity: isDisabledOther ? 0.48 : 1.0,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: isBgLocked ? null : () => _onSelectOption(meta.option),
+          borderRadius: BorderRadius.circular(12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isSelected ? AppConstants.posGreenLight : Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color:
+                    isSelected ? AppConstants.posGreen : AppConstants.posBorder,
+                width: isSelected ? 1.5 : 1,
+              ),
             ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? AppConstants.posGreen
-                      : const Color(0xFFF3F4F6),
-                  borderRadius: BorderRadius.circular(9),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? AppConstants.posGreen
+                        : const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(
+                    isDisabledOther ? Icons.lock_outline_rounded : meta.icon,
+                    size: 19,
+                    color: isSelected ? Colors.white : AppConstants.posTextMedium,
+                  ),
                 ),
-                child: Icon(
-                  meta.icon,
-                  size: 19,
-                  color: isSelected ? Colors.white : AppConstants.posTextMedium,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      meta.title,
-                      style: GoogleFonts.inter(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: isSelected
-                            ? AppConstants.posGreenDark
-                            : AppConstants.posTextDark,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        meta.title,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: isSelected
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posTextDark,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      meta.subtitle,
-                      style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        height: 1.35,
-                        color: AppConstants.posTextLight,
+                      const SizedBox(height: 3),
+                      Text(
+                        isDisabledOther
+                            ? 'Unavailable while Today\'s Report is generating'
+                            : meta.subtitle,
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: AppConstants.posTextLight,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -853,12 +1169,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget _buildDateRangeSelector() {
     final hasRange = _isMultiDayRange;
     final label = _dateDisplayLabel;
+    final disabled = _isLoading || TodayReportBackgroundService.instance.isGenerating;
 
     return MouseRegion(
-      cursor: _isLoading ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      cursor: disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
       child: GestureDetector(
         key: const ValueKey('reports_date_range_selector'),
-        onTap: _isLoading ? null : _pickDateRange,
+        onTap: disabled ? null : _pickDateRange,
         child: Container(
           height: 40,
           padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -981,7 +1298,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 SizedBox(
                   height: 40,
                   child: OutlinedButton.icon(
-                    onPressed: _isLoading ? null : _refreshCurrentReport,
+                    onPressed: (_isLoading ||
+                            TodayReportBackgroundService.instance.isGenerating)
+                        ? null
+                        : _refreshCurrentReport,
                     icon: const Icon(Icons.refresh_rounded, size: 17),
                     label: Text(
                       'Refresh',
@@ -1003,7 +1323,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 SizedBox(
                   height: 40,
                   child: ElevatedButton.icon(
-                    onPressed: (_hasReportData && !_isLoading && !_isPrinting)
+                    onPressed: (_hasReportData &&
+                            !_isLoading &&
+                            !_isPrinting &&
+                            !TodayReportBackgroundService.instance.isGenerating)
                         ? _handlePrint
                         : null,
                     icon: _isPrinting
@@ -1048,6 +1371,204 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Widget _buildPreviewBody() {
+    final bg = TodayReportBackgroundService.instance;
+
+    if (bg.isGenerating && _selectedOption == _ReportOption.todaysReport) {
+      return Center(
+        child: Container(
+          key: const Key('reports_bg_generation_loader'),
+          constraints: const BoxConstraints(maxWidth: 420),
+          padding: const EdgeInsets.all(28),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppConstants.posGreenBorder),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: 44,
+                height: 44,
+                child: CircularProgressIndicator(
+                  color: AppConstants.posGreen,
+                  strokeWidth: 3.5,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                "Generating Today's Report in background...",
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                bg.progress > 0
+                    ? 'Range: $_dateDisplayLabel  •  ${bg.progress}% complete'
+                    : 'Range: $_dateDisplayLabel  •  Preparing report...',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posGreenDark,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'You can switch to other POS screens while generation continues. We will notify you once it completes.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  height: 1.45,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (bg.status == TodayReportBgStatus.failed &&
+        _selectedOption == _ReportOption.todaysReport &&
+        _todaysSummary == null &&
+        _errorMessage == null) {
+      return Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 420),
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppConstants.posBorder),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.error_outline_rounded,
+                size: 40,
+                color: AppConstants.posRed,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                bg.errorMessage ?? "Failed to generate Today's Report in background.",
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _refreshCurrentReport,
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('Retry'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (bg.hasCompletedReport &&
+        !bg.viewedFromNotification &&
+        _selectedOption == _ReportOption.todaysReport &&
+        _todaysSummary == null &&
+        !_showingViewedBackgroundReport) {
+      final completed = bg.completedReport!;
+      return Center(
+        child: Container(
+          key: const Key('reports_bg_ready_card'),
+          constraints: const BoxConstraints(maxWidth: 430),
+          padding: const EdgeInsets.all(26),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppConstants.posGreenBorder),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppConstants.posGreen,
+                  size: 28,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                "Today's Report Ready",
+                style: GoogleFonts.inter(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${completed.startDate} to ${completed.endDate}\nSaved: ${completed.pdfFileName}',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: () async {
+                      final saved = await bg.loadLocallyStoredReportForView();
+                      if (saved != null && mounted) {
+                        _applySavedBackgroundReport(saved);
+                      }
+                    },
+                    icon: const Icon(Icons.visibility_rounded, size: 16),
+                    label: const Text('View'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posGreen,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _openLocalPdfFromBannerOrReadyCard,
+                    icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                    label: const Text('View PDF'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppConstants.posGreenDark,
+                      side: const BorderSide(color: AppConstants.posGreenBorder),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (_isLoading) {
       return const Center(
         child: CircularProgressIndicator(color: AppConstants.posGreen),

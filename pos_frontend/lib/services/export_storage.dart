@@ -153,6 +153,28 @@ class ExportStorage {
     );
   }
 
+  /// Resolves `IQ POS/Reports` alongside `IQ POS/Barcode PDF` and `IQ POS/Logo`
+  /// without creating it on disk.
+  Future<Directory> resolveReportsDirectory() async {
+    final root = rootOverride ?? (await getApplicationDocumentsDirectory()).path;
+    return Directory(p.joinAll([root, ...reportsPath]));
+  }
+
+  /// Best-effort mirror of a Today's Report PDF into Android shared Downloads so
+  /// it appears under `Downloads/IQ POS/Reports`.
+  Future<void> mirrorTodayReportPdfToSharedStorage({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    if (rootOverride != null || kIsWeb || !Platform.isAndroid) return;
+    await save(
+      bytes: bytes,
+      fileName: fileName,
+      folders: reportsPath,
+      mimeType: 'application/pdf',
+    );
+  }
+
   /// Open a file with the default system application (e.g. PDF viewer).
   static Future<bool> openFile(String filePath) async {
     if (kIsWeb) return false;

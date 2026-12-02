@@ -113,11 +113,18 @@ class NotificationCenter extends ChangeNotifier {
   void _handle(OrderEvent event) {
     // Orders rung at the counter are not news to the counter. `onOrderCreated`
     // already drops this terminal's own; this drops a second Primary's too, so
-    // the list stays what it says it is — orders from the floor.
-    if (!event.isFromSubTerminal) return;
+    // the list stays focused on Sub-Terminal and Smart Ordering arrivals.
+    if (!event.isFromSubTerminal && !event.isSmartOrdering) return;
+    if (event.orderStatus.trim().toLowerCase() == 'cancelled') return;
 
-    // Play notification sound on arrival of external order/update event
+    // Play notification sound on arrival of Sub-Terminal or Smart Ordering order/update.
     NotificationSound.instance.playNewOrder();
+
+    final resolvedStation = (event.isSmartOrdering &&
+            (event.terminalName.trim().isEmpty ||
+                event.terminalName == 'Unknown terminal'))
+        ? 'Smart Ordering'
+        : event.terminalName;
 
     // Remove older entry for the same order if present so the update moves to the top
     _items.removeWhere((n) => n.orderId == event.orderId);
@@ -127,7 +134,7 @@ class NotificationCenter extends ChangeNotifier {
       OrderNotification(
         orderId: event.orderId,
         orderNumber: event.orderNumber,
-        terminalName: event.terminalName,
+        terminalName: resolvedStation,
         receivedAt: event.receivedAt,
       ),
     );

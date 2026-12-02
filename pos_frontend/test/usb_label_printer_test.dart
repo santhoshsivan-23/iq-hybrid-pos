@@ -248,10 +248,11 @@ void main() {
       expect(RegExp(r'PRINT 1,1').allMatches(text).length, 3);
     });
 
-    test('supports all 4 Barcode Label Sizes (Standard, Compact, Wide, Large)', () {
+    test('supports all 5 Label Sizes (Standard, Compact, Wide, Large, Square 50x50)', () {
       const stickers = [
         BarcodeStickerLabel(productName: 'Apple', sku: 'APPLE-01', price: 45),
       ];
+      expect(UsbLabelSize.presets.length, 5);
       for (final preset in UsbLabelSize.presets) {
         final bytes = buildBarcodeStickersTsplBuffer(
           stickers,
@@ -271,6 +272,11 @@ void main() {
       expect(UsbLabelSize.wide.heightMm, 25);
       expect(UsbLabelSize.large.widthMm, 50);
       expect(UsbLabelSize.large.heightMm, 30);
+      expect(UsbLabelSize.square.widthMm, 50);
+      expect(UsbLabelSize.square.heightMm, 50);
+      expect(UsbLabelSize.byKey('square').key, 'square');
+      expect(UsbLabelSize.byKey('50x50').key, 'square');
+      expect(UsbLabelSize.resolve(widthMm: 50, heightMm: 50).key, 'square');
     });
 
     test('ESC/POS label buffer frames 30 mm (20 chars) and cuts per label', () {
@@ -517,6 +523,12 @@ void main() {
       expect(receiptSent, isFalse);
       expect(labelBytes, isNotNull);
       expect(utf8.decode(labelBytes!), contains('SIZE 40 mm,30 mm'));
+
+      // Switching USB Label Printer to 50x50mm Square updates testPrint size
+      await PrinterService.instance.setUsbLabelSize(9, UsbLabelSize.square.key);
+      final resSquare = await PrinterService.instance.testPrint(9);
+      expect(resSquare.success, isTrue);
+      expect(utf8.decode(labelBytes!), contains('SIZE 50 mm,50 mm'));
     });
   });
 
@@ -569,7 +581,7 @@ void main() {
       expect(find.text('Edit'), findsOneWidget);
       expect(find.textContaining('Format:'), findsNothing);
 
-      // 4 label size radio options appear directly on the USB Label Printer card
+      // All 5 label size radio options appear directly on the USB Label Printer card
       expect(
         find.byKey(const Key('usb_label_size_radio_2_standard')),
         findsOneWidget,
@@ -586,6 +598,10 @@ void main() {
         find.byKey(const Key('usb_label_size_radio_2_large')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const Key('usb_label_size_radio_2_square')),
+        findsOneWidget,
+      );
 
       // Selecting Compact saves compact (38x25 mm) on the USB printer
       await tester.tap(find.byKey(const Key('usb_label_size_radio_2_compact')));
@@ -597,15 +613,25 @@ void main() {
         findsOneWidget,
       );
 
+      // Selecting Square saves square (50x50 mm) on the USB printer
+      await tester.tap(find.byKey(const Key('usb_label_size_radio_2_square')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('50×50MM LABEL'), findsOneWidget);
+      expect(
+        find.text('Prints: Product Labels Only (Square · 50 × 50 mm)'),
+        findsOneWidget,
+      );
+
       // LAN printer remains completely unaffected in Order & Kitchen coverage
       final lan = await PrinterService.instance.getById(1);
       final usb = await PrinterService.instance.getById(2);
       expect(lan!.isUsbLabelPrinterMode, isFalse);
       expect(lan.printsNow(ReceiptRole.orderReceipt), isTrue);
       expect(usb!.isUsbLabelPrinterMode, isTrue);
-      expect(usb.labelSize, 'compact');
-      expect(usb.labelWidthMm, 38);
-      expect(usb.labelHeightMm, 25);
+      expect(usb.labelSize, 'square');
+      expect(usb.labelWidthMm, 50);
+      expect(usb.labelHeightMm, 50);
       expect(usb.printsNow(ReceiptRole.orderReceipt), isFalse);
       expect(usb.printsNow(ReceiptRole.kitchenReceipt), isFalse);
     });
@@ -621,6 +647,16 @@ void main() {
 
       expect(find.byKey(const Key('form_usb_label_printer_switch')),
           findsOneWidget);
+
+      // Switching form Label Printer toggle OFF exposes all 5 label sizes including Square 50x50mm
+      await tester.tap(find.byKey(const Key('form_usb_label_printer_switch')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('form_usb_label_size_radio_square')),
+        findsOneWidget,
+      );
+      expect(find.text('W: 50mm · H: 50mm'), findsOneWidget);
 
       // Switch to LAN -> Label Printer toggle completely disappears
       await tester.tap(find.text('LAN Printer'));

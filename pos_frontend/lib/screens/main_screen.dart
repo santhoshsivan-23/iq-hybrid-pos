@@ -12,11 +12,13 @@ import '../services/business_module_service.dart';
 import '../services/cash_float_service.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../services/today_report_background_service.dart';
 import '../widgets/app_header.dart';
 import '../widgets/cash_float/close_shift_dialog.dart';
 import '../widgets/cash_float/drawer_status_pill.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/sidebar_widget.dart';
+import '../widgets/today_report_notification_banner.dart';
 import '../screens/barcode_scanner_screen.dart';
 import '../screens/quick_sale_screen.dart';
 import '../screens/inventory_screen.dart';
@@ -141,7 +143,25 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
     if (_selectedSection == section) return;
+
+    // Scenario 3: navigating away from Reports after viewing clears locally cached
+    // Latest_Report_Data and resets the generated report preview cleanly.
+    if (_selectedSection == PosSection.reports) {
+      unawaited(TodayReportBackgroundService.instance.clearAfterViewing());
+    }
     setState(() => _selectedSection = section);
+  }
+
+  Future<void> _handleViewGeneratedTodayReport() async {
+    await TodayReportBackgroundService.instance.loadLocallyStoredReportForView();
+    if (!mounted) return;
+    if (_selectedSection != PosSection.reports) {
+      setState(() => _selectedSection = PosSection.reports);
+    }
+  }
+
+  Future<void> _handleViewGeneratedTodayReportPdf() {
+    return TodayReportNotificationBanner.openLocalPdf(context);
   }
 
   Future<void> _handleCloseSale() async {
@@ -376,7 +396,31 @@ class _MainScreenState extends State<MainScreen> {
                       onToggleToList: () => setState(() => _isListView = true),
                       onToggleToGrid: () => setState(() => _isListView = false),
                     ),
-                    Expanded(child: _buildContent()),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          ListenableBuilder(
+                            listenable: TodayReportBackgroundService.instance,
+                            builder: (context, _) {
+                              final bg = TodayReportBackgroundService.instance;
+                              if (!bg.showNotificationBanner ||
+                                  bg.completedReport == null) {
+                                return const SizedBox.shrink();
+                              }
+                              return TodayReportNotificationBanner(
+                                report: bg.completedReport!,
+                                onView: _handleViewGeneratedTodayReport,
+                                onViewPdf: _handleViewGeneratedTodayReportPdf,
+                                onClose: () => unawaited(
+                                  bg.dismissNotificationAndClear(),
+                                ),
+                              );
+                            },
+                          ),
+                          Expanded(child: _buildContent()),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),

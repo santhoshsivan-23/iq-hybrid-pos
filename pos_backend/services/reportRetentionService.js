@@ -31,17 +31,27 @@ function resolveSafeStoragePath(storedFilePath) {
 async function deleteStoredPdfFile(storedFilePath) {
   const absPath = resolveSafeStoragePath(storedFilePath);
   if (!absPath) return false;
+  let removed = false;
   try {
     await fs.promises.unlink(absPath);
-    return true;
+    removed = true;
   } catch (err) {
     if (err && err.code !== 'ENOENT') {
       console.warn(
         `[ReportRetention] Failed to unlink PDF "${absPath}": ${err.message}`
       );
     }
-    return false;
   }
+  try {
+    await fs.promises.unlink(`${absPath}.data.json`);
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      console.warn(
+        `[ReportRetention] Failed to unlink companion data JSON "${absPath}.data.json": ${err.message}`
+      );
+    }
+  }
+  return removed;
 }
 
 /**
