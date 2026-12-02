@@ -414,6 +414,225 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
 }
 
 /**
+ * Derive a deduplicated flat modifier array (`{ id, modifier_id, name, price }`)
+ * from a product's attached `modifier_sets`, keeping legacy consumers working
+ * without reading the deprecated `product_modifiers` table.
+ */
+function flattenModifierSetsToLegacyModifiers(modifierSets = []) {
+  if (!Array.isArray(modifierSets) || modifierSets.length === 0) return [];
+  const seen = new Set();
+  const flat = [];
+  for (const setObj of modifierSets) {
+    if (!setObj || !Array.isArray(setObj.modifiers)) continue;
+    for (const mod of setObj.modifiers) {
+      if (!mod) continue;
+      const modId = Number(mod.modifier_id || mod.id);
+      if (!Number.isFinite(modId) || modId <= 0 || seen.has(modId)) continue;
+      seen.add(modId);
+      flat.push({
+        id: modId,
+        modifier_id: modId,
+        name: mod.name,
+        price: roundMoney(mod.price),
+      });
+    }
+  }
+  return flat;
+}
+
+/**
+ * Resolve or create a product's dedicated `<ProductName> Modifiers` set in the
+ * centralized `modifiers` + `modifier_sets` tables. Empty `modifiersList`
+ * detaches any matching dedicated set from this product without disturbing shared
+ * Admin-managed modifier sets.
+ */
+async function syncLegacyModifiersToProductSet(
+  runner = db,
+  businessId,
+  productId,
+  productName,
+  modifiersList = [],
+  { previousProductName = null } = {}
+) {
+  const biz = businessId ? String(businessId).trim() : '';
+  const pid = parseInt(productId, 10);
+  if (!biz || !Number.isFinite(pid) || pid <= 0) return null;
+
+  const normalized = [];
+  const seenKey = new Set();
+  for (const mod of Array.isArray(modifiersList) ? modifiersList : []) {
+    if (!mod || !mod.name || String(mod.name).trim() === '') continue;
+    const modName = String(mod.name).trim().slice(0, 150);
+    const modPrice = roundMoney(mod.price);
+    const dedupeKey = `${modName.toLowerCase()}::${modPrice.toFixed(2)}`;
+    if (seenKey.has(dedupeKey)) continue;
+    seenKey.add(dedupeKey);
+    normalized.push({ name: modName, price: modPrice });
+  }
+
+  const buildSetName = (rawName, disambiguator = '') => {
+    const base = String(rawName || '').trim() || `Product #${pid}`;
+    const suffix = `${disambiguator} Modifiers`;
+    const maxBase = Math.max(1, 150 - suffix.length);
+    return `${base.slice(0, maxBase)}${suffix}`;
+  };
+
+  const targetSetName = buildSetName(productName);
+  const disambiguatedSetName = buildSetName(productName, ` (#${pid})`);
+  const candidateNames = [targetSetName, disambiguatedSetName];
+  if (previousProductName && String(previousProductName).trim() !== String(productName || '').trim()) {
+    candidateNames.push(buildSetName(previousProductName));
+    candidateNames.push(buildSetName(previousProductName, ` (#${pid})`));
+  }
+
+  const uniqueCandidateNames = [...new Set(candidateNames)];
+  const namePh = uniqueCandidateNames.map(() => '?').join(', ');
+  const [linkedSets] = await runner.execute(
+    `SELECT ms.id, ms.name
+       FROM modifier_set_products msp
+       INNER JOIN modifier_sets ms ON ms.id = msp.modifier_set_id
+      WHERE msp.business_id = ?
+        AND msp.product_id = ?
+        AND ms.is_deleted = 0
+        AND ms.name IN (${namePh})
+      ORDER BY ms.id ASC
+      LIMIT 1`,
+    [biz, pid, ...uniqueCandidateNames]
+  );
+
+  let setId = linkedSets.length > 0 ? Number(linkedSets[0].id) : null;
+
+  if (normalized.length === 0) {
+    if (setId) {
+      await runner.execute(
+        'DELETE FROM modifier_set_products WHERE business_id = ? AND modifier_set_id = ? AND product_id = ?',
+        [biz, setId, pid]
+      );
+    }
+    return null;
+  }
+
+  const resolvedModifierIds = [];
+  for (const item of normalized) {
+    const [existingMods] = await runner.execute(
+      `SELECT id
+         FROM modifiers
+        WHERE business_id = ?
+          AND is_deleted = 0
+          AND LOWER(TRIM(name)) = LOWER(?)
+          AND ROUND(price, 2) = ?
+        ORDER BY id ASC
+        LIMIT 1`,
+      [biz, item.name, item.price]
+    );
+
+    let modId;
+    if (existingMods.length > 0) {
+      modId = Number(existingMods[0].id);
+      await runner.execute(
+        "UPDATE modifiers SET status = 'Active' WHERE id = ? AND status <> 'Active'",
+        [modId]
+      );
+    } else {
+      const [insMod] = await runner.execute(
+        `INSERT INTO modifiers (business_id, name, price, status, is_deleted)
+         VALUES (?, ?, ?, 'Active', 0)`,
+        [biz, item.name, item.price]
+      );
+      modId = Number(insMod.insertId);
+    }
+    resolvedModifierIds.push(modId);
+  }
+
+  const maxSel = Math.max(1, resolvedModifierIds.length);
+  if (setId) {
+    // Preserve disambiguated name if another product already owns targetSetName
+    const [clash] = await runner.execute(
+      `SELECT ms.id
+         FROM modifier_sets ms
+         INNER JOIN modifier_set_products msp ON msp.modifier_set_id = ms.id
+        WHERE ms.business_id = ?
+          AND ms.is_deleted = 0
+          AND ms.name = ?
+          AND ms.id <> ?
+          AND msp.product_id <> ?
+        LIMIT 1`,
+      [biz, targetSetName, setId, pid]
+    );
+    const nextName = clash.length > 0 ? disambiguatedSetName : targetSetName;
+    await runner.execute(
+      `UPDATE modifier_sets
+          SET name = ?, max_selection = GREATEST(max_selection, ?), status = 'Active'
+        WHERE id = ?`,
+      [nextName, maxSel, setId]
+    );
+  } else {
+    const [existingNamedSets] = await runner.execute(
+      `SELECT ms.id,
+              EXISTS(
+                SELECT 1 FROM modifier_set_products msp
+                 WHERE msp.modifier_set_id = ms.id AND msp.product_id <> ?
+              ) AS linked_to_other
+         FROM modifier_sets ms
+        WHERE ms.business_id = ?
+          AND ms.is_deleted = 0
+          AND ms.name = ?
+        ORDER BY ms.id ASC
+        LIMIT 1`,
+      [pid, biz, targetSetName]
+    );
+
+    if (existingNamedSets.length > 0 && !existingNamedSets[0].linked_to_other) {
+      setId = Number(existingNamedSets[0].id);
+      await runner.execute(
+        `UPDATE modifier_sets
+            SET max_selection = GREATEST(max_selection, ?), status = 'Active'
+          WHERE id = ?`,
+        [maxSel, setId]
+      );
+    } else {
+      const safeName = existingNamedSets.length > 0 ? disambiguatedSetName : targetSetName;
+      const [insSet] = await runner.execute(
+        `INSERT INTO modifier_sets (business_id, name, min_selection, max_selection, status, is_deleted)
+         VALUES (?, ?, 0, ?, 'Active', 0)`,
+        [biz, safeName, maxSel]
+      );
+      setId = Number(insSet.insertId);
+    }
+  }
+
+  await runner.execute(
+    `INSERT INTO modifier_set_products (business_id, modifier_set_id, product_id, display_order)
+     VALUES (?, ?, ?, 0)
+     ON DUPLICATE KEY UPDATE display_order = VALUES(display_order)`,
+    [biz, setId, pid]
+  );
+
+  for (let i = 0; i < resolvedModifierIds.length; i += 1) {
+    await runner.execute(
+      `INSERT INTO modifier_set_modifiers (business_id, modifier_set_id, modifier_id, display_order)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE display_order = VALUES(display_order)`,
+      [biz, setId, resolvedModifierIds[i], i]
+    );
+  }
+
+  const [otherProducts] = await runner.execute(
+    'SELECT 1 FROM modifier_set_products WHERE modifier_set_id = ? AND product_id <> ? LIMIT 1',
+    [setId, pid]
+  );
+  if (otherProducts.length === 0 && linkedSets.length > 0) {
+    const keepPh = resolvedModifierIds.map(() => '?').join(', ');
+    await runner.execute(
+      `DELETE FROM modifier_set_modifiers WHERE modifier_set_id = ? AND modifier_id NOT IN (${keepPh})`,
+      [setId, ...resolvedModifierIds]
+    );
+  }
+
+  return setId;
+}
+
+/**
  * Batch-attach `modifier_sets` onto formatted product objects and their nested `combo_items`.
  */
 async function attachModifierSetsToFormattedProducts(runner = db, defaultBusinessId = null, products = []) {
@@ -435,7 +654,7 @@ async function attachModifierSetsToFormattedProducts(runner = db, defaultBusines
     addId(pBiz, prod.id);
     if (Array.isArray(prod.combo_items)) {
       for (const ci of prod.combo_items) {
-        if (ci) addId(ci.business_id || pBiz, ci.id);
+        if (ci) addId(ci.business_id || pBiz, ci.item_product_id ?? ci.id);
       }
     }
   }
@@ -451,12 +670,21 @@ async function attachModifierSetsToFormattedProducts(runner = db, defaultBusines
     const bKey = String(prod.business_id || defaultBusinessId || '').trim();
     const setsMap = mapsByBiz.get(bKey) || {};
     prod.modifier_sets = setsMap[Number(prod.id)] || [];
+    prod.modifiers =
+      prod.product_type === 'modifier'
+        ? flattenModifierSetsToLegacyModifiers(prod.modifier_sets)
+        : [];
     if (Array.isArray(prod.combo_items)) {
       for (const ci of prod.combo_items) {
         if (!ci) continue;
         const ciKey = String(ci.business_id || bKey || '').trim();
         const ciMap = mapsByBiz.get(ciKey) || setsMap;
-        ci.modifier_sets = ciMap[Number(ci.id)] || [];
+        const ciProdId = Number(ci.item_product_id ?? ci.id);
+        ci.modifier_sets = ciMap[ciProdId] || [];
+        ci.modifiers =
+          ci.product_type === 'modifier'
+            ? flattenModifierSetsToLegacyModifiers(ci.modifier_sets)
+            : [];
       }
     }
   }
@@ -488,7 +716,8 @@ async function getParentComboProductIdsForChildIds(runner = db, businessId, chil
  * Allows selecting the same modifier multiple times (qty > 1) as long as the sum of modifier
  * quantities within each Modifier Set obeys: min_selection <= sum(qty) <= max_selection.
  *
- * Also supports legacy direct `product_modifiers` fallback if the product has no active Modifier Sets.
+ * Also supports legacy clients submitting modifier selections against centralized `modifiers`
+ * when no active Modifier Sets are currently linked to the product.
  */
 async function validateAndResolveProductModifierSelections(
   runner = db,
@@ -508,17 +737,21 @@ async function validateAndResolveProductModifierSelections(
   const activeSets = setsMap[targetProductId] || [];
 
   if (activeSets.length === 0) {
-    // Legacy compatibility: Smart Ordering / old clients without modifier sets.
+    // Compatibility path: old clients / offline requests when product has no linked modifier sets.
     if (reqList.length === 0) {
       return { valid: true, resolved: [], modifiersTotal: 0 };
     }
 
-    const [legacyRows] = await runner.execute(
-      `SELECT id, name, price FROM product_modifiers WHERE product_id = ?`,
-      [targetProductId]
+    const [bizModifierRows] = await runner.execute(
+      `SELECT id, name, price
+         FROM modifiers
+        WHERE business_id = ?
+          AND is_deleted = 0
+          AND status = 'Active'`,
+      [String(businessId || '').trim()]
     );
-    const legacyById = new Map(legacyRows.map((r) => [Number(r.id), r]));
-    const legacyByName = new Map(legacyRows.map((r) => [String(r.name).trim().toLowerCase(), r]));
+    const modById = new Map(bizModifierRows.map((r) => [Number(r.id), r]));
+    const modByName = new Map(bizModifierRows.map((r) => [String(r.name).trim().toLowerCase(), r]));
 
     const resolved = [];
     let modifiersTotal = 0;
@@ -527,7 +760,7 @@ async function validateAndResolveProductModifierSelections(
       const qty = Math.max(1, parseInt(raw?.quantity, 10) || 1);
       const mid = raw?.modifier_id != null ? parseInt(raw.modifier_id, 10) : null;
       const rawName = String(raw?.modifier_name ?? raw?.name ?? '').trim();
-      const matched = (mid && legacyById.get(mid)) || (rawName && legacyByName.get(rawName.toLowerCase()));
+      const matched = (mid && modById.get(mid)) || (rawName && modByName.get(rawName.toLowerCase()));
 
       const finalName = matched ? String(matched.name) : rawName;
       if (!finalName) continue;
@@ -544,7 +777,7 @@ async function validateAndResolveProductModifierSelections(
         included_product_price: includedProduct ? targetProductPrice : null,
         modifier_set_id: null,
         modifier_set_name: raw?.modifier_set_name ? String(raw.modifier_set_name) : null,
-        modifier_id: null,
+        modifier_id: matched ? Number(matched.id) : null,
         modifier_name: finalName,
         unit_price: unitPrice,
         quantity: qty,
@@ -1368,6 +1601,8 @@ module.exports = {
   fetchModifiersForBusiness,
   fetchModifierSetsForBusiness,
   getActiveModifierSetsForProductIds,
+  flattenModifierSetsToLegacyModifiers,
+  syncLegacyModifiersToProductSet,
   attachModifierSetsToFormattedProducts,
   getParentComboProductIdsForChildIds,
   validateAndResolveProductModifierSelections,

@@ -17,6 +17,7 @@ const {
   fetchModifierSetsForBusiness,
   attachModifierSetsToFormattedProducts,
   getParentComboProductIdsForChildIds,
+  syncLegacyModifiersToProductSet,
 } = require('../utils/modifierHelper');
 
 /**
@@ -97,17 +98,6 @@ async function ensureTablesExist() {
     // a full table scan of the catalogue is visible at that speed.
     await ensureIndex('idx_products_barcode', 'CREATE UNIQUE INDEX idx_products_barcode ON products (barcode)');
     await ensureSkuIndex();
-
-    await db.execute(`
-      CREATE TABLE IF NOT EXISTS product_modifiers (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        product_id INT NOT NULL,
-        name VARCHAR(150) NOT NULL,
-        price DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
-      )
-    `);
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS combo_items (
@@ -211,19 +201,6 @@ ensureTablesExist();
 // ─────────────────────────────────────────
 // HELPER FUNCTIONS FOR MODIFIERS & COMBOS
 // ─────────────────────────────────────────
-async function getModifiersForProduct(productId) {
-  const [rows] = await db.execute(
-    'SELECT id, product_id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
-    [productId]
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    product_id: r.product_id,
-    name: r.name,
-    price: parseFloat(r.price) || 0.0,
-  }));
-}
-
 async function getComboItemsForProduct(comboId) {
   const [rows] = await db.execute(
     `SELECT p.*, c.name AS category_name
@@ -240,11 +217,7 @@ async function getComboItemsForProduct(comboId) {
     const formatted = { ...item, ...formatProductServingSchedule(item) };
     formatted.price = parseFloat(formatted.price) || 0.0;
     formatted.product_type = formatted.product_type || 'normal';
-    if (formatted.product_type === 'modifier') {
-      formatted.modifiers = await getModifiersForProduct(formatted.id);
-    } else {
-      formatted.modifiers = [];
-    }
+    formatted.modifiers = [];
     formatted.modifier_sets = [];
     formattedItems.push(formatted);
   }
@@ -344,11 +317,7 @@ async function formatProduct(p, options = {}) {
   product.stock_status = normalizeStockStatus(product.stock_status);
   product.image_url = normalizeImageUrl(product.image_url);
 
-  if (product.product_type === 'modifier') {
-    product.modifiers = await getModifiersForProduct(product.id);
-  } else {
-    product.modifiers = [];
-  }
+  product.modifiers = [];
 
   if (product.product_type === 'combo') {
     product.combo_items = await getComboItemsForProduct(product.id);
@@ -491,16 +460,7 @@ async function createProductForBusiness({
   }
 
   if (validProductType === 'modifier' && Array.isArray(modifiers) && modifiers.length > 0) {
-    for (const mod of modifiers) {
-      if (mod && mod.name && String(mod.name).trim() !== '') {
-        const modName = String(mod.name).trim();
-        const modPrice = parseFloat(mod.price) || 0.0;
-        await db.execute(
-          'INSERT INTO product_modifiers (product_id, name, price) VALUES (?, ?, ?)',
-          [productId, modName, modPrice]
-        );
-      }
-    }
+    await syncLegacyModifiersToProductSet(db, bId, productId, trimmedName, modifiers);
   }
 
   if (validProductType === 'combo' && Array.isArray(combo_item_ids) && combo_item_ids.length > 0) {
@@ -958,7 +918,7 @@ async function updateProduct(req, res) {
 
     const explicitBizId = resolveExplicitBusinessId(req);
 
-    let checkSql = `SELECT id, business_id, stock, track_stock, stock_status, barcode, image_url,
+    let checkSql = `SELECT id, business_id, name, product_type, stock, track_stock, stock_status, barcode, image_url,
       serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence
       FROM products WHERE id = ?`;
     const checkParams = [id];
@@ -1112,19 +1072,17 @@ async function updateProduct(req, res) {
       }
     }
 
-    // Update Modifiers
-    await db.execute('DELETE FROM product_modifiers WHERE product_id = ?', [id]);
-    if (validProductType === 'modifier' && Array.isArray(modifiers) && modifiers.length > 0) {
-      for (const mod of modifiers) {
-        if (mod && mod.name && String(mod.name).trim() !== '') {
-          const modName = String(mod.name).trim();
-          const modPrice = parseFloat(mod.price) || 0.0;
-          await db.execute(
-            'INSERT INTO product_modifiers (product_id, name, price) VALUES (?, ?, ?)',
-            [id, modName, modPrice]
-          );
-        }
-      }
+    // Sync legacy inline `modifiers` payload into centralized `modifiers` + `modifier_sets`
+    // without touching Admin-managed shared modifier sets when `modifiers` is omitted.
+    const hasModifiersField = Object.prototype.hasOwnProperty.call(req.body, 'modifiers');
+    if (validProductType !== 'modifier') {
+      await syncLegacyModifiersToProductSet(db, effectiveBizId, id, trimmedName, [], {
+        previousProductName: existing[0].name,
+      });
+    } else if (hasModifiersField && Array.isArray(modifiers)) {
+      await syncLegacyModifiersToProductSet(db, effectiveBizId, id, trimmedName, modifiers, {
+        previousProductName: existing[0].name,
+      });
     }
 
     // Update Combo Items

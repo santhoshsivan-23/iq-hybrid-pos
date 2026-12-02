@@ -1,4 +1,5 @@
 const db = require('./db');
+const { syncLegacyModifiersToProductSet } = require('../utils/modifierHelper');
 
 /**
  * Add a column only when it is missing.
@@ -2821,9 +2822,96 @@ async function ensureModifierSetsSchema() {
       await ensureIndex('order_item_modifiers', 'idx_oim_order_item', 'order_item_id');
       await ensureIndex('order_item_modifiers', 'idx_oim_biz_order', 'business_id, order_id');
     }
+
+    await migrateLegacyProductModifiersAndDropTable();
   } catch (error) {
     console.error('⚠️  ensureModifierSetsSchema failed:', error.message);
   }
+}
+
+/**
+ * Idempotently migrates any rows from the legacy `product_modifiers` table into
+ * centralized `modifiers` + `modifier_sets` inside a transaction before dropping
+ * the deprecated `product_modifiers` table.
+ */
+async function migrateLegacyProductModifiersAndDropTable() {
+  if (!(await tableExists('product_modifiers'))) return;
+
+  const [cols] = await db.execute(
+    `SELECT COLUMN_NAME
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'product_modifiers'
+        AND COLUMN_NAME IN ('product_id', 'name', 'price')`
+  );
+  if (cols.length < 3) return;
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [legacyRows] = await conn.execute(
+      `SELECT pm.id, pm.product_id, pm.name, pm.price,
+              p.business_id, p.name AS product_name
+         FROM product_modifiers pm
+        INNER JOIN products p ON p.id = pm.product_id
+        ORDER BY pm.product_id ASC, pm.id ASC`
+    );
+
+    if (legacyRows.length > 0) {
+      let fallbackBizId = null;
+      const getFallbackBizId = async () => {
+        if (fallbackBizId) return fallbackBizId;
+        const [bizRows] = await conn.execute(
+          'SELECT business_id FROM businesses ORDER BY id ASC LIMIT 1'
+        );
+        fallbackBizId = bizRows[0]?.business_id ? String(bizRows[0].business_id).trim() : '100';
+        return fallbackBizId;
+      };
+
+      const grouped = new Map();
+      for (const row of legacyRows) {
+        const pid = Number(row.product_id);
+        const biz = row.business_id ? String(row.business_id).trim() : await getFallbackBizId();
+        const key = `${biz}::${pid}`;
+        if (!grouped.has(key)) {
+          grouped.set(key, {
+            businessId: biz,
+            productId: pid,
+            productName: row.product_name || `Product #${pid}`,
+            modifiers: [],
+          });
+        }
+        grouped.get(key).modifiers.push({
+          name: row.name,
+          price: row.price,
+        });
+      }
+
+      for (const entry of grouped.values()) {
+        await syncLegacyModifiersToProductSet(
+          conn,
+          entry.businessId,
+          entry.productId,
+          entry.productName,
+          entry.modifiers
+        );
+      }
+      console.log(`🛠️  Migrated legacy product_modifiers for ${grouped.size} product(s) into modifier_sets`);
+    }
+
+    await conn.commit();
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (_) {}
+    throw err;
+  } finally {
+    conn.release();
+  }
+
+  await db.query('DROP TABLE IF EXISTS product_modifiers');
+  console.log('🛠️  Dropped legacy table product_modifiers');
 }
 
 /**

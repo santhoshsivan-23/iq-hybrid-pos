@@ -11,6 +11,51 @@ const {
   fetchTaxGroupsForBusiness,
   getBusinessTaxConfig,
 } = require('../utils/taxHelper');
+const {
+  attachModifierSetsToFormattedProducts,
+} = require('../utils/modifierHelper');
+
+/**
+ * Attach combo items and centralized `modifier_sets` (plus flattened `modifiers`
+ * compatibility array) onto a batch of Smart Ordering products in one pass.
+ */
+async function hydrateSmartOrderProducts(products, businessId, { normalizeTopSelling = false } = {}) {
+  if (!Array.isArray(products) || products.length === 0) return products;
+
+  for (const prod of products) {
+    if (normalizeTopSelling) {
+      prod.price = parseFloat(prod.price || 0);
+      prod.total_sold_qty = parseInt(prod.total_sold_qty, 10) || 0;
+    }
+    prod.product_type = prod.product_type || 'normal';
+    prod.modifiers = [];
+
+    if (prod.product_type === 'combo') {
+      const [comboItems] = await db.execute(
+        `SELECT ci.id, ci.item_product_id, p.name, p.price, p.product_type
+         FROM combo_items ci
+         JOIN products p ON ci.item_product_id = p.id
+         WHERE ci.combo_id = ?
+         ORDER BY ci.id ASC`,
+        [prod.id]
+      );
+      prod.combo_items = normalizeTopSelling
+        ? comboItems.map((ci) => ({
+            id: ci.id,
+            item_product_id: ci.item_product_id,
+            name: ci.name,
+            price: parseFloat(ci.price || 0),
+            product_type: ci.product_type || 'normal',
+          }))
+        : comboItems;
+    } else {
+      prod.combo_items = [];
+    }
+  }
+
+  await attachModifierSetsToFormattedProducts(db, businessId, products);
+  return products;
+}
 
 /**
  * GET /api/smart-order/products
@@ -78,32 +123,8 @@ async function getSmartOrderProducts(req, res) {
     const [countResult] = await db.execute(countSql, countParams);
     const total = countResult[0].total;
 
-    // Attach modifiers and combo items for each product
-    for (const prod of products) {
-      if (prod.product_type === 'modifier') {
-        const [modifiers] = await db.execute(
-          'SELECT id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
-          [prod.id]
-        );
-        prod.modifiers = modifiers;
-      } else {
-        prod.modifiers = [];
-      }
-
-      if (prod.product_type === 'combo') {
-        const [comboItems] = await db.execute(
-          `SELECT ci.id, ci.item_product_id, p.name, p.price
-           FROM combo_items ci
-           JOIN products p ON ci.item_product_id = p.id
-           WHERE ci.combo_id = ?
-           ORDER BY ci.id ASC`,
-          [prod.id]
-        );
-        prod.combo_items = comboItems;
-      } else {
-        prod.combo_items = [];
-      }
-    }
+    // Attach centralized modifier sets, flattened modifiers compatibility field, and combo items
+    await hydrateSmartOrderProducts(products, effectiveBiz);
 
     return res.status(200).json({
       success: true,
@@ -179,31 +200,7 @@ async function searchSmartOrderProducts(req, res) {
 
     const [products] = await db.execute(sql, params);
 
-    for (const prod of products) {
-      if (prod.product_type === 'modifier') {
-        const [modifiers] = await db.execute(
-          'SELECT id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
-          [prod.id]
-        );
-        prod.modifiers = modifiers;
-      } else {
-        prod.modifiers = [];
-      }
-
-      if (prod.product_type === 'combo') {
-        const [comboItems] = await db.execute(
-          `SELECT ci.id, ci.item_product_id, p.name, p.price
-           FROM combo_items ci
-           JOIN products p ON ci.item_product_id = p.id
-           WHERE ci.combo_id = ?
-           ORDER BY ci.id ASC`,
-          [prod.id]
-        );
-        prod.combo_items = comboItems;
-      } else {
-        prod.combo_items = [];
-      }
-    }
+    await hydrateSmartOrderProducts(products, effectiveBiz);
 
     return res.status(200).json({
       success: true,
@@ -365,44 +362,7 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5) {
 
   const [products] = await db.execute(sql, [businessId]);
 
-  // Attach modifiers / combos if any
-  for (const prod of products) {
-    prod.price = parseFloat(prod.price || 0);
-    prod.total_sold_qty = parseInt(prod.total_sold_qty, 10) || 0;
-
-    if (prod.product_type === 'modifier') {
-      const [modifiers] = await db.execute(
-        'SELECT id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
-        [prod.id]
-      );
-      prod.modifiers = modifiers.map((m) => ({
-        id: m.id,
-        name: m.name,
-        price: parseFloat(m.price || 0),
-      }));
-    } else {
-      prod.modifiers = [];
-    }
-
-    if (prod.product_type === 'combo') {
-      const [comboItems] = await db.execute(
-        `SELECT ci.id, ci.item_product_id, p.name, p.price
-         FROM combo_items ci
-         JOIN products p ON ci.item_product_id = p.id
-         WHERE ci.combo_id = ?
-         ORDER BY ci.id ASC`,
-        [prod.id]
-      );
-      prod.combo_items = comboItems.map((ci) => ({
-        id: ci.id,
-        item_product_id: ci.item_product_id,
-        name: ci.name,
-        price: parseFloat(ci.price || 0),
-      }));
-    } else {
-      prod.combo_items = [];
-    }
-  }
+  await hydrateSmartOrderProducts(products, businessId, { normalizeTopSelling: true });
 
   return products;
 }

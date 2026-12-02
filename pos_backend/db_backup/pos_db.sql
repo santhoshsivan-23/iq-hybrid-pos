@@ -431,35 +431,6 @@ INSERT INTO `payment_methods` VALUES (1,'Cash','cash',1,1,'2026-08-21 04:42:21',
 UNLOCK TABLES;
 
 --
--- Table structure for table `product_modifiers`
---
-
-DROP TABLE IF EXISTS `product_modifiers`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!40101 SET character_set_client = utf8 */;
-CREATE TABLE `product_modifiers` (
-  `id` int(11) NOT NULL AUTO_INCREMENT,
-  `product_id` int(11) NOT NULL,
-  `name` varchar(150) NOT NULL,
-  `price` decimal(10,2) NOT NULL DEFAULT 0.00,
-  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
-  PRIMARY KEY (`id`),
-  KEY `product_id` (`product_id`),
-  CONSTRAINT `product_modifiers_ibfk_1` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `product_modifiers`
---
-
-LOCK TABLES `product_modifiers` WRITE;
-/*!40000 ALTER TABLE `product_modifiers` DISABLE KEYS */;
-INSERT INTO `product_modifiers` VALUES (4,580,'Extra Sugar',12.00,'2026-09-11 05:53:41'),(5,580,'Extra Ice',14.00,'2026-09-11 05:53:41'),(6,580,'Extra Grapes',20.00,'2026-09-11 05:53:41');
-/*!40000 ALTER TABLE `product_modifiers` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
 -- Table structure for table `products`
 --
 

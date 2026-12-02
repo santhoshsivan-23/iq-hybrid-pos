@@ -3,25 +3,8 @@ const { formatProductServingSchedule } = require('../utils/servingScheduleHelper
 const { attachModifierSetsToFormattedProducts } = require('../utils/modifierHelper');
 
 // ─────────────────────────────────────────
-// HELPER FUNCTIONS FOR MODIFIERS & COMBOS
+// HELPER FUNCTIONS FOR COMBOS
 // ─────────────────────────────────────────
-async function getModifiersForProduct(productId) {
-  try {
-    const [rows] = await db.execute(
-      'SELECT id, product_id, name, price FROM product_modifiers WHERE product_id = ? ORDER BY id ASC',
-      [productId]
-    );
-    return rows.map((r) => ({
-      id: r.id,
-      product_id: r.product_id,
-      name: r.name,
-      price: parseFloat(r.price) || 0.0,
-    }));
-  } catch (err) {
-    return [];
-  }
-}
-
 async function getComboItemsForProduct(comboId) {
   try {
     const [rows] = await db.execute(
@@ -39,11 +22,7 @@ async function getComboItemsForProduct(comboId) {
       const formatted = { ...item, ...formatProductServingSchedule(item) };
       formatted.price = parseFloat(formatted.price) || 0.0;
       formatted.product_type = formatted.product_type || 'normal';
-      if (formatted.product_type === 'modifier') {
-        formatted.modifiers = await getModifiersForProduct(formatted.id);
-      } else {
-        formatted.modifiers = [];
-      }
+      formatted.modifiers = [];
       formatted.modifier_sets = [];
       formattedItems.push(formatted);
     }
@@ -79,11 +58,7 @@ async function formatProduct(p, options = {}) {
   product.stock_status = normalizeStockStatus(product.stock_status);
   product.image_url = normalizeImageUrl(product.image_url);
 
-  if (product.product_type === 'modifier') {
-    product.modifiers = await getModifiersForProduct(product.id);
-  } else {
-    product.modifiers = [];
-  }
+  product.modifiers = [];
 
   if (product.product_type === 'combo') {
     product.combo_items = await getComboItemsForProduct(product.id);
