@@ -670,10 +670,14 @@ async function getProducts(req, res) {
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 20);
+    const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    let countSql = 'SELECT COUNT(*) as total FROM products p';
+    let countSql = `
+      SELECT COUNT(*) as total
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+    `;
     let dataSql = `
       SELECT p.*, c.name AS category_name 
       FROM products p 
@@ -683,12 +687,13 @@ async function getProducts(req, res) {
     const whereClauses = ['p.business_id = ?'];
     const queryParams = [businessId];
 
-    if (search && String(search).trim() !== '') {
+    const hasSearch = Boolean(search && String(search).trim() !== '');
+    if (hasSearch) {
       const term = `%${String(search).trim()}%`;
       whereClauses.push(
-        '(p.name LIKE ? OR p.sku LIKE ? OR p.brand LIKE ? OR p.subtitle LIKE ? OR p.barcode LIKE ?)'
+        '(p.name LIKE ? OR p.sku LIKE ? OR c.name LIKE ? OR p.brand LIKE ? OR p.subtitle LIKE ? OR p.barcode LIKE ?)'
       );
-      queryParams.push(term, term, term, term, term);
+      queryParams.push(term, term, term, term, term, term);
     }
 
     if (status && (status === 'Active' || status === 'Inactive')) {
@@ -707,7 +712,7 @@ async function getProducts(req, res) {
     }
 
     if (product_type_not && ['normal', 'modifier', 'combo'].includes(product_type_not)) {
-      whereClauses.push('p.product_type != ?');
+      whereClauses.push('(p.product_type IS NULL OR p.product_type != ?)');
       queryParams.push(product_type_not);
     }
 
@@ -723,7 +728,8 @@ async function getProducts(req, res) {
     countSql += whereStr;
     dataSql += whereStr;
 
-    dataSql += ` ORDER BY p.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
+    const orderBy = hasSearch ? 'ORDER BY p.name ASC, p.id ASC' : 'ORDER BY p.created_at DESC';
+    dataSql += ` ${orderBy} LIMIT ${limitNum} OFFSET ${offset}`;
 
     const [countResult] = await db.execute(countSql, queryParams);
     const total = countResult[0].total;

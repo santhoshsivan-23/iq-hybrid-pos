@@ -21,13 +21,8 @@
   };
 
   var sets = [];
-  var allProducts = [];
-  var allModifiers = [];
   var editingId = null;
-  var selectedProductIds = [];
-  var selectedModifierIds = [];
-  var productSearchQuery = '';
-  var modifierSearchQuery = '';
+  var modalOpenSeq = 0;
   var searchDebounce = null;
 
   var host = document.getElementById('table-host');
@@ -174,114 +169,275 @@
       });
   }
 
-  function loadPickersCatalog() {
-    return Promise.all([
-      Api.get('/api/products?all=true'),
-      Api.get('/api/modifiers?all=true'),
-    ])
-      .then(function (results) {
-        allProducts = (results[0].products || []).filter(function (p) {
-          return p.product_type !== 'combo';
-        });
-        allModifiers = results[1].modifiers || [];
-      })
-      .catch(function (err) {
-        toast(err.message || 'Could not load products or modifiers for selection.', 'error');
+  /**
+   * Reusable on-demand search & selection controller for Assign Products and Select Modifiers.
+   * Never fetches or displays all items when the search box is empty.
+   */
+  function createPickerSearch(cfg) {
+    var selectedIds = [];
+    var itemCache = {};
+    var results = [];
+    var query = '';
+    var searching = false;
+    var searchErr = '';
+    var reqSeq = 0;
+    var debounceTimer = null;
+
+    var headingEl = document.getElementById(cfg.headingId);
+    var chipsEl = document.getElementById(cfg.chipsId);
+    var searchEl = document.getElementById(cfg.searchInputId);
+    var clearSearchEl = document.getElementById(cfg.clearSearchBtnId);
+    var listEl = document.getElementById(cfg.listId);
+    var selectFilteredEl = document.getElementById(cfg.selectFilteredBtnId);
+    var clearAllEl = document.getElementById(cfg.clearAllBtnId);
+
+    function cacheItems(items) {
+      if (!Array.isArray(items)) return;
+      items.forEach(function (item) {
+        if (item && item.id != null) {
+          itemCache[Number(item.id)] = item;
+        }
       });
-  }
-
-  function getFilteredProducts() {
-    var q = productSearchQuery.trim().toLowerCase();
-    if (!q) return allProducts;
-    return allProducts.filter(function (p) {
-      return String(p.name || '').toLowerCase().indexOf(q) >= 0 ||
-        String(p.sku || '').toLowerCase().indexOf(q) >= 0 ||
-        String(p.category_name || '').toLowerCase().indexOf(q) >= 0;
-    });
-  }
-
-  function getFilteredModifiers() {
-    var q = modifierSearchQuery.trim().toLowerCase();
-    if (!q) return allModifiers;
-    return allModifiers.filter(function (m) {
-      return String(m.name || '').toLowerCase().indexOf(q) >= 0;
-    });
-  }
-
-  function findProduct(pid) {
-    for (var i = 0; i < allProducts.length; i++) {
-      if (Number(allProducts[i].id) === Number(pid)) return allProducts[i];
     }
-    return null;
-  }
 
-  function findModifier(mid) {
-    for (var i = 0; i < allModifiers.length; i++) {
-      if (Number(allModifiers[i].id) === Number(mid)) return allModifiers[i];
+    function addUniqueIds(ids) {
+      if (!Array.isArray(ids)) return;
+      ids.forEach(function (raw) {
+        var id = Number(raw);
+        if (id > 0 && selectedIds.indexOf(id) < 0) selectedIds.push(id);
+      });
     }
-    return null;
+
+    function setClearSearchVisible() {
+      if (!clearSearchEl) return;
+      if (query.length > 0) clearSearchEl.classList.add('show');
+      else clearSearchEl.classList.remove('show');
+    }
+
+    function render() {
+      headingEl.textContent = cfg.formatHeading(selectedIds.length);
+      if (clearAllEl) clearAllEl.style.display = selectedIds.length > 0 ? 'inline-block' : 'none';
+      if (selectFilteredEl) selectFilteredEl.style.display = results.length > 0 ? 'inline-block' : 'none';
+      setClearSearchVisible();
+
+      chipsEl.innerHTML = selectedIds.map(function (id) {
+        return cfg.renderChip(itemCache[Number(id)] || null, id);
+      }).join('');
+
+      var trimmed = query.trim();
+      if (!trimmed) {
+        listEl.innerHTML =
+          '<div style="padding:14px;text-align:center;color:#94a3b8;font-size:12.5px;">' +
+            escapeHtml(cfg.emptyPrompt) +
+          '</div>';
+        return;
+      }
+      if (searching) {
+        listEl.innerHTML =
+          '<div style="padding:14px;text-align:center;color:#64748b;font-size:12.5px;">' +
+            escapeHtml(cfg.searchingLabel) +
+          '</div>';
+        return;
+      }
+      if (searchErr) {
+        listEl.innerHTML =
+          '<div style="padding:14px;text-align:center;color:#b91c1c;font-size:12.5px;">' +
+            escapeHtml(searchErr) +
+          '</div>';
+        return;
+      }
+      if (results.length === 0) {
+        listEl.innerHTML =
+          '<div style="padding:14px;text-align:center;color:#94a3b8;font-size:12.5px;">' +
+            'No matches found for &ldquo;' + escapeHtml(trimmed) + '&rdquo;.' +
+          '</div>';
+        return;
+      }
+
+      listEl.innerHTML = results.map(function (item) {
+        var checked = selectedIds.indexOf(Number(item.id)) >= 0;
+        return cfg.renderRow(item, checked);
+      }).join('');
+    }
+
+    function runSearch(rawValue) {
+      clearTimeout(debounceTimer);
+      query = rawValue || '';
+      var trimmed = query.trim();
+      var currentSeq = ++reqSeq;
+
+      if (!trimmed) {
+        results = [];
+        searching = false;
+        searchErr = '';
+        render();
+        return;
+      }
+
+      searching = true;
+      searchErr = '';
+      render();
+
+      debounceTimer = setTimeout(function () {
+        cfg.fetchMatches(trimmed)
+          .then(function (items) {
+            if (currentSeq !== reqSeq) return;
+            var list = Array.isArray(items) ? items : [];
+            cacheItems(list);
+            results = list;
+            searching = false;
+            render();
+          })
+          .catch(function (err) {
+            if (currentSeq !== reqSeq) return;
+            results = [];
+            searching = false;
+            searchErr = (err && err.message) || 'Search failed. Please try again.';
+            render();
+          });
+      }, 250);
+    }
+
+    function reset(initialIds, initialItems) {
+      clearTimeout(debounceTimer);
+      reqSeq += 1;
+      query = '';
+      results = [];
+      searching = false;
+      searchErr = '';
+      if (searchEl) searchEl.value = '';
+      selectedIds = [];
+      cacheItems(initialItems);
+      addUniqueIds(initialIds);
+      render();
+    }
+
+    // Bind DOM events cleanly once per picker instance
+    searchEl.addEventListener('input', function (e) {
+      runSearch(e.target.value || '');
+    });
+
+    if (clearSearchEl) {
+      clearSearchEl.addEventListener('click', function () {
+        searchEl.value = '';
+        runSearch('');
+        searchEl.focus();
+      });
+    }
+
+    if (selectFilteredEl) {
+      selectFilteredEl.addEventListener('click', function () {
+        cacheItems(results);
+        addUniqueIds(results.map(function (item) { return item.id; }));
+        render();
+      });
+    }
+
+    if (clearAllEl) {
+      clearAllEl.addEventListener('click', function () {
+        selectedIds = [];
+        render();
+      });
+    }
+
+    chipsEl.addEventListener('click', function (e) {
+      var chip = e.target.closest('[' + cfg.removeAttr + ']');
+      if (!chip) return;
+      var id = Number(chip.getAttribute(cfg.removeAttr));
+      selectedIds = selectedIds.filter(function (x) { return x !== id; });
+      render();
+    });
+
+    listEl.addEventListener('change', function (e) {
+      var rawId = e.target.getAttribute(cfg.toggleAttr);
+      if (!rawId) return;
+      var id = Number(rawId);
+      if (e.target.checked) {
+        if (selectedIds.indexOf(id) < 0) selectedIds.push(id);
+      } else {
+        selectedIds = selectedIds.filter(function (x) { return x !== id; });
+      }
+      render();
+    });
+
+    return {
+      reset: reset,
+      getSelectedIds: function () { return selectedIds.slice(); },
+    };
   }
 
-  function renderProductPicker() {
-    var heading = document.getElementById('selected-products-heading');
-    heading.textContent = 'Assign Products (' + selectedProductIds.length + ' selected)';
-
-    var clearBtn = document.getElementById('btn-clear-products');
-    clearBtn.style.display = selectedProductIds.length > 0 ? 'inline-block' : 'none';
-
-    var chipsHost = document.getElementById('selected-product-chips');
-    chipsHost.innerHTML = selectedProductIds.map(function (pid) {
-      var p = findProduct(pid);
+  var productPicker = createPickerSearch({
+    headingId: 'selected-products-heading',
+    chipsId: 'selected-product-chips',
+    searchInputId: 'product-picker-search',
+    clearSearchBtnId: 'btn-clear-product-search',
+    listId: 'product-picker-list',
+    selectFilteredBtnId: 'btn-select-filtered-products',
+    clearAllBtnId: 'btn-clear-products',
+    removeAttr: 'data-remove-pid',
+    toggleAttr: 'data-toggle-pid',
+    emptyPrompt: 'Type a product name, category, or SKU above to search and assign products.',
+    searchingLabel: 'Searching products…',
+    formatHeading: function (count) {
+      return 'Assign Products (' + count + ' selected)';
+    },
+    renderChip: function (p, pid) {
       return '<span class="mod-chip removable" data-remove-pid="' + pid + '" title="Click to remove">' +
         escapeHtml(p ? p.name : 'Product #' + pid) +
-        '<button type="button" class="mod-chip-remove">&times;</button>' +
+        '<button type="button" class="mod-chip-remove" aria-label="Remove product">&times;</button>' +
       '</span>';
-    }).join('');
-
-    var filtered = getFilteredProducts();
-    var listHost = document.getElementById('product-picker-list');
-    if (filtered.length === 0) {
-      listHost.innerHTML = '<div style="padding:14px;text-align:center;color:#94a3b8;font-size:12.5px;">No matching products found.</div>';
-      return;
-    }
-
-    listHost.innerHTML = filtered.map(function (p) {
-      var checked = selectedProductIds.indexOf(Number(p.id)) >= 0;
+    },
+    renderRow: function (p, checked) {
+      var metaParts = [];
+      if (p.category_name) metaParts.push(p.category_name);
+      if (p.sku) metaParts.push('SKU: ' + p.sku);
       return '<label class="mod-selector-row' + (checked ? ' selected' : '') + '">' +
         '<span class="mod-selector-row-left">' +
           '<input type="checkbox" data-toggle-pid="' + p.id + '"' + (checked ? ' checked' : '') + ' />' +
           '<span><span class="mod-selector-name">' + escapeHtml(p.name) + '</span>' +
-            (p.category_name ? '<span class="mod-selector-meta"> · ' + escapeHtml(p.category_name) + '</span>' : '') +
+            (metaParts.length ? '<span class="mod-selector-meta"> · ' + escapeHtml(metaParts.join(' · ')) + '</span>' : '') +
           '</span>' +
         '</span>' +
         '<span class="mod-selector-meta">' + escapeHtml(formatMoney(p.price)) + '</span>' +
       '</label>';
-    }).join('');
-  }
+    },
+    fetchMatches: function (trimmed) {
+      var qs = new URLSearchParams({
+        search: trimmed,
+        product_type_not: 'combo',
+        limit: '100',
+      });
+      return Api.get('/api/products?' + qs.toString()).then(function (res) {
+        return (res.products || []).filter(function (p) {
+          return p.product_type !== 'combo';
+        });
+      });
+    },
+  });
 
-  function renderModifierPicker() {
-    var heading = document.getElementById('selected-modifiers-heading');
-    heading.textContent = 'Select Modifiers * (' + selectedModifierIds.length + ' selected)';
-
-    var chipsHost = document.getElementById('selected-modifier-chips');
-    chipsHost.innerHTML = selectedModifierIds.map(function (mid) {
-      var m = findModifier(mid);
+  var modifierPicker = createPickerSearch({
+    headingId: 'selected-modifiers-heading',
+    chipsId: 'selected-modifier-chips',
+    searchInputId: 'modifier-picker-search',
+    clearSearchBtnId: 'btn-clear-modifier-search',
+    listId: 'modifier-picker-list',
+    selectFilteredBtnId: 'btn-select-filtered-modifiers',
+    clearAllBtnId: 'btn-clear-modifiers',
+    removeAttr: 'data-remove-mid',
+    toggleAttr: 'data-toggle-mid',
+    emptyPrompt: 'Type a modifier name above to search and select modifiers.',
+    searchingLabel: 'Searching modifiers…',
+    formatHeading: function (count) {
+      return 'Select Modifiers * (' + count + ' selected)';
+    },
+    renderChip: function (m, mid) {
       var label = m ? (m.name + ' (+' + formatMoney(m.price) + ')') : ('Modifier #' + mid);
       return '<span class="mod-chip price-chip" style="cursor:pointer;" data-remove-mid="' + mid + '" title="Click to remove">' +
         escapeHtml(label) +
-        '<button type="button" class="mod-chip-remove">&times;</button>' +
+        '<button type="button" class="mod-chip-remove" aria-label="Remove modifier">&times;</button>' +
       '</span>';
-    }).join('');
-
-    var filtered = getFilteredModifiers();
-    var listHost = document.getElementById('modifier-picker-list');
-    if (filtered.length === 0) {
-      listHost.innerHTML = '<div style="padding:14px;text-align:center;color:#94a3b8;font-size:12.5px;">No modifiers found. Create modifiers first in the Add Modifier section.</div>';
-      return;
-    }
-
-    listHost.innerHTML = filtered.map(function (m) {
-      var checked = selectedModifierIds.indexOf(Number(m.id)) >= 0;
+    },
+    renderRow: function (m, checked) {
       return '<label class="mod-selector-row' + (checked ? ' selected' : '') + '">' +
         '<span class="mod-selector-row-left">' +
           '<input type="checkbox" data-toggle-mid="' + m.id + '"' + (checked ? ' checked' : '') + ' />' +
@@ -291,8 +447,17 @@
         '</span>' +
         '<span class="mod-chip price-chip">+' + escapeHtml(formatMoney(m.price)) + '</span>' +
       '</label>';
-    }).join('');
-  }
+    },
+    fetchMatches: function (trimmed) {
+      var qs = new URLSearchParams({
+        search: trimmed,
+        limit: '100',
+      });
+      return Api.get('/api/modifiers?' + qs.toString()).then(function (res) {
+        return res.modifiers || [];
+      });
+    },
+  });
 
   function showAlert(msg) {
     alertBox.textContent = msg;
@@ -303,32 +468,51 @@
     alertBox.className = 'alert alert-error';
   }
 
+  function applyModalData(source) {
+    editingId = source ? source.id : null;
+    document.getElementById('modal-title').textContent = source ? 'Edit Modifier Set' : 'Add Modifier Set';
+    document.getElementById('modal-save').textContent = source ? 'Save Changes' : 'Create Modifier Set';
+    document.getElementById('set_name').value = source ? (source.name || '') : '';
+    document.getElementById('set_status').value = source && source.status === 'Inactive' ? 'Inactive' : 'Active';
+    document.getElementById('set_min').value = source && source.min_selection !== undefined ? String(source.min_selection) : '0';
+    document.getElementById('set_max').value = source && source.max_selection !== undefined ? String(source.max_selection) : '1';
+    clearAlert();
+    productPicker.reset(
+      source && Array.isArray(source.product_ids) ? source.product_ids : [],
+      source && Array.isArray(source.products) ? source.products : []
+    );
+    modifierPicker.reset(
+      source && Array.isArray(source.modifier_ids) ? source.modifier_ids : [],
+      source && Array.isArray(source.modifiers) ? source.modifiers : []
+    );
+    Portal.openModal('modifier-set-modal');
+    document.getElementById('set_name').focus();
+  }
+
   function openModal(ms) {
-    loadPickersCatalog().then(function () {
-      editingId = ms ? ms.id : null;
-      document.getElementById('modal-title').textContent = ms ? 'Edit Modifier Set' : 'Add Modifier Set';
-      document.getElementById('modal-save').textContent = ms ? 'Save Changes' : 'Create Modifier Set';
-      document.getElementById('set_name').value = ms ? (ms.name || '') : '';
-      document.getElementById('set_status').value = ms && ms.status === 'Inactive' ? 'Inactive' : 'Active';
-      document.getElementById('set_min').value = ms && ms.min_selection !== undefined ? String(ms.min_selection) : '0';
-      document.getElementById('set_max').value = ms && ms.max_selection !== undefined ? String(ms.max_selection) : '1';
-      selectedProductIds = ms && Array.isArray(ms.product_ids) ? ms.product_ids.map(Number) : [];
-      selectedModifierIds = ms && Array.isArray(ms.modifier_ids) ? ms.modifier_ids.map(Number) : [];
-      productSearchQuery = '';
-      modifierSearchQuery = '';
-      document.getElementById('product-picker-search').value = '';
-      document.getElementById('modifier-picker-search').value = '';
-      clearAlert();
-      renderProductPicker();
-      renderModifierPicker();
-      Portal.openModal('modifier-set-modal');
-      document.getElementById('set_name').focus();
-    });
+    var openSeq = ++modalOpenSeq;
+    if (!ms) {
+      applyModalData(null);
+      return;
+    }
+
+    Api.get('/api/modifier-sets/' + ms.id)
+      .then(function (res) {
+        if (openSeq !== modalOpenSeq) return;
+        applyModalData(res && res.modifier_set ? res.modifier_set : ms);
+      })
+      .catch(function () {
+        if (openSeq !== modalOpenSeq) return;
+        applyModalData(ms);
+      });
   }
 
   function closeModal() {
+    modalOpenSeq += 1;
     Portal.closeModal('modifier-set-modal');
     editingId = null;
+    productPicker.reset([], []);
+    modifierPicker.reset([], []);
   }
 
   function submit(event) {
@@ -337,18 +521,22 @@
 
     var cleanName = String(document.getElementById('set_name').value || '').trim();
     var statusVal = document.getElementById('set_status').value === 'Inactive' ? 'Inactive' : 'Active';
-    var minVal = Number(document.getElementById('set_min').value);
-    var maxVal = Number(document.getElementById('set_max').value);
+    var minRaw = String(document.getElementById('set_min').value || '').trim();
+    var maxRaw = String(document.getElementById('set_max').value || '').trim();
+    var minVal = Number(minRaw);
+    var maxVal = Number(maxRaw);
+    var selectedProductIds = productPicker.getSelectedIds();
+    var selectedModifierIds = modifierPicker.getSelectedIds();
 
     if (!cleanName) {
       showAlert('Modifier Set Name is required.');
       return;
     }
-    if (!Number.isInteger(minVal) || minVal < 0) {
+    if (!minRaw || !Number.isInteger(minVal) || minVal < 0) {
       showAlert('Minimum Selection must be a whole number >= 0.');
       return;
     }
-    if (!Number.isInteger(maxVal) || maxVal < 1) {
+    if (!maxRaw || !Number.isInteger(maxVal) || maxVal < 1) {
       showAlert('Maximum Selection must be a whole number >= 1.');
       return;
     }
@@ -361,6 +549,7 @@
       return;
     }
 
+    var wasEdit = !!editingId;
     var saveBtn = document.getElementById('modal-save');
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
@@ -374,14 +563,13 @@
       modifier_ids: selectedModifierIds,
     };
 
-    var req = editingId
+    var req = wasEdit
       ? Api.put('/api/modifier-sets/' + editingId, payload)
       : Api.post('/api/modifier-sets', payload);
 
     req
       .then(function () {
-        toast(editingId ? 'Modifier Set updated successfully.' : 'Modifier Set created successfully.');
-        var wasEdit = !!editingId;
+        toast(wasEdit ? 'Modifier Set updated successfully.' : 'Modifier Set created successfully.');
         closeModal();
         if (!wasEdit) state.page = 1;
         return loadSets();
@@ -420,9 +608,11 @@
   }
 
   host.addEventListener('click', function (event) {
-    var act = event.target.getAttribute('data-act');
+    var target = event.target.closest ? event.target.closest('[data-act]') : null;
+    if (!target) return;
+    var act = target.getAttribute('data-act');
     if (!act) return;
-    var id = parseInt(event.target.getAttribute('data-id'), 10);
+    var id = parseInt(target.getAttribute('data-id'), 10);
     var ms = sets.filter(function (s) { return s.id === id; })[0];
     if (!ms) return;
     if (act === 'edit') openModal(ms);
@@ -436,69 +626,6 @@
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
   document.getElementById('modifier-set-form').addEventListener('submit', submit);
   Portal.bindModalDismiss('modifier-set-modal', closeModal);
-
-  document.getElementById('product-picker-search').addEventListener('input', function (e) {
-    productSearchQuery = e.target.value || '';
-    renderProductPicker();
-  });
-  document.getElementById('modifier-picker-search').addEventListener('input', function (e) {
-    modifierSearchQuery = e.target.value || '';
-    renderModifierPicker();
-  });
-
-  document.getElementById('btn-select-filtered-products').addEventListener('click', function () {
-    var filtered = getFilteredProducts();
-    var map = {};
-    selectedProductIds.forEach(function (id) { map[id] = true; });
-    filtered.forEach(function (p) { map[Number(p.id)] = true; });
-    selectedProductIds = Object.keys(map).map(Number);
-    renderProductPicker();
-  });
-
-  document.getElementById('btn-clear-products').addEventListener('click', function () {
-    selectedProductIds = [];
-    renderProductPicker();
-  });
-
-  document.getElementById('selected-product-chips').addEventListener('click', function (e) {
-    var chip = e.target.closest('[data-remove-pid]');
-    if (!chip) return;
-    var pid = Number(chip.getAttribute('data-remove-pid'));
-    selectedProductIds = selectedProductIds.filter(function (x) { return x !== pid; });
-    renderProductPicker();
-  });
-
-  document.getElementById('product-picker-list').addEventListener('change', function (e) {
-    var pidRaw = e.target.getAttribute('data-toggle-pid');
-    if (!pidRaw) return;
-    var pid = Number(pidRaw);
-    if (e.target.checked) {
-      if (selectedProductIds.indexOf(pid) < 0) selectedProductIds.push(pid);
-    } else {
-      selectedProductIds = selectedProductIds.filter(function (x) { return x !== pid; });
-    }
-    renderProductPicker();
-  });
-
-  document.getElementById('selected-modifier-chips').addEventListener('click', function (e) {
-    var chip = e.target.closest('[data-remove-mid]');
-    if (!chip) return;
-    var mid = Number(chip.getAttribute('data-remove-mid'));
-    selectedModifierIds = selectedModifierIds.filter(function (x) { return x !== mid; });
-    renderModifierPicker();
-  });
-
-  document.getElementById('modifier-picker-list').addEventListener('change', function (e) {
-    var midRaw = e.target.getAttribute('data-toggle-mid');
-    if (!midRaw) return;
-    var mid = Number(midRaw);
-    if (e.target.checked) {
-      if (selectedModifierIds.indexOf(mid) < 0) selectedModifierIds.push(mid);
-    } else {
-      selectedModifierIds = selectedModifierIds.filter(function (x) { return x !== mid; });
-    }
-    renderModifierPicker();
-  });
 
   document.getElementById('status-filter').addEventListener('change', function (e) {
     state.status = e.target.value;
@@ -517,5 +644,4 @@
   });
 
   loadSets();
-  loadPickersCatalog();
 })();

@@ -238,13 +238,16 @@ async function fetchModifierSetsForBusiness(
             msp.product_id,
             msp.display_order,
             p.name,
+            p.sku,
             p.price,
             p.status,
             p.product_type,
             p.category_id,
-            p.image_url
+            p.image_url,
+            c.name AS category_name
        FROM modifier_set_products msp
       INNER JOIN products p ON p.id = msp.product_id
+       LEFT JOIN categories c ON c.id = p.category_id
       WHERE msp.business_id = ?
         AND msp.modifier_set_id IN (${ph})
       ORDER BY msp.display_order ASC, msp.id ASC`,
@@ -278,10 +281,12 @@ async function fetchModifierSetsForBusiness(
     productsBySet.get(sid).push({
       id: Number(row.product_id),
       name: row.name,
+      sku: row.sku || null,
       price: roundMoney(row.price),
       status: row.status,
       product_type: row.product_type,
       category_id: row.category_id != null ? Number(row.category_id) : null,
+      category_name: row.category_name || null,
       image_url: row.image_url || null,
       display_order: Number(row.display_order || 0),
     });

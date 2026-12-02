@@ -5527,6 +5527,57 @@ body.sidebar-collapsed .main {
   color: #64748b;
 }
 
+.mod-picker-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.mod-picker-search-icon {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94a3b8;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mod-picker-search-wrap input {
+  width: 100%;
+  padding-left: 34px !important;
+  padding-right: 32px !important;
+}
+
+.mod-picker-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  font-size: 15px;
+  line-height: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.mod-picker-search-clear:hover {
+  color: #475569;
+  background: #f1f5f9;
+}
+
+.mod-picker-search-clear.show {
+  display: inline-flex;
+}
+
 .mod-limits-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

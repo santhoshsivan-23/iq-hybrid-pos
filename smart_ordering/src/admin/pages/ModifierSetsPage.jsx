@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FiLayers,
   FiPlus,
@@ -30,6 +30,218 @@ function emptySetDraft() {
   };
 }
 
+function mergeItemsById(prev, items) {
+  if (!Array.isArray(items) || items.length === 0) return prev;
+  const next = new Map(prev);
+  for (const item of items) {
+    if (item && item.id != null) {
+      next.set(Number(item.id), item);
+    }
+  }
+  return next;
+}
+
+/**
+ * Event-driven on-demand debounced search hook.
+ * Only queries when input text is non-empty; clears results cleanly without
+ * making network calls when blank or reset.
+ */
+function useOnDemandSearch({ fetchResults, onLoaded, debounceMs = 250 }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState('');
+  const seqRef = useRef(0);
+  const timerRef = useRef(null);
+
+  const cancelPending = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    seqRef.current += 1;
+  }, []);
+
+  useEffect(() => cancelPending, [cancelPending]);
+
+  const reset = useCallback(() => {
+    cancelPending();
+    setQuery('');
+    setResults([]);
+    setSearching(false);
+    setError('');
+  }, [cancelPending]);
+
+  const onQueryChange = useCallback((nextValue) => {
+    cancelPending();
+    const raw = String(nextValue || '');
+    setQuery(raw);
+
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setResults([]);
+      setSearching(false);
+      setError('');
+      return;
+    }
+
+    const currentSeq = seqRef.current;
+    setSearching(true);
+    setError('');
+
+    timerRef.current = setTimeout(async () => {
+      try {
+        const items = await fetchResults(trimmed);
+        if (seqRef.current !== currentSeq) return;
+        const list = Array.isArray(items) ? items : [];
+        setResults(list);
+        if (list.length > 0 && typeof onLoaded === 'function') {
+          onLoaded(list);
+        }
+      } catch (err) {
+        if (seqRef.current !== currentSeq) return;
+        setResults([]);
+        setError(err?.message || 'Search failed. Please try again.');
+      } finally {
+        if (seqRef.current === currentSeq) {
+          setSearching(false);
+        }
+      }
+    }, debounceMs);
+  }, [cancelPending, debounceMs, fetchResults, onLoaded]);
+
+  return { query, results, searching, error, onQueryChange, reset };
+}
+
+function SelectorSearchBox({
+  title,
+  subtitle,
+  selectedIds,
+  itemCache,
+  onToggleId,
+  onSelectFiltered,
+  onClearAll,
+  searchValue,
+  onSearchChange,
+  searchPlaceholder,
+  searching,
+  searchError,
+  results,
+  emptyPrompt,
+  searchingLabel,
+  chipClassName,
+  formatChipLabel,
+  renderRowLeft,
+  renderRowRight,
+  marginBottom = 0,
+}) {
+  const hasQuery = String(searchValue || '').trim().length > 0;
+
+  return (
+    <div className="mod-selector-box" style={marginBottom ? { marginBottom } : undefined}>
+      <div className="mod-selector-head">
+        <div>
+          <strong style={{ fontSize: 13.5 }}>{title}</strong>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>{subtitle}</div>
+        </div>
+        {(results.length > 0 || selectedIds.length > 0) && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            {results.length > 0 && (
+              <button type="button" className="adm-act-btn edit" onClick={onSelectFiltered}>
+                Select Filtered
+              </button>
+            )}
+            {selectedIds.length > 0 && (
+              <button type="button" className="adm-act-btn delete" onClick={onClearAll}>
+                Clear All
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {selectedIds.length > 0 && (
+        <div className="mod-chip-list" style={{ maxWidth: '100%', marginBottom: 8 }}>
+          {selectedIds.map((id) => {
+            const cached = itemCache.get(Number(id));
+            return (
+              <span
+                key={id}
+                className={chipClassName}
+                style={{ cursor: 'pointer' }}
+                onClick={() => onToggleId(id)}
+                title="Click to remove"
+              >
+                {formatChipLabel(cached, id)}
+                <button type="button" aria-label="Remove item"><FiX /></button>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="mod-search-wrap" style={{ minWidth: '100%' }}>
+        <FiSearch />
+        <input
+          type="text"
+          className="mod-search-input"
+          placeholder={searchPlaceholder}
+          value={searchValue}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+        {searchValue ? (
+          <button
+            type="button"
+            className="mod-search-clear"
+            onClick={() => onSearchChange('')}
+            title="Clear search"
+            aria-label="Clear search"
+          >
+            <FiX />
+          </button>
+        ) : null}
+      </div>
+
+      <div className="mod-selector-list">
+        {!hasQuery ? (
+          <div style={{ padding: 14, textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
+            {emptyPrompt}
+          </div>
+        ) : searching ? (
+          <div style={{ padding: 14, textAlign: 'center', color: '#64748b', fontSize: 12.5 }}>
+            {searchingLabel}
+          </div>
+        ) : searchError ? (
+          <div style={{ padding: 14, textAlign: 'center', color: '#b91c1c', fontSize: 12.5 }}>
+            {searchError}
+          </div>
+        ) : results.length === 0 ? (
+          <div style={{ padding: 14, textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
+            No matches found for &ldquo;{searchValue.trim()}&rdquo;.
+          </div>
+        ) : (
+          results.map((item) => {
+            const checked = selectedIds.includes(Number(item.id));
+            return (
+              <label key={item.id} className={`mod-selector-row ${checked ? 'selected' : ''}`}>
+                <span className="mod-selector-row-left">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => onToggleId(item.id)}
+                  />
+                  {renderRowLeft(item)}
+                </span>
+                {renderRowRight(item)}
+              </label>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function ModifierSetsPage() {
   const { toast, confirm } = useAdminFeedback();
 
@@ -43,16 +255,14 @@ export default function ModifierSetsPage() {
   const [loading, setLoading] = useState(true);
   const limit = 20;
 
-  // Master catalogs for the picker inside Add/Edit Modal
-  const [allProducts, setAllProducts] = useState([]);
-  const [allModifiers, setAllModifiers] = useState([]);
+  // On-demand cache storing metadata only for items seen in edits or searches
+  const [productCache, setProductCache] = useState(() => new Map());
+  const [modifierCache, setModifierCache] = useState(() => new Map());
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(() => emptySetDraft());
-  const [productSearch, setProductSearch] = useState('');
-  const [modifierSearch, setModifierSearch] = useState('');
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -78,126 +288,152 @@ export default function ModifierSetsPage() {
     }
   };
 
-  const loadPickersCatalog = async () => {
-    try {
-      const [prodRes, modRes] = await Promise.all([
-        AdminApi.get('/api/products?all=true'),
-        AdminApi.get('/api/modifiers?all=true'),
-      ]);
-      // Individual products (combos inherit modifier sets via their included items)
-      const assignableProducts = (prodRes.products || []).filter(
-        (p) => p.product_type !== 'combo'
-      );
-      setAllProducts(assignableProducts);
-      setAllModifiers(modRes.modifiers || []);
-    } catch (err) {
-      toast(err.message || 'Could not load products or modifiers for selection.', 'error');
-    }
-  };
-
   useEffect(() => {
     loadSets(1, '', '');
-    loadPickersCatalog();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openCreateModal = async () => {
-    await loadPickersCatalog();
+  const searchProducts = useCallback(async (trimmed) => {
+    const qs = new URLSearchParams({
+      search: trimmed,
+      product_type_not: 'combo',
+      limit: '100',
+    });
+    const res = await AdminApi.get(`/api/products?${qs.toString()}`);
+    return (res.products || []).filter((p) => p.product_type !== 'combo');
+  }, []);
+
+  const searchModifiers = useCallback(async (trimmed) => {
+    const qs = new URLSearchParams({
+      search: trimmed,
+      limit: '100',
+    });
+    const res = await AdminApi.get(`/api/modifiers?${qs.toString()}`);
+    return res.modifiers || [];
+  }, []);
+
+  const handleProductsLoaded = useCallback((items) => {
+    setProductCache((prev) => mergeItemsById(prev, items));
+  }, []);
+
+  const handleModifiersLoaded = useCallback((items) => {
+    setModifierCache((prev) => mergeItemsById(prev, items));
+  }, []);
+
+  const {
+    query: productSearch,
+    results: filteredProducts,
+    searching: searchingProducts,
+    error: productSearchErr,
+    onQueryChange: setProductSearch,
+    reset: resetProductSearch,
+  } = useOnDemandSearch({
+    fetchResults: searchProducts,
+    onLoaded: handleProductsLoaded,
+  });
+
+  const {
+    query: modifierSearch,
+    results: filteredModifiers,
+    searching: searchingModifiers,
+    error: modifierSearchErr,
+    onQueryChange: setModifierSearch,
+    reset: resetModifierSearch,
+  } = useOnDemandSearch({
+    fetchResults: searchModifiers,
+    onLoaded: handleModifiersLoaded,
+  });
+
+  const closeModal = () => {
+    setModalOpen(false);
+    resetProductSearch();
+    resetModifierSearch();
+  };
+
+  const openCreateModal = () => {
     setEditingId(null);
     setDraft(emptySetDraft());
-    setProductSearch('');
-    setModifierSearch('');
+    resetProductSearch();
+    resetModifierSearch();
     setFormErr('');
     setModalOpen(true);
   };
 
   const openEditModal = async (ms) => {
-    await loadPickersCatalog();
-    setEditingId(ms.id);
+    let source = ms;
+    try {
+      const res = await AdminApi.get(`/api/modifier-sets/${ms.id}`);
+      if (res && res.modifier_set) source = res.modifier_set;
+    } catch {
+      // Fall back to row payload already loaded on the table
+    }
+
+    if (Array.isArray(source.products) && source.products.length > 0) {
+      setProductCache((prev) => mergeItemsById(prev, source.products));
+    }
+    if (Array.isArray(source.modifiers) && source.modifiers.length > 0) {
+      setModifierCache((prev) => mergeItemsById(prev, source.modifiers));
+    }
+
+    setEditingId(source.id);
     setDraft({
-      name: ms.name || '',
-      status: ms.status === 'Inactive' ? 'Inactive' : 'Active',
-      min_selection: String(ms.min_selection ?? 0),
-      max_selection: String(ms.max_selection ?? 1),
-      product_ids: Array.isArray(ms.product_ids) ? [...ms.product_ids] : [],
-      modifier_ids: Array.isArray(ms.modifier_ids) ? [...ms.modifier_ids] : [],
+      name: source.name || '',
+      status: source.status === 'Inactive' ? 'Inactive' : 'Active',
+      min_selection: String(source.min_selection ?? 0),
+      max_selection: String(source.max_selection ?? 1),
+      product_ids: Array.isArray(source.product_ids)
+        ? source.product_ids.map(Number).filter((n) => n > 0)
+        : [],
+      modifier_ids: Array.isArray(source.modifier_ids)
+        ? source.modifier_ids.map(Number).filter((n) => n > 0)
+        : [],
     });
-    setProductSearch('');
-    setModifierSearch('');
+    resetProductSearch();
+    resetModifierSearch();
     setFormErr('');
     setModalOpen(true);
   };
 
-  const productById = useMemo(() => {
-    const map = new Map();
-    for (const p of allProducts) map.set(Number(p.id), p);
-    return map;
-  }, [allProducts]);
-
-  const modifierById = useMemo(() => {
-    const map = new Map();
-    for (const m of allModifiers) map.set(Number(m.id), m);
-    return map;
-  }, [allModifiers]);
-
-  const filteredProducts = useMemo(() => {
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return allProducts;
-    return allProducts.filter(
-      (p) =>
-        String(p.name || '').toLowerCase().includes(q) ||
-        String(p.sku || '').toLowerCase().includes(q) ||
-        String(p.category_name || '').toLowerCase().includes(q)
-    );
-  }, [allProducts, productSearch]);
-
-  const filteredModifiers = useMemo(() => {
-    const q = modifierSearch.trim().toLowerCase();
-    if (!q) return allModifiers;
-    return allModifiers.filter((m) => String(m.name || '').toLowerCase().includes(q));
-  }, [allModifiers, modifierSearch]);
-
-  const toggleProductId = (pid) => {
-    const id = Number(pid);
+  const toggleDraftId = (field, rawId) => {
+    const id = Number(rawId);
     setDraft((prev) => {
-      const exists = prev.product_ids.includes(id);
+      const current = prev[field] || [];
+      const exists = current.includes(id);
       return {
         ...prev,
-        product_ids: exists
-          ? prev.product_ids.filter((x) => x !== id)
-          : [...prev.product_ids, id],
+        [field]: exists ? current.filter((x) => x !== id) : [...current, id],
       };
     });
   };
 
-  const toggleModifierId = (mid) => {
-    const id = Number(mid);
+  const selectAllFiltered = (field, items) => {
+    if (!Array.isArray(items) || items.length === 0) return;
     setDraft((prev) => {
-      const exists = prev.modifier_ids.includes(id);
-      return {
-        ...prev,
-        modifier_ids: exists
-          ? prev.modifier_ids.filter((x) => x !== id)
-          : [...prev.modifier_ids, id],
-      };
+      const next = new Set(prev[field] || []);
+      for (const item of items) {
+        if (item && item.id != null) next.add(Number(item.id));
+      }
+      return { ...prev, [field]: Array.from(next) };
     });
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
     const cleanName = String(draft.name || '').trim();
-    const minVal = Number(draft.min_selection);
-    const maxVal = Number(draft.max_selection);
+    const minRaw = String(draft.min_selection ?? '').trim();
+    const maxRaw = String(draft.max_selection ?? '').trim();
+    const minVal = Number(minRaw);
+    const maxVal = Number(maxRaw);
 
     if (!cleanName) {
       setFormErr('Modifier Set Name is required.');
       return;
     }
-    if (!Number.isInteger(minVal) || minVal < 0) {
+    if (!minRaw || !Number.isInteger(minVal) || minVal < 0) {
       setFormErr('Minimum Selection must be a whole number >= 0.');
       return;
     }
-    if (!Number.isInteger(maxVal) || maxVal < 1) {
+    if (!maxRaw || !Number.isInteger(maxVal) || maxVal < 1) {
       setFormErr('Maximum Selection must be a whole number >= 1.');
       return;
     }
@@ -228,7 +464,7 @@ export default function ModifierSetsPage() {
         await AdminApi.post('/api/modifier-sets', payload);
         toast('Modifier Set created successfully.', 'success');
       }
-      setModalOpen(false);
+      closeModal();
       await loadSets(editingId ? page : 1, search, statusFilter);
     } catch (err) {
       setFormErr(err.message || 'Failed to save Modifier Set.');
@@ -439,7 +675,7 @@ export default function ModifierSetsPage() {
 
       <AdminModal
         open={modalOpen}
-        onClose={() => !saving && setModalOpen(false)}
+        onClose={() => !saving && closeModal()}
         title={editingId ? 'Edit Modifier Set' : 'Add Modifier Set'}
         subtitle="Configure selection rules, modifiers, and assigned products."
         icon={<FiLayers />}
@@ -450,7 +686,7 @@ export default function ModifierSetsPage() {
             <button
               type="button"
               className="am-btn am-btn-secondary"
-              onClick={() => setModalOpen(false)}
+              onClick={closeModal}
               disabled={saving}
             >
               Cancel
@@ -529,176 +765,75 @@ export default function ModifierSetsPage() {
             </div>
           </div>
 
-          {/* B. Product Selection */}
-          <div className="mod-selector-box" style={{ marginBottom: 16 }}>
-            <div className="mod-selector-head">
-              <div>
-                <strong style={{ fontSize: 13.5 }}>Assign Products ({draft.product_ids.length} selected)</strong>
-                <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                  Select one or multiple products that will display this Modifier Set on POS.
-                </div>
-              </div>
-              {filteredProducts.length > 0 && (
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="adm-act-btn edit"
-                    onClick={() =>
-                      setDraft((p) => {
-                        const next = new Set(p.product_ids);
-                        for (const fp of filteredProducts) next.add(Number(fp.id));
-                        return { ...p, product_ids: Array.from(next) };
-                      })
-                    }
-                  >
-                    Select Filtered
-                  </button>
-                  {draft.product_ids.length > 0 && (
-                    <button
-                      type="button"
-                      className="adm-act-btn delete"
-                      onClick={() => setDraft((p) => ({ ...p, product_ids: [] }))}
-                    >
-                      Clear All
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {draft.product_ids.length > 0 && (
-              <div className="mod-chip-list" style={{ maxWidth: '100%', marginBottom: 8 }}>
-                {draft.product_ids.map((pid) => {
-                  const prod = productById.get(Number(pid));
-                  return (
-                    <span
-                      key={pid}
-                      className="mod-chip removable"
-                      onClick={() => toggleProductId(pid)}
-                      title="Click to remove"
-                    >
-                      {prod ? prod.name : `Product #${pid}`}
-                      <button type="button"><FiX /></button>
-                    </span>
-                  );
-                })}
-              </div>
+          {/* B. Product Selection (on-demand search; never loads all products by default) */}
+          <SelectorSearchBox
+            title={`Assign Products (${draft.product_ids.length} selected)`}
+            subtitle="Search products to assign them to this Modifier Set on POS."
+            selectedIds={draft.product_ids}
+            itemCache={productCache}
+            onToggleId={(id) => toggleDraftId('product_ids', id)}
+            onSelectFiltered={() => selectAllFiltered('product_ids', filteredProducts)}
+            onClearAll={() => setDraft((p) => ({ ...p, product_ids: [] }))}
+            searchValue={productSearch}
+            onSearchChange={setProductSearch}
+            searchPlaceholder="Search products by name, category, or SKU…"
+            searching={searchingProducts}
+            searchError={productSearchErr}
+            results={filteredProducts}
+            emptyPrompt="Type a product name, category, or SKU above to search and assign products."
+            searchingLabel="Searching products…"
+            chipClassName="mod-chip removable"
+            formatChipLabel={(prod, pid) => (prod ? prod.name : `Product #${pid}`)}
+            renderRowLeft={(prod) => (
+              <span>
+                <span className="mod-selector-name">{prod.name}</span>
+                {prod.category_name ? (
+                  <span className="mod-selector-meta"> · {prod.category_name}</span>
+                ) : null}
+                {prod.sku ? (
+                  <span className="mod-selector-meta"> · SKU: {prod.sku}</span>
+                ) : null}
+              </span>
             )}
-
-            <div className="mod-search-wrap" style={{ minWidth: '100%' }}>
-              <FiSearch />
-              <input
-                type="text"
-                className="mod-search-input"
-                placeholder="Search products by name, category, or SKU…"
-                value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
-              />
-            </div>
-
-            <div className="mod-selector-list">
-              {filteredProducts.length === 0 ? (
-                <div style={{ padding: 14, textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
-                  No matching products found.
-                </div>
-              ) : (
-                filteredProducts.map((prod) => {
-                  const checked = draft.product_ids.includes(Number(prod.id));
-                  return (
-                    <label key={prod.id} className={`mod-selector-row ${checked ? 'selected' : ''}`}>
-                      <span className="mod-selector-row-left">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleProductId(prod.id)}
-                        />
-                        <span>
-                          <span className="mod-selector-name">{prod.name}</span>
-                          {prod.category_name ? (
-                            <span className="mod-selector-meta"> · {prod.category_name}</span>
-                          ) : null}
-                        </span>
-                      </span>
-                      <span className="mod-selector-meta">{formatMoney(prod.price)}</span>
-                    </label>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* C. Modifier Selection */}
-          <div className="mod-selector-box">
-            <div className="mod-selector-head">
-              <div>
-                <strong style={{ fontSize: 13.5 }}>Select Modifiers * ({draft.modifier_ids.length} selected)</strong>
-                <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                  Pick individual modifiers with their additional prices for this set.
-                </div>
-              </div>
-            </div>
-
-            {draft.modifier_ids.length > 0 && (
-              <div className="mod-chip-list" style={{ maxWidth: '100%', marginBottom: 8 }}>
-                {draft.modifier_ids.map((mid) => {
-                  const m = modifierById.get(Number(mid));
-                  return (
-                    <span
-                      key={mid}
-                      className="mod-chip price-chip"
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => toggleModifierId(mid)}
-                      title="Click to remove"
-                    >
-                      {m ? `${m.name} (+${formatMoney(m.price)})` : `Modifier #${mid}`}
-                      <button type="button"><FiX /></button>
-                    </span>
-                  );
-                })}
-              </div>
+            renderRowRight={(prod) => (
+              <span className="mod-selector-meta">{formatMoney(prod.price)}</span>
             )}
+            marginBottom={16}
+          />
 
-            <div className="mod-search-wrap" style={{ minWidth: '100%' }}>
-              <FiSearch />
-              <input
-                type="text"
-                className="mod-search-input"
-                placeholder="Search modifiers by name…"
-                value={modifierSearch}
-                onChange={(e) => setModifierSearch(e.target.value)}
-              />
-            </div>
-
-            <div className="mod-selector-list">
-              {filteredModifiers.length === 0 ? (
-                <div style={{ padding: 14, textAlign: 'center', color: '#94a3b8', fontSize: 12.5 }}>
-                  No modifiers found. Create modifiers first in the Modifiers section.
-                </div>
-              ) : (
-                filteredModifiers.map((m) => {
-                  const checked = draft.modifier_ids.includes(Number(m.id));
-                  return (
-                    <label key={m.id} className={`mod-selector-row ${checked ? 'selected' : ''}`}>
-                      <span className="mod-selector-row-left">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleModifierId(m.id)}
-                        />
-                        <span className="mod-selector-name">
-                          {m.name}
-                          {m.status === 'Inactive' ? (
-                            <span className="mod-badge inactive" style={{ marginLeft: 6 }}>Inactive</span>
-                          ) : null}
-                        </span>
-                      </span>
-                      <span className="mod-chip price-chip">+{formatMoney(m.price)}</span>
-                    </label>
-                  );
-                })
-              )}
-            </div>
-          </div>
+          {/* C. Modifier Selection (on-demand search; never loads all modifiers by default) */}
+          <SelectorSearchBox
+            title={`Select Modifiers * (${draft.modifier_ids.length} selected)`}
+            subtitle="Search and pick individual modifiers with their additional prices for this set."
+            selectedIds={draft.modifier_ids}
+            itemCache={modifierCache}
+            onToggleId={(id) => toggleDraftId('modifier_ids', id)}
+            onSelectFiltered={() => selectAllFiltered('modifier_ids', filteredModifiers)}
+            onClearAll={() => setDraft((p) => ({ ...p, modifier_ids: [] }))}
+            searchValue={modifierSearch}
+            onSearchChange={setModifierSearch}
+            searchPlaceholder="Search modifiers by name…"
+            searching={searchingModifiers}
+            searchError={modifierSearchErr}
+            results={filteredModifiers}
+            emptyPrompt="Type a modifier name above to search and select modifiers."
+            searchingLabel="Searching modifiers…"
+            chipClassName="mod-chip price-chip"
+            formatChipLabel={(m, mid) =>
+              m ? `${m.name} (+${formatMoney(m.price)})` : `Modifier #${mid}`
+            }
+            renderRowLeft={(m) => (
+              <span className="mod-selector-name">
+                {m.name}
+                {m.status === 'Inactive' ? (
+                  <span className="mod-badge inactive" style={{ marginLeft: 6 }}>Inactive</span>
+                ) : null}
+              </span>
+            )}
+            renderRowRight={(m) => (
+              <span className="mod-chip price-chip">+{formatMoney(m.price)}</span>
+            )}
+          />
         </form>
       </AdminModal>
     </div>

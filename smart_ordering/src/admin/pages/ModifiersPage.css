@@ -123,12 +123,39 @@
 
 .mod-search-input {
   width: 100%;
-  padding: 9px 12px 9px 36px;
+  padding: 9px 32px 9px 36px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   font-size: 13.5px;
   background: #ffffff;
   color: #1e293b;
+}
+
+.mod-search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.mod-search-clear:hover {
+  color: #475569;
+  background: #f1f5f9;
+}
+
+.mod-search-wrap .mod-search-clear svg {
+  position: static;
+  transform: none;
+  pointer-events: auto;
 }
 
 .mod-search-input:focus {
