@@ -8,7 +8,10 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/barcode_scanner_model.dart';
+import 'package:flutter_frontend/models/category_model.dart';
 import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/screens/barcode_scanner_screen.dart';
 import 'package:flutter_frontend/screens/quick_sale_screen.dart';
@@ -17,6 +20,7 @@ import 'package:flutter_frontend/services/category_service.dart';
 import 'package:flutter_frontend/services/product_lookup_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/barcode_view.dart';
 
 /// A catalogue covering the three cases the lookup has to keep apart: a
@@ -131,6 +135,7 @@ http.Client _catalogueClient() {
 
 void main() {
   setUp(() {
+    SettingsService.setMockSqliteDb(null);
     SharedPreferences.setMockInitialValues({
       SettingsService.prefGridColumnsKey: 4,
       SettingsService.prefTaxKey: 5.0,
@@ -141,6 +146,7 @@ void main() {
     // Lookups are cached for the session, so a test must not inherit the
     // previous one's answers.
     ProductLookupService.instance.clearCache();
+    ProductRepository.instance.cache = InMemoryProductCache();
   });
 
   group('Sidebar placement', () {
@@ -500,6 +506,19 @@ void main() {
   });
 
   group('Barcode Scanner screen', () {
+    setUp(() async {
+      await ProductRepository.instance.cache.replaceCatalog(
+        businessId: '',
+        products: _catalogue.map((e) => ProductModel.fromJson(e)).toList(),
+        categories: const [],
+        syncedAt: DateTime.now(),
+      );
+    });
+
+    tearDown(() async {
+      await ProductRepository.instance.cache.clear();
+    });
+
     Future<void> pumpScreen(WidgetTester tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1500, 1400);
@@ -622,6 +641,28 @@ void main() {
   });
 
   group('Quick Sale scanning', () {
+    setUp(() async {
+      ProductRepository.instance.cache = InMemoryProductCache();
+      await ProductCatalog.instance.resetForTests();
+      await ProductRepository.instance.cache.replaceCatalog(
+        businessId: '',
+        products: _catalogue.map((e) => ProductModel.fromJson(e)).toList(),
+        categories: [
+          CategoryModel(id: 1, name: 'Burgers', status: 'Active'),
+          CategoryModel(id: 2, name: 'Starters', status: 'Active'),
+          CategoryModel(id: 3, name: 'Drinks', status: 'Active'),
+        ],
+        syncedAt: DateTime.now(),
+      );
+      await ProductCatalog.instance.ensureLoaded();
+    });
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
     Future<void> pumpMenu(WidgetTester tester) async {
       tester.view.devicePixelRatio = 1.0;
       tester.view.physicalSize = const Size(1500, 950);
@@ -631,7 +672,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: QuickSaleScreen())),
       );
-      await tester.pumpAndSettle();
+      await settle(tester);
     }
 
     testWidgets('scanning a SKU adds that product to the cart', (tester) async {
@@ -641,7 +682,7 @@ void main() {
       expect(find.text('Chicken Burger'), findsOneWidget);
 
       BarcodeScannerService.instance.emitScan('CHK-BUR-001');
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       // Two now: the card and the new cart line.
       expect(find.text('Chicken Burger'), findsNWidgets(2));
@@ -652,11 +693,11 @@ void main() {
       await pumpMenu(tester);
 
       BarcodeScannerService.instance.emitScan('CHK-BUR-001');
-      await tester.pumpAndSettle();
+      await settle(tester);
       BarcodeScannerService.instance.emitScan('CHK-BUR-001');
-      await tester.pumpAndSettle();
+      await settle(tester);
       BarcodeScannerService.instance.emitScan('CHK-BUR-001');
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       // Still one cart line, not three: card + line.
       expect(find.text('Chicken Burger'), findsNWidgets(2));
@@ -666,7 +707,7 @@ void main() {
       await pumpMenu(tester);
 
       BarcodeScannerService.instance.emitScan('NO-SUCH-SKU');
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       expect(find.textContaining('Product Not Found'), findsOneWidget);
       // The menu card is the only instance — nothing reached the cart.
@@ -677,7 +718,7 @@ void main() {
       await pumpMenu(tester);
 
       BarcodeScannerService.instance.emitScan('CHK-BUR');
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       expect(find.textContaining('Product Not Found'), findsOneWidget);
       expect(find.text('Chicken Burger'), findsOneWidget);
@@ -688,7 +729,7 @@ void main() {
       await pumpMenu(tester);
 
       BarcodeScannerService.instance.emitScan('WTR-01');
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       expect(find.textContaining('out of stock'), findsOneWidget);
       // Menu card only.

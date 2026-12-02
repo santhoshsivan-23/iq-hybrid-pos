@@ -2,9 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import '../models/tax_model.dart';
+import '../services/pos_service.dart';
+import '../services/settings_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
+import '../utils/order_pricing.dart';
+import '../widgets/modifier_selection_dialogs.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_image.dart';
+import '../widgets/product_sync_required_dialog.dart';
 import '../widgets/refresh_products_button.dart';
 
 /// The order-building screen, shared by Dining and Quick Sale.
@@ -50,12 +58,22 @@ class OrderComposerScreen extends StatefulWidget {
   )
   onSubmit;
 
+  /// Optional callback receiving the computed [OrderPricingBreakdown] (multi-tax
+  /// and round-off) so submitted totals match displayed totals to the paisa.
+  final Future<Map<String, dynamic>> Function(
+    List<CartItem> items,
+    String? customerName,
+    OrderPricingBreakdown pricing,
+  )?
+  onSubmitWithPricing;
+
   const OrderComposerScreen({
     super.key,
     required this.title,
     required this.subtitle,
     required this.submitLabel,
     required this.onSubmit,
+    this.onSubmitWithPricing,
     this.askForCustomer = false,
     this.existingOrder,
     this.kitchenInStyling = false,
@@ -95,12 +113,23 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   /// [CartItem.kitchenKey]. Empty for a fresh table and for every quick sale.
   Map<String, int> _kitchenSent = {};
 
-  static const double _taxPercentage = 5.0;
+  double _taxPercentage = 5.0;
+  TaxGroupModel? _activeTaxGroup;
+  bool _roundOffEnabled = false;
+  String _roundOffType = SettingsService.kRoundOffTypeUp;
+  double _roundOffValue = 0.05;
+  bool _showProductImages = true;
+  int _gridColumns = 2;
 
   @override
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.addListener(_onSettingsChanged);
+    SettingsService.instance.activeTaxGroupNotifier.addListener(
+      _onSettingsChanged,
+    );
+    _loadSettings();
     // Cache-first, and a no-op once the catalogue is loaded. Opening a second
     // table issues no product request at all.
     _catalog.ensureLoaded();
@@ -110,14 +139,46 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   @override
   void dispose() {
     _catalog.removeListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.removeListener(_onSettingsChanged);
+    SettingsService.instance.activeTaxGroupNotifier.removeListener(
+      _onSettingsChanged,
+    );
     _searchCtrl.dispose();
     _customerCtrl.dispose();
     super.dispose();
   }
 
+  Future<void> _loadSettings() async {
+    final settings = SettingsService.instance;
+    final tax = await settings.getLocalTax();
+    final taxGroup = await settings.getLocalActiveTaxGroup();
+    final ro = await settings.getRoundOffSettings();
+    final showImgs = await settings.getShowProductImages();
+    final cols = await settings.getProductGridColumns();
+    if (!mounted) return;
+    setState(() {
+      _taxPercentage = tax;
+      _activeTaxGroup = taxGroup;
+      _roundOffEnabled = ro.enabled;
+      _roundOffType = ro.type;
+      _roundOffValue = ro.value;
+      _showProductImages = showImgs;
+      _gridColumns = cols.clamp(2, 5);
+    });
+  }
+
+  void _onSettingsChanged() {
+    _loadSettings();
+  }
+
   void _onCatalogChanged() {
     if (!mounted) return;
-    setState(_hydrateWhenReady);
+    setState(() {
+      _hydrateWhenReady();
+      if (_hydrated && _cart.isNotEmpty) {
+        _reconcileCartWithCatalog(inSetState: true);
+      }
+    });
   }
 
   /// Loads the table's open order into the cart, once there is a catalogue.
@@ -177,14 +238,174 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
         continue;
       }
 
-      _cart.add(
-        CartItem(
+      // Structured combo selections
+      final rawComboSel = line['combo_selections'];
+      if (match.isCombo && rawComboSel is List && rawComboSel.isNotEmpty) {
+        final combos = <SelectedComboItemConfig>[];
+        for (final entry in rawComboSel) {
+          if (entry is! Map) continue;
+          final map = Map<String, dynamic>.from(entry);
+          final incId = AppConstants.parseInt(
+            map['included_product_id'] ?? map['product_id'],
+          );
+          final incName =
+              (map['included_product_name'] ?? map['name'] ?? 'Item')
+                  .toString();
+          final incPrice = AppConstants.parseDouble(
+            map['included_product_price'] ?? map['price'],
+          );
+          final incProd =
+              (incId > 0 ? _catalog.productById(incId) : null) ??
+              ProductModel(id: incId, name: incName, price: incPrice);
+          final nestedMods = (map['modifiers'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map(
+                (m) => SelectedModifierEntry.fromJson(
+                  Map<String, dynamic>.from(m),
+                ),
+              )
+              .toList(growable: false);
+          combos.add(
+            SelectedComboItemConfig(
+              includedProduct: incProd,
+              selectedModifiers: nestedMods,
+            ),
+          );
+        }
+        final item = CartItem(
           product: match,
           quantity: quantity,
-          selectedModifiers: _modifiersFromStoredName(match, storedName),
-        ),
+          comboSelections: combos,
+        );
+        _cart.add(
+          (item.unitPrice - price).abs() >= 0.01
+              ? item.copyWith(customPrice: price)
+              : item,
+        );
+        continue;
+      }
+
+      // Structured centralized modifiers
+      final rawMods = line['modifiers'];
+      if (!match.isCombo && rawMods is List && rawMods.isNotEmpty) {
+        final entries = rawMods
+            .whereType<Map>()
+            .map(
+              (m) =>
+                  SelectedModifierEntry.fromJson(Map<String, dynamic>.from(m)),
+            )
+            .toList(growable: false);
+        final item = CartItem(
+          product: match,
+          quantity: quantity,
+          modifierEntries: entries,
+        );
+        _cart.add(
+          (item.unitPrice - price).abs() >= 0.01
+              ? item.copyWith(customPrice: price)
+              : item,
+        );
+        continue;
+      }
+
+      // Multiline combo fallback from stored product_name
+      if (match.isCombo && storedName.contains('\n> ')) {
+        final combos = _comboSelectionsFromStoredName(match, storedName);
+        final item = CartItem(
+          product: match,
+          quantity: quantity,
+          comboSelections: combos,
+        );
+        _cart.add(
+          (item.unitPrice - price).abs() >= 0.01
+              ? item.copyWith(customPrice: price)
+              : item,
+        );
+        continue;
+      }
+
+      final parsedLegacy = _modifiersFromStoredName(match, storedName);
+      final item = CartItem(
+        product: match,
+        quantity: quantity,
+        selectedModifiers: parsedLegacy,
+      );
+      _cart.add(
+        (item.unitPrice - price).abs() >= 0.01
+            ? item.copyWith(customPrice: price)
+            : item,
       );
     }
+  }
+
+  List<SelectedComboItemConfig> _comboSelectionsFromStoredName(
+    ProductModel comboProduct,
+    String storedName,
+  ) {
+    final configs = <SelectedComboItemConfig>[];
+    ProductModel? currentInc;
+    var currentMods = <SelectedModifierEntry>[];
+
+    void flushCurrent() {
+      if (currentInc == null) return;
+      configs.add(
+        SelectedComboItemConfig(
+          includedProduct: currentInc!,
+          selectedModifiers: currentMods,
+        ),
+      );
+      currentInc = null;
+      currentMods = <SelectedModifierEntry>[];
+    }
+
+    for (final rawLine in storedName.split('\n').skip(1)) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('>')) {
+        flushCurrent();
+        final name = line.substring(1).trim();
+        ProductModel? matched;
+        for (final ci in comboProduct.comboItems) {
+          if (ci.name == name) {
+            matched = ci;
+            break;
+          }
+        }
+        currentInc =
+            matched ?? ProductModel(id: 0, name: name, price: 0.0);
+        continue;
+      }
+      if (currentInc != null && line.startsWith('•')) {
+        var modText = line.substring(1).trim();
+        var modPrice = 0.0;
+        final priceMatch = RegExp(r'\(\+[^0-9]*([0-9]+(?:\.[0-9]+)?)\)$')
+            .firstMatch(modText);
+        if (priceMatch != null) {
+          modPrice = double.tryParse(priceMatch.group(1)!) ?? 0.0;
+          modText = modText.substring(0, priceMatch.start).trim();
+        }
+        var qty = 1;
+        final qtyMatch = RegExp(r'^(.*?)\s*(?:\(x(\d+)\)|x(\d+))$')
+            .firstMatch(modText);
+        if (qtyMatch != null) {
+          modText = qtyMatch.group(1)!.trim();
+          qty = int.tryParse(qtyMatch.group(2) ?? qtyMatch.group(3) ?? '1') ?? 1;
+        }
+        if (modText.isNotEmpty) {
+          currentMods.add(
+            SelectedModifierEntry(
+              modifierName: modText,
+              unitPrice: qty > 0 ? modPrice / qty : modPrice,
+              quantity: qty,
+              includedProductId: currentInc!.id > 0 ? currentInc!.id : null,
+              includedProductName: currentInc!.name,
+            ),
+          );
+        }
+      }
+    }
+    flushCurrent();
+    return configs;
   }
 
   /// Rebuilds a line's chosen extras from the name the order stored.
@@ -244,8 +465,24 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   double get _subtotal =>
       _cart.fold<double>(0, (sum, item) => sum + item.lineTotal);
-  double get _taxAmount => _subtotal * _taxPercentage / 100;
-  double get _grandTotal => _subtotal + _taxAmount;
+  OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
+        subtotal: _subtotal,
+        taxPercentage: _taxPercentage,
+        taxGroup: _activeTaxGroup,
+        roundOffEnabled: _roundOffEnabled,
+        roundOffType: _roundOffType,
+        roundOffValue: _roundOffValue,
+        items: _cart
+            .map(
+              (i) => OrderPricingItem(
+                productId: i.product.id > 0 ? i.product.id : null,
+                lineSubtotal: i.lineTotal,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+  double get _grandTotal => _pricing.payableAmount;
   int get _itemCount => _cart.fold<int>(0, (sum, item) => sum + item.quantity);
 
   /// The cart collapsed the way the kitchen counts it.
@@ -265,9 +502,38 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   bool get _hasPendingKitchenWork =>
       hasPendingKitchenChanges(_kitchenCurrent, _kitchenSent);
 
-  /// Tapping a plain product adds it; tapping one with modifiers has to ask
-  /// what the customer wants first.
-  void _onProductTapped(ProductModel product) {
+  /// Tapping a plain product adds it; combos and products with Modifier Sets or
+  /// legacy per-product modifiers open the matching customization dialog first.
+  Future<void> _onProductTapped(ProductModel product) async {
+    if (!product.isSellable) return;
+
+    if (product.isCombo) {
+      final result = await ComboModifierSelectionDialog.show(
+        context,
+        comboProduct: product,
+        resolveModifierSets: _catalog.getModifierSetsForProduct,
+      );
+      if (!mounted || result == null) return;
+      _addToCart(
+        product,
+        comboSelections: result.comboSelections,
+        quantity: result.quantity,
+      );
+      return;
+    }
+
+    final modifierSets = _catalog.getModifierSetsForProduct(product);
+    if (modifierSets.isNotEmpty) {
+      final entries = await ProductModifierSelectionDialog.show(
+        context,
+        product: product,
+        modifierSets: modifierSets,
+      );
+      if (!mounted || entries == null) return;
+      _addToCart(product, modifierEntries: entries);
+      return;
+    }
+
     if (product.isModifier && product.modifiers.isNotEmpty) {
       _openModifierPopup(product);
     } else {
@@ -276,32 +542,31 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   void _addToCart(
-    ProductModel product, [
+    ProductModel product, {
     List<ProductModifierModel>? chosenModifiers,
-  ]) {
-    // The overlay already blocks the tap; this is the guarantee. The modifier
-    // popup lands here too, so a dish that sold out while it was open cannot
-    // slip onto the ticket.
-    if (!product.isSellable) return;
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+    int quantity = 1,
+  }) {
+    if (!product.isSellable || quantity <= 0) return;
     setState(() {
-      // Build the line this tap would create, then look for one that already
-      // matches it. Two coffees with different extras are different things to
-      // make and still keep their own lines — but the *same* configuration now
-      // stacks. The old check only topped up `isNormal` products, so every
-      // combo and every modifier product appended a fresh line of quantity 1,
-      // and one order reached Sales History as N duplicated rows.
       final incoming = CartItem(
         product: product,
+        quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
-            (product.isModifier ? List.of(product.modifiers) : null),
+            (product.isModifier && modifierEntries == null
+                ? List.of(product.modifiers)
+                : null),
+        modifierEntries: modifierEntries ?? const [],
+        comboSelections: comboSelections ?? const [],
       );
 
       final existing = _cart.indexWhere(
         (i) => i.signature == incoming.signature,
       );
       if (existing >= 0) {
-        _cart[existing].quantity++;
+        _cart[existing].quantity += quantity;
       } else {
         _cart.add(incoming);
       }
@@ -461,7 +726,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                       chosen.add(mod);
                     }
                   }
-                  _addToCart(product, chosen);
+                  _addToCart(product, chosenModifiers: chosen);
                 },
                 icon: const Icon(
                   Icons.add_shopping_cart_rounded,
@@ -554,12 +819,92 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     );
   }
 
+  bool _reconcileCartWithCatalog({bool inSetState = false}) {
+    var changed = false;
+    final byId = {
+      for (final p in _catalog.products) p.id: p,
+    };
+    final allMods = _catalog.modifiers;
+    final allSets = _catalog.modifierSets;
+    final nextCart = <CartItem>[];
+
+    for (final item in _cart) {
+      final sentQty = _kitchenSent[item.kitchenKey] ?? 0;
+      final fresh = byId[item.product.id];
+      if (sentQty <= 0 &&
+          (fresh == null || !fresh.isActive || fresh.isOutOfStock)) {
+        changed = true;
+        continue;
+      }
+
+      if (sentQty > 0) {
+        nextCart.add(item);
+        continue;
+      }
+
+      final reconciled = reconcileCartItemWithCatalog(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        legacyModifiers: item.selectedModifiers,
+        currentCustomPrice: item.unitPrice,
+        allModifiers: allMods,
+        allModifierSets: allSets,
+        productLookup: (id) => byId[id],
+      );
+      if (reconciled.changed) {
+        changed = true;
+      }
+
+      nextCart.add(
+        CartItem(
+          product: reconciled.product,
+          quantity: item.quantity,
+          selectedModifiers: List.from(item.selectedModifiers),
+          modifierEntries: reconciled.modifierEntries,
+          comboSelections: reconciled.comboSelections,
+          customPrice: item.customPrice != null ? reconciled.customPrice : null,
+        ),
+      );
+    }
+
+    void applyCart() {
+      _cart
+        ..clear()
+        ..addAll(nextCart);
+    }
+
+    if (inSetState) {
+      applyCart();
+    } else if (changed || nextCart.length != _cart.length) {
+      setState(applyCart);
+    }
+    return changed;
+  }
+
+  String? _validateCartModifiers() {
+    for (final item in _cart) {
+      final sentQty = _kitchenSent[item.kitchenKey] ?? 0;
+      if (sentQty > 0 && item.quantity <= sentQty) continue;
+      if (item.modifierEntries.isEmpty &&
+          item.comboSelections.isEmpty &&
+          _catalog.getModifierSetsForProduct(item.product).isEmpty) {
+        continue;
+      }
+      final err = validateCartItemModifiersAfterSync(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        getSetsForProduct: _catalog.getModifierSetsForProduct,
+      );
+      if (err != null) return err;
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
     if (_cart.isEmpty) return;
 
-    // The button is grey in this case, so this is a press on a dead control
-    // rather than a mistake. Said out loud all the same — a tap that does
-    // nothing and says nothing reads as a broken app.
     if (!_hasPendingKitchenWork) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -570,30 +915,139 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
       return;
     }
 
+    // Validate centralized Modifier Set rules before sync / submission.
+    final preValidationErr = _validateCartModifiers();
+    if (preValidationErr != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(preValidationErr),
+          backgroundColor: AppConstants.orange,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    // Terminal-based product, modifier & modifier-set synchronization check
+    // before Sub-Terminal Kitchen In or Pending Order submission.
+    final syncGate = await checkSubTerminalProductSync(context);
+    if (!mounted || syncGate == SubTerminalSyncGateResult.cancelled) return;
+    if (syncGate == SubTerminalSyncGateResult.synced) {
+      final changed = _reconcileCartWithCatalog();
+      if (changed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Menu synchronized. Cart updated with latest items, modifiers, and prices — please review and submit again.',
+            ),
+            backgroundColor: AppConstants.green,
+          ),
+        );
+        return;
+      }
+      if (_cart.isEmpty) return;
+      final postValidationErr = _validateCartModifiers();
+      if (postValidationErr != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(postValidationErr),
+            backgroundColor: AppConstants.orange,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+    }
+
     setState(() => _isSubmitting = true);
 
     final customer =
         widget.askForCustomer && _customerCtrl.text.trim().isNotEmpty
         ? _customerCtrl.text.trim()
         : null;
-    final result = await widget.onSubmit(List.of(_cart), customer);
+    final itemsSnapshot = List<CartItem>.of(_cart);
+    final result = widget.onSubmitWithPricing != null
+        ? await widget.onSubmitWithPricing!(itemsSnapshot, customer, _pricing)
+        : await widget.onSubmit(itemsSnapshot, customer);
 
     if (!mounted) return;
     setState(() => _isSubmitting = false);
 
     if (result['success'] == true) {
-      // Pop with the response so the caller can refresh its own view — the
-      // dining screen repaints the table it just seated, for instance.
       Navigator.of(context).pop(result);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            result['message']?.toString() ?? 'Could not send order.',
+      final syncEx = ProductSyncRequiredException.tryFromResponseMap(result);
+      if (syncEx != null || result['sync_required'] == true) {
+        final pendingProducts = syncEx?.pendingProductIds ?? const <int>[];
+        final pendingMods = syncEx?.pendingModifierIds ?? const <int>[];
+        final pendingSets = syncEx?.pendingModifierSetIds ?? const <int>[];
+        final gate = await checkSubTerminalProductSync(
+          context,
+          forcePrompt: true,
+          pendingCount:
+              syncEx?.pendingCount ?? AppConstants.parseInt(result['pending_count']),
+          message: syncEx?.message ?? result['message']?.toString(),
+          pendingProductIds: pendingProducts,
+          pendingModifierIds: pendingMods,
+          pendingModifierSetIds: pendingSets,
+          hasModifierChanges: pendingMods.isNotEmpty || pendingSets.isNotEmpty,
+        );
+        if (mounted && gate == SubTerminalSyncGateResult.synced) {
+          _reconcileCartWithCatalog();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Menu synchronized. Please review your order and tap again to submit.',
+              ),
+              backgroundColor: AppConstants.green,
+            ),
+          );
+        }
+        return;
+      }
+      if (result['register_closed'] == true) {
+        showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.lock_outline_rounded, color: Color(0xFFD97706)),
+              const SizedBox(width: 10),
+              Text(
+                'Cash Register Closed',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ],
           ),
-          backgroundColor: AppConstants.red,
+          content: Text(
+            result['message']?.toString() ??
+                'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash sales.',
+            style: GoogleFonts.inter(fontSize: 13.5),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.green,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('OK'),
+            ),
+          ],
         ),
       );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result['message']?.toString() ?? 'Could not send order.',
+            ),
+            backgroundColor: AppConstants.red,
+          ),
+        );
+      }
     }
   }
 
@@ -777,8 +1231,8 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _gridColumns,
         crossAxisSpacing: 11,
         mainAxisSpacing: 11,
         childAspectRatio: 0.86,
@@ -790,8 +1244,14 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
 
   Widget _buildProductCard(ProductModel product) {
     final quantity = _quantityOf(product);
-    final isCombo = product.isCombo && product.comboItems.isNotEmpty;
-    final isModifier = product.isModifier && product.modifiers.isNotEmpty;
+    final resolvedSets = _catalog.getModifierSetsForProduct(product);
+    final isCombo = product.isCombo;
+    final hasComboItems = isCombo && product.comboItems.isNotEmpty;
+    final hasComboModifiers = isCombo &&
+        product.comboItems
+            .any((ci) => _catalog.getModifierSetsForProduct(ci).isNotEmpty);
+    final isModifier = resolvedSets.isNotEmpty ||
+        (product.isModifier && product.modifiers.isNotEmpty);
 
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
@@ -825,7 +1285,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                     ),
                     // What is inside the bundle, over the image — a combo whose
                     // contents are invisible is just an unexplained price.
-                    if (isCombo)
+                    if (hasComboItems)
                       Positioned(
                         left: 0,
                         right: 0,
@@ -900,7 +1360,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                         ),
                         // Says the tap will ask a question rather than silently
                         // adding the item.
-                        if (isModifier) ...[
+                        if (hasComboModifiers || isModifier) ...[
                           const SizedBox(width: 5),
                           _buildCustomizeLabel(),
                         ],
@@ -1012,31 +1472,21 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
   }
 
   Widget _buildProductImage(ProductModel product) {
-    final url = product.absoluteImageUrl;
-    if (url == null) {
-      return Container(
-        color: AppConstants.background,
-        child: const Icon(
-          Icons.fastfood_rounded,
-          size: 30,
-          color: AppConstants.textLight,
-        ),
-      );
-    }
-
-    return Image.network(
-      url,
-      fit: BoxFit.cover,
-      // A broken image must not blank the tile — the name and price still
-      // have to be tappable.
-      errorBuilder: (_, _, _) => Container(
-        color: AppConstants.background,
-        child: const Icon(
-          Icons.fastfood_rounded,
-          size: 30,
-          color: AppConstants.textLight,
-        ),
+    final fallback = Container(
+      color: AppConstants.background,
+      child: const Icon(
+        Icons.fastfood_rounded,
+        size: 30,
+        color: AppConstants.textLight,
       ),
+    );
+    if (!_showProductImages) {
+      return fallback;
+    }
+    return ProductImage(
+      product: product,
+      fit: BoxFit.cover,
+      fallback: fallback,
     );
   }
 
@@ -1257,20 +1707,39 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
-            child: Column(
-              children: [
-                _totalRow('Subtotal', _subtotal),
-                const SizedBox(height: 5),
-                _totalRow(
-                  'Tax (${_taxPercentage.toStringAsFixed(0)}%)',
-                  _taxAmount,
-                ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 9),
-                  child: Divider(height: 1, color: AppConstants.border),
-                ),
-                _totalRow('Total', _grandTotal, emphasise: true),
-              ],
+            child: Builder(
+              builder: (_) {
+                final pricing = _pricing;
+                return Column(
+                  children: [
+                    _totalRow('Subtotal', pricing.subtotal),
+                    const SizedBox(height: 5),
+                    if (pricing.hasDetailedTaxes)
+                      for (final t in pricing.taxBreakdown) ...[
+                        _totalRow(t.displayLabel, t.taxAmount),
+                        const SizedBox(height: 4),
+                      ]
+                    else
+                      _totalRow(
+                        'Tax (${formatTaxPercentLabel(pricing.taxPercentage)}%)',
+                        pricing.taxAmount,
+                      ),
+                    if (pricing.hasRoundOff) ...[
+                      const SizedBox(height: 4),
+                      _totalRow(
+                        'Round Off',
+                        pricing.roundOffAmount,
+                        signed: true,
+                      ),
+                    ],
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 9),
+                      child: Divider(height: 1, color: AppConstants.border),
+                    ),
+                    _totalRow('Total', pricing.payableAmount, emphasise: true),
+                  ],
+                );
+              },
             ),
           ),
           SafeArea(
@@ -1314,10 +1783,6 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     void Function(VoidCallback) update,
     BuildContext sheetContext,
   ) {
-    final combos = item.product.isCombo
-        ? item.product.comboItems
-        : <ProductModel>[];
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
       child: Row(
@@ -1344,40 +1809,9 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
                     color: AppConstants.textLight,
                   ),
                 ),
-
-                // The same sub-lines the kitchen ticket will carry, so what the
-                // waiter confirms on screen is what the kitchen reads.
-                ...combos.map(
-                  (c) => Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 2),
-                    child: Text(
-                      '> ${c.name}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.amber,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-                ...item.modifierCounts.entries.map(
-                  (entry) => Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 2),
-                    child: Text(
-                      entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})'
-                          : '• ${entry.key}',
-                      style: GoogleFonts.inter(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.violet,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, left: 2),
+                  child: CartCustomizationLinesView(item: item, dense: true),
                 ),
               ],
             ),
@@ -1445,7 +1879,15 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
     );
   }
 
-  Widget _totalRow(String label, double value, {bool emphasise = false}) {
+  Widget _totalRow(
+    String label,
+    double value, {
+    bool emphasise = false,
+    bool signed = false,
+  }) {
+    final valueText = signed
+        ? '${value >= 0 ? '+' : '-'}${AppConstants.money(value.abs())}'
+        : AppConstants.money(value);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1458,7 +1900,7 @@ class _OrderComposerScreenState extends State<OrderComposerScreen> {
           ),
         ),
         Text(
-          AppConstants.money(value),
+          valueText,
           style: GoogleFonts.inter(
             fontSize: emphasise ? 17 : 13,
             fontWeight: emphasise ? FontWeight.w800 : FontWeight.w600,

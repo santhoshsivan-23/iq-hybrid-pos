@@ -3,7 +3,10 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
 import '../services/dashboard_service.dart';
+import '../widgets/category_donut_chart.dart';
+import '../widgets/product_image.dart';
 import '../widgets/sales_line_chart.dart';
+
 
 // ══════════════════════════════════════════════════════
 //  DASHBOARD SCREEN
@@ -45,6 +48,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   _Async<DashboardSummary> _summary = const _Async.initial();
+  _Async<CategorySalesData> _categorySales = const _Async.initial();
   _Async<List<SalesTrendPoint>> _trend = const _Async.initial();
   _Async<List<TopProduct>> _topProducts = const _Async.initial();
   _Async<RecentOrdersPage> _orders = const _Async.initial();
@@ -76,6 +80,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadAll() async {
     await Future.wait([
       _loadSummary(),
+      _loadCategorySales(),
       _loadTrend(),
       _loadTopProducts(),
       _loadOrders(page: _ordersPage),
@@ -94,6 +99,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  Future<void> _loadCategorySales() async {
+    setState(() => _categorySales = _categorySales.toLoading());
+    try {
+      final result = await DashboardService.instance.getCategorySales();
+      if (!mounted) return;
+      setState(() => _categorySales = _categorySales.toData(result.toTopCategories(5)));
+    } on DashboardException catch (e) {
+      if (!mounted) return;
+      setState(() => _categorySales = _categorySales.toError(e.message));
+    }
+  }
+
   Future<void> _loadTrend() async {
     setState(() => _trend = _trend.toLoading());
     try {
@@ -105,6 +122,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() => _trend = _trend.toError(e.message));
     }
   }
+
 
   Future<void> _loadTopProducts() async {
     setState(() => _topProducts = _topProducts.toLoading());
@@ -164,7 +182,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (m) => '${m[1]},',
     );
-    return '\$$withSeparators.${parts[1]}';
+    return '₹$withSeparators.${parts[1]}';
   }
 
   String _count(int value) {
@@ -317,20 +335,52 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // ── 2. Summary cards ──────────────────────────────────────
+  // ── 2. Summary & Category Overview ───────────────────────
 
   Widget _buildSummarySection(double width) {
     return _section<DashboardSummary>(
       state: _summary,
-      onRetry: _loadSummary,
-      loadingHeight: 240,
-      builder: (summary) => _buildSummaryCards(summary, width),
+      onRetry: () {
+        _loadSummary();
+        _loadCategorySales();
+      },
+      loadingHeight: 300,
+      builder: (summary) => _buildTopOverview(summary, width),
     );
   }
 
-  Widget _buildSummaryCards(DashboardSummary s, double width) {
-    final top = s.topProduct;
+  Widget _buildTopOverview(DashboardSummary s, double width) {
+    final isDesktop = width >= _bpDesktop;
+    final isTablet = width >= _bpTablet;
 
+    final primaryCards = _buildPrimaryCardGrid(s, width);
+    final categoryCard = _buildCategorySalesCard();
+    final secondaryStrip = _buildSecondaryCardStrip(s, width);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isDesktop || isTablet)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: isDesktop ? 6 : 5, child: primaryCards),
+              SizedBox(width: isDesktop ? 20 : 16),
+              Expanded(flex: isDesktop ? 5 : 5, child: categoryCard),
+            ],
+          )
+        else ...[
+          primaryCards,
+          const SizedBox(height: 16),
+          categoryCard,
+        ],
+        const SizedBox(height: 16),
+        secondaryStrip,
+      ],
+    );
+  }
+
+  Widget _buildPrimaryCardGrid(DashboardSummary s, double width) {
     final cards = <_SummaryCardData>[
       _SummaryCardData(
         label: "Today's Sales",
@@ -343,6 +393,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         iconColor: const Color(0xFF059669),
       ),
       _SummaryCardData(
+        label: 'Net Sales',
+        value: _money(s.netSales),
+        subtitle: 'After discounts, before tax',
+        icon: Icons.account_balance_wallet_rounded,
+        iconBg: const Color(0xFFECFDF5),
+        iconColor: const Color(0xFF059669),
+        highlighted: true,
+      ),
+      _SummaryCardData(
         label: 'Total Orders',
         value: _count(s.totalOrders),
         subtitle: '${_count(s.prevTotalOrders)} yesterday',
@@ -350,6 +409,164 @@ class _DashboardScreenState extends State<DashboardScreen> {
         iconBg: const Color(0xFFEEF2FF),
         iconColor: const Color(0xFF4F46E5),
       ),
+      _SummaryCardData(
+        label: 'Avg. Order Value',
+        value: _money(s.avgOrderValue),
+        subtitle: 'Prev: ${_money(s.prevAvgOrderValue)}',
+        icon: Icons.shopping_bag_rounded,
+        iconBg: const Color(0xFFFFFBEB),
+        iconColor: const Color(0xFFD97706),
+      ),
+    ];
+
+    const gap = 14.0;
+    const cardHeight = 140.0;
+
+    final isDesktop = width >= _bpDesktop;
+    final isTablet = width >= _bpTablet;
+    final availableWidth = isDesktop
+        ? (width - 20) * (6 / 11)
+        : isTablet
+            ? (width - 16) * 0.5
+            : width;
+
+    final isSingleCol = availableWidth < 300;
+    final itemWidth = isSingleCol ? availableWidth : (availableWidth - gap) / 2;
+
+    return Wrap(
+      spacing: gap,
+      runSpacing: gap,
+      children: cards
+          .map((data) => SizedBox(
+                width: itemWidth > 0 ? itemWidth : availableWidth,
+                height: cardHeight,
+                child: _buildSummaryCard(data),
+              ))
+          .toList(),
+    );
+  }
+
+
+  Widget _buildCategorySalesCard() {
+    return _card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.donut_large_rounded,
+                    color: Color(0xFF10B981),
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Category Sales',
+                        style: GoogleFonts.inter(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.posTextDark,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                      Text(
+                        "Today's revenue contribution",
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_categorySales.data != null && !_categorySales.data!.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      '${_categorySales.data!.categories.length} Categories',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextMedium,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _section<CategorySalesData>(
+              state: _categorySales,
+              onRetry: _loadCategorySales,
+              loadingHeight: 200,
+              isEmpty: (data) => data.isEmpty,
+              emptyBuilder: () => Container(
+                height: 200,
+                alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.donut_small_rounded,
+                        color: AppConstants.posTextLight,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'No Category Sales Yet Today',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Category breakdown updates with completed orders.',
+                      style: GoogleFonts.inter(fontSize: 11, color: AppConstants.posTextLight),
+                    ),
+                  ],
+                ),
+              ),
+              builder: (data) => CategoryDonutChart(data: data.toTopCategories(5)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSecondaryCardStrip(DashboardSummary s, double width) {
+    final top = s.topProduct;
+
+    final cards = <_SummaryCardData>[
       _SummaryCardData(
         label: "Today's Revenue",
         value: _money(s.totalRevenue),
@@ -359,14 +576,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         icon: Icons.account_balance_rounded,
         iconBg: const Color(0xFFECFEFF),
         iconColor: const Color(0xFF0891B2),
-      ),
-      _SummaryCardData(
-        label: 'Avg. Order Value',
-        value: _money(s.avgOrderValue),
-        subtitle: 'Prev: ${_money(s.prevAvgOrderValue)}',
-        icon: Icons.shopping_bag_rounded,
-        iconBg: const Color(0xFFFFFBEB),
-        iconColor: const Color(0xFFD97706),
       ),
       _SummaryCardData(
         label: 'Discounts Given',
@@ -386,18 +595,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         iconColor: const Color(0xFF7C3AED),
       ),
       _SummaryCardData(
-        label: 'Net Sales',
-        value: _money(s.netSales),
-        subtitle: 'After discounts, before tax',
-        icon: Icons.account_balance_wallet_rounded,
-        iconBg: const Color(0xFFECFDF5),
-        iconColor: const Color(0xFF059669),
-        highlighted: true,
-      ),
-      _SummaryCardData(
         label: 'Top Product',
         value: top?.name ?? '—',
-        valueFontSize: 17,
+        valueFontSize: 16,
         subtitle: top != null ? 'Trending #1 today' : 'No sales yet today',
         icon: Icons.star_rounded,
         iconBg: const Color(0xFFFFF7ED),
@@ -413,59 +613,63 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     ].map((data) => _buildSummaryCard(data)).toList();
 
-    // Cards keep a consistent size at every breakpoint by fixing the column
-    // count per width band and letting each tile take an equal share.
     final columns = width >= 1500
         ? 5
         : width >= _bpDesktop
-            ? 4
+            ? 5
             : width >= _bpTablet
                 ? 3
                 : width >= _bpMobile
                     ? 2
                     : 1;
 
-    const gap = 16.0;
+    const gap = 14.0;
     final itemWidth = (width - (gap * (columns - 1))) / columns;
+    const double cardHeight = 138.0;
 
     return Wrap(
       spacing: gap,
       runSpacing: gap,
       children: cards
-          .map((card) => SizedBox(width: itemWidth > 0 ? itemWidth : width, child: card))
+          .map((card) => SizedBox(
+                width: itemWidth > 0 ? itemWidth : width,
+                height: cardHeight,
+                child: card,
+              ))
           .toList(),
     );
   }
 
+
   Widget _buildSummaryCard(_SummaryCardData data) {
     final highlighted = data.highlighted;
-    final labelColor = highlighted ? Colors.white.withValues(alpha: 0.85) : AppConstants.posTextMedium;
-    final valueColor = highlighted ? Colors.white : (data.valueColor ?? AppConstants.posTextDark);
-    final subtitleColor = highlighted
-        ? Colors.white.withValues(alpha: 0.8)
-        : (data.subtitleColor ?? AppConstants.posTextLight);
+    final labelColor = highlighted ? AppConstants.posTextDark : AppConstants.posTextMedium;
+    final valueColor = data.valueColor ?? AppConstants.posTextDark;
+    final subtitleColor = data.subtitleColor ?? (highlighted ? const Color(0xFF047857) : AppConstants.posTextLight);
 
     return Container(
+      height: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: highlighted ? AppConstants.posGreen : Colors.white,
+        color: highlighted ? const Color(0xFFECFDF5) : Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: highlighted ? AppConstants.posGreen : AppConstants.posBorderMedium,
+          color: highlighted ? const Color(0xFF10B981) : AppConstants.posBorderMedium,
+          width: highlighted ? 1.5 : 1.0,
         ),
         boxShadow: [
           BoxShadow(
             color: highlighted
-                ? AppConstants.posGreen.withValues(alpha: 0.25)
+                ? const Color(0xFF10B981).withValues(alpha: 0.12)
                 : Colors.black.withValues(alpha: 0.03),
-            blurRadius: highlighted ? 14 : 6,
+            blurRadius: highlighted ? 8 : 6,
             offset: const Offset(0, 2),
           ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -491,18 +695,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
-                  color: highlighted ? Colors.white.withValues(alpha: 0.22) : data.iconBg,
+                  color: highlighted ? const Color(0xFFD1FAE5) : data.iconBg,
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(
                   data.icon,
                   size: 18,
-                  color: highlighted ? Colors.white : data.iconColor,
+                  color: data.iconColor,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
           Text(
             data.value,
             maxLines: 1,
@@ -514,10 +717,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               letterSpacing: -0.5,
             ),
           ),
-          const SizedBox(height: 6),
           Row(
             children: [
-              if (data.subtitleIcon != null && !highlighted) ...[
+              if (data.subtitleIcon != null) ...[
                 Icon(data.subtitleIcon, size: 13, color: subtitleColor),
                 const SizedBox(width: 3),
               ],
@@ -703,6 +905,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Widget _buildTopProductImage(String? imageUrl) {
+    return CachedUrlImage(
+      imageUrl: imageUrl,
+      fit: BoxFit.cover,
+      fallback: _productPlaceholder(),
+    );
+  }
+
   Widget _buildTopProductRow(TopProduct product) {
     final positive = product.growth >= 0;
 
@@ -715,13 +925,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: SizedBox(
               width: 42,
               height: 42,
-              child: product.imageUrl != null
-                  ? Image.network(
-                      product.imageUrl!,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _productPlaceholder(),
-                    )
-                  : _productPlaceholder(),
+              child: _buildTopProductImage(product.imageUrl),
             ),
           ),
           const SizedBox(width: 12),
@@ -1034,19 +1238,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   IconData _paymentIcon(String method) {
-    switch (method) {
-      case 'Credit Card':
-      case 'Debit Card':
-        return Icons.credit_card_rounded;
-      case 'UPI':
-        return Icons.qr_code_rounded;
-      case 'Wallet':
-        return Icons.account_balance_wallet_rounded;
-      case 'Cash':
-        return Icons.payments_rounded;
-      default:
-        return Icons.receipt_rounded;
+    final lower = method.trim().toLowerCase();
+    if (lower.contains('split')) return Icons.call_split_rounded;
+    if (lower.contains('cash')) return Icons.payments_rounded;
+    if (lower.contains('card') ||
+        lower.contains('credit') ||
+        lower.contains('debit')) {
+      return Icons.credit_card_rounded;
     }
+    if (lower.contains('upi') ||
+        lower.contains('qr') ||
+        lower.contains('gpay') ||
+        lower.contains('phonepe') ||
+        lower.contains('paytm')) {
+      return Icons.qr_code_rounded;
+    }
+    if (lower.contains('wallet')) return Icons.account_balance_wallet_rounded;
+    if (lower.contains('counter')) return Icons.point_of_sale_rounded;
+    return Icons.receipt_rounded;
   }
 
   Widget _statusBadge(String status) {

@@ -1,17 +1,36 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
+import '../services/report_generation_service.dart';
+import '../services/report_print_service.dart';
 import '../widgets/date_range_picker_popup.dart';
+import 'category_analysis_screen.dart';
+import 'product_analysis_screen.dart';
+import 'reports_folder_screen.dart';
+
+enum AnalyticsView {
+  overview,
+  productAnalysis,
+  categoryAnalysis,
+}
 
 class AnalyticsDashboardScreen extends StatefulWidget {
-  const AnalyticsDashboardScreen({super.key});
+  final AnalyticsView initialView;
+
+  const AnalyticsDashboardScreen({
+    super.key,
+    this.initialView = AnalyticsView.overview,
+  });
 
   @override
   State<AnalyticsDashboardScreen> createState() => _AnalyticsDashboardScreenState();
 }
 
 class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
+  late AnalyticsView _currentView;
   bool _isLoading = true;
 
   // Date Range state
@@ -21,9 +40,16 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   // Raw API response data
   Map<String, dynamic>? _stats;
   List<Map<String, dynamic>> _allDailyData = [];
+  Map<String, dynamic> _paymentBreakdown = {};
+  Map<String, dynamic> _orderTypeBreakdown = {};
+  List<dynamic> _productAnalysis = [];
+  List<dynamic> _categoryAnalysis = [];
+
+  // Printing state
+  bool _isPrinting = false;
 
   // Chart windowing state (7-day window)
-  int _windowStartIndex = 0; // index in _allDailyData for start of current 7-day window
+  int _windowStartIndex = 0;
 
   // Tooltip / hover state on chart
   int? _hoveredBarIndex;
@@ -31,12 +57,26 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _currentView = widget.initialView;
+
     // Default to last 7 days ending today
     final now = DateTime.now();
     _endDate = DateTime(now.year, now.month, now.day);
     _startDate = _endDate.subtract(const Duration(days: 6));
 
     _loadAnalytics();
+    ReportGenerationService.instance.addListener(_onReportServiceChange);
+    ReportGenerationService.instance.checkAndResumeActiveJob();
+  }
+
+  @override
+  void dispose() {
+    ReportGenerationService.instance.removeListener(_onReportServiceChange);
+    super.dispose();
+  }
+
+  void _onReportServiceChange() {
+    if (mounted) setState(() {});
   }
 
   String _formatDateForApi(DateTime dt) {
@@ -55,7 +95,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   }
 
   String _formatCurrency(num value) {
-    return '\$${value.toStringAsFixed(2).replaceAllMapped(
+    return '₹${value.toStringAsFixed(2).replaceAllMapped(
       RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
       (Match m) => '${m[1]},',
     )}';
@@ -91,7 +131,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
       // If database has 0 total orders, automatically offer to seed sample data
       if (stats['total_orders'] == 0 && rawDaily.every((d) => (d['revenue'] as num) == 0)) {
-        // Attempt seed data in background so the user gets realistic data
         await AnalyticsService.instance.seedSampleData();
         final reFetch = await AnalyticsService.instance.getAnalytics(
           startDate: sStr,
@@ -103,6 +142,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             _allDailyData = (reFetch['daily_data'] as List<dynamic>? ?? [])
                 .map((item) => Map<String, dynamic>.from(item as Map))
                 .toList();
+            _paymentBreakdown = Map<String, dynamic>.from(
+                reFetch['payment_breakdown'] as Map? ?? {});
+            _orderTypeBreakdown = Map<String, dynamic>.from(
+                reFetch['order_type_breakdown'] as Map? ?? {});
+            _productAnalysis = reFetch['product_analysis'] as List<dynamic>? ?? [];
+            _categoryAnalysis = reFetch['category_analysis'] as List<dynamic>? ?? [];
             _initWindowIndex();
             _isLoading = false;
           });
@@ -113,6 +158,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       setState(() {
         _stats = stats;
         _allDailyData = rawDaily;
+        _paymentBreakdown = Map<String, dynamic>.from(
+            res['payment_breakdown'] as Map? ?? {});
+        _orderTypeBreakdown = Map<String, dynamic>.from(
+            res['order_type_breakdown'] as Map? ?? {});
+        _productAnalysis = res['product_analysis'] as List<dynamic>? ?? [];
+        _categoryAnalysis = res['category_analysis'] as List<dynamic>? ?? [];
         _initWindowIndex();
         _isLoading = false;
       });
@@ -124,13 +175,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
   }
 
   /// Initialize the 7-day window start index.
-  /// REQUIREMENT: "If the selected date range is greater than 7 days (for example, 10, 15, or 30 days),
-  /// initially display the most recent 7-day period within the selected range."
   void _initWindowIndex() {
     if (_allDailyData.length <= 7) {
       _windowStartIndex = 0;
     } else {
-      // Point to the last 7 days of the selected date range
       _windowStartIndex = _allDailyData.length - 7;
     }
   }
@@ -178,89 +226,131 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     }
   }
 
+  void _navigateToView(AnalyticsView view) {
+    setState(() {
+      _currentView = view;
+    });
+  }
+
+  // ── Report Generation & Download ───────────────────────────────
+
+  // ── Report Generation ───────────────────────────────────────────
+
+  Future<void> _generateReport() async {
+    final ok = await ReportGenerationService.instance.startReportGeneration(
+      startDate: _startDate,
+      endDate: _endDate,
+    );
+    if (!ok && mounted && ReportGenerationService.instance.errorMessage != null) {
+      _showSnack(ReportGenerationService.instance.errorMessage!);
+    }
+  }
 
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: const Color(0xFFF8FAFC),
-      child: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildTopHeader(),
-              const SizedBox(height: 24),
-              _buildSummaryCards(),
-              const SizedBox(height: 28),
-              // ── 3 Side-by-Side Cards Layout ────────────────────────
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  if (constraints.maxWidth >= 1050) {
-                    return IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: _buildRevenueAnalysisCard(),
-                          ),
-                          const SizedBox(width: 20),
-                          Expanded(
-                            flex: 1,
-                            child: _buildSalesSummaryCard(),
-                          ),
-                          const SizedBox(width: 20),
-                          Expanded(
-                            flex: 1,
-                            child: _buildProductCategoryCard(),
-                          ),
-                        ],
-                      ),
-                    );
-                  } else if (constraints.maxWidth >= 700) {
-                    return Column(
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: _buildRevenueAnalysisCard(),
-                            ),
-                            const SizedBox(width: 20),
-                            Expanded(
-                              flex: 4,
-                              child: _buildSalesSummaryCard(),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 20),
-                        _buildProductCategoryCard(),
-                      ],
-                    );
-                  } else {
-                    return Column(
-                      children: [
-                        _buildRevenueAnalysisCard(),
-                        const SizedBox(height: 20),
-                        _buildSalesSummaryCard(),
-                        const SizedBox(height: 20),
-                        _buildProductCategoryCard(),
-                      ],
-                    );
-                  }
-                },
-              ),
-            ],
-          ),
-        ),
+  void _openReportsFolder() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => const ReportsFolderScreen(),
       ),
     );
   }
 
-  // â”€â”€ 1. Top Header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  // ── Thermal Print ────────────────────────────────────────────────
+
+  Future<void> _printReport() async {
+    if (_stats == null) {
+      _showSnack('No data to print. Please load analytics first.');
+      return;
+    }
+
+    setState(() => _isPrinting = true);
+
+    try {
+      final result = await ReportPrintService.printReport(
+        stats: _stats!,
+        paymentBreakdown: _paymentBreakdown,
+        orderTypeBreakdown: _orderTypeBreakdown,
+        productAnalysis: _productAnalysis,
+        categoryAnalysis: _categoryAnalysis,
+        startDate: _formatDateForApi(_startDate),
+        endDate: _formatDateForApi(_endDate),
+      );
+
+      if (!mounted) return;
+
+      if (result.success) {
+        final successMsg = result.error != null
+            ? '✅ Report printed to ${result.printerName ?? 'printers'} (Partial failure: ${result.error})'
+            : '✅ Report printed to ${result.printerName ?? 'printers'}';
+        _showSnack(successMsg, isSuccess: true);
+      } else {
+        _showSnack('Print failed: ${result.error ?? 'Unknown error'}');
+      }
+    } catch (e) {
+      if (mounted) _showSnack('Print error: $e');
+    } finally {
+      if (mounted) setState(() => _isPrinting = false);
+    }
+  }
+
+  void _showSnack(String msg, {bool isSuccess = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isSuccess ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    switch (_currentView) {
+      case AnalyticsView.productAnalysis:
+        return ProductAnalysisScreen(
+          initialStartDate: _startDate,
+          initialEndDate: _endDate,
+          onBack: () => _navigateToView(AnalyticsView.overview),
+          onNavigateToCategory: () => _navigateToView(AnalyticsView.categoryAnalysis),
+        );
+      case AnalyticsView.categoryAnalysis:
+        return CategoryAnalysisScreen(
+          initialStartDate: _startDate,
+          initialEndDate: _endDate,
+          onBack: () => _navigateToView(AnalyticsView.overview),
+          onNavigateToProduct: () => _navigateToView(AnalyticsView.productAnalysis),
+        );
+      case AnalyticsView.overview:
+        return Container(
+          color: const Color(0xFFF8FAFC),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(28.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildTopHeader(),
+                  const SizedBox(height: 20),
+                  _buildTabBar(),
+                  const SizedBox(height: 24),
+                  _buildSummaryCards(),
+                  const SizedBox(height: 28),
+                  _buildOverviewLayout(),
+                  const SizedBox(height: 28),
+                  _buildBreakdownRow(),
+                ],
+              ),
+            ),
+          ),
+        );
+    }
+  }
+
+  // ── 1. Top Header ────────────────────────────────────────────────
   Widget _buildTopHeader() {
     final rangeText = '${_formatDateForDisplay(_startDate)} - ${_formatDateForDisplay(_endDate)}';
 
@@ -268,30 +358,36 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Analytics Dashboard',
-              style: GoogleFonts.inter(
-                fontSize: 26,
-                fontWeight: FontWeight.w800,
-                color: const Color(0xFF0F172A),
-                letterSpacing: -0.5,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Analytics Dashboard',
+                style: GoogleFonts.inter(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF0F172A),
+                  letterSpacing: -0.5,
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              "Monitor your restaurant's performance and growth metrics.",
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                color: const Color(0xFF64748B),
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-          ],
+              // const SizedBox(height: 4),
+              // Text(
+              //   "Monitor your restaurant's performance and growth metrics.",
+              //   maxLines: 1,
+              //   overflow: TextOverflow.ellipsis,
+              //   style: GoogleFonts.inter(
+              //     fontSize: 14,
+              //     color: const Color(0xFF64748B),
+              //     fontWeight: FontWeight.w400,
+              //   ),
+              // ),
+            ],
+          ),
         ),
+        const SizedBox(width: 16),
         Row(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             // Date Range Display Container
@@ -376,11 +472,196 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             ),
           ],
         ),
+        const SizedBox(width: 8),
+        // ── Browse PDF Button (Always Available) ──
+        SizedBox(
+          height: 46,
+          child: OutlinedButton.icon(
+            onPressed: _openReportsFolder,
+            icon: const Icon(Icons.folder_open_rounded, size: 18, color: Color(0xFF059669)),
+            label: Text(
+              'Browse PDF',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: const Color(0xFF0F172A),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Color(0xFFCBD5E1)),
+              backgroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        // ── Generate Report Button (always visible) ──
+        SizedBox(
+          height: 46,
+          child: ElevatedButton.icon(
+            onPressed: ReportGenerationService.instance.isBusy
+                ? null
+                : _generateReport,
+            icon: ReportGenerationService.instance.isBusy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(
+                    Icons.picture_as_pdf_outlined,
+                    size: 18,
+                  ),
+            label: Text(
+              ReportGenerationService.instance.displayProgressText,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF6366F1),
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFF6366F1).withValues(alpha: 0.7),
+              disabledForegroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        // ── Print Report Button ──
+        SizedBox(
+          height: 46,
+          child: ElevatedButton.icon(
+            onPressed: (_isPrinting || _isLoading) ? null : _printReport,
+            icon: _isPrinting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.print_outlined, size: 18),
+            label: Text(
+              _isPrinting ? 'Printing...' : 'Print Report',
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0EA5E9),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
 
-  // â”€â”€ 2. Summary Cards Row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Tab Bar Selector ─────────────────────────────────────────────
+  Widget _buildTabBar() {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEEF2F6),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildTabButton(
+            label: 'Overview',
+            icon: Icons.dashboard_outlined,
+            isSelected: _currentView == AnalyticsView.overview,
+            onTap: () => _navigateToView(AnalyticsView.overview),
+          ),
+          const SizedBox(width: 4),
+          _buildTabButton(
+            label: 'Product Analysis',
+            icon: Icons.inventory_2_outlined,
+            isSelected: _currentView == AnalyticsView.productAnalysis,
+            onTap: () => _navigateToView(AnalyticsView.productAnalysis),
+          ),
+          const SizedBox(width: 4),
+          _buildTabButton(
+            label: 'Category Analysis',
+            icon: Icons.grid_view_rounded,
+            isSelected: _currentView == AnalyticsView.categoryAnalysis,
+            onTap: () => _navigateToView(AnalyticsView.categoryAnalysis),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabButton({
+    required String label,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.06),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : [],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: isSelected ? const Color(0xFF10B981) : const Color(0xFF64748B),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                color: isSelected ? const Color(0xFF0F172A) : const Color(0xFF64748B),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Overview Summary Cards Row ───────────────────────────────────
   Widget _buildSummaryCards() {
     final totalOrders = _stats?['total_orders'] ?? 0;
     final completed = _stats?['completed_orders'] ?? 0;
@@ -553,14 +834,74 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     );
   }
 
-  // â”€â”€ 3. Revenue Analysis Card (Chart) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Overview Layout: 3 Cards Side-by-Side ─────────────────────────
+  Widget _buildOverviewLayout() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 1050) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: _buildRevenueAnalysisCard(),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  flex: 1,
+                  child: _buildSalesSummaryCard(),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  flex: 1,
+                  child: _buildProductCategoryCard(),
+                ),
+              ],
+            ),
+          );
+        } else if (constraints.maxWidth >= 700) {
+          return Column(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 6,
+                    child: _buildRevenueAnalysisCard(),
+                  ),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    flex: 4,
+                    child: _buildSalesSummaryCard(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              _buildProductCategoryCard(),
+            ],
+          );
+        } else {
+          return Column(
+            children: [
+              _buildRevenueAnalysisCard(),
+              const SizedBox(height: 20),
+              _buildSalesSummaryCard(),
+              const SizedBox(height: 20),
+              _buildProductCategoryCard(),
+            ],
+          );
+        }
+      },
+    );
+  }
+
+  // ── Revenue Analysis Card (Chart) ─────────────────────────────────
   Widget _buildRevenueAnalysisCard() {
     final totalRevenue = (_stats?['net_sales'] as num?)?.toDouble() ?? (_stats?['total_revenue'] as num?)?.toDouble() ?? 0.0;
     final revenueGrowth = (_stats?['revenue_growth'] as num?)?.toDouble() ?? 0.0;
 
-    // Slice current 7-day window from _allDailyData
     final visibleWindow = _getVisible7DayWindow();
-
     final canPrev = _windowStartIndex > 0;
     final canNext = _windowStartIndex + 7 < _allDailyData.length;
 
@@ -586,7 +927,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header Row with Title & Segment Toggle
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -616,7 +956,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   ),
                 ],
               ),
-              // Weekly Badge (only 'Weekly' option)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                 decoration: BoxDecoration(
@@ -635,7 +974,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             ],
           ),
           const SizedBox(height: 20),
-          // Sub-Header Metrics: NET SALES REVENUE & 7-Day Window Navigation
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -691,10 +1029,8 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                   ),
                 ],
               ),
-              // Navigation Buttons (◀ Previous and Next ▶)
               Row(
                 children: [
-                  // Window Pagination Info & Buttons
                   if (_allDailyData.length > 7) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -713,7 +1049,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     ),
                     const SizedBox(width: 8),
                   ],
-                  // Previous Button â—€
                   IconButton(
                     onPressed: canPrev ? _prevWindow : null,
                     tooltip: 'Previous 7 days',
@@ -729,7 +1064,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  // Next Button â–¶
                   IconButton(
                     onPressed: canNext ? _nextWindow : null,
                     tooltip: 'Next 7 days',
@@ -739,7 +1073,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                       color: canNext ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
                     ),
                     style: IconButton.styleFrom(
-                      backgroundColor: canNext ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
+                      backgroundColor: canPrev ? const Color(0xFFF1F5F9) : const Color(0xFFF8FAFC),
                       padding: const EdgeInsets.all(8),
                       minimumSize: const Size(36, 36),
                     ),
@@ -749,17 +1083,14 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             ],
           ),
           const SizedBox(height: 28),
-          // Bar Chart rendering 7 days at a time
           _build7DayBarChart(visibleWindow),
         ],
       ),
     );
   }
 
-  /// Get exact 7-day slice from _allDailyData starting at _windowStartIndex
   List<Map<String, dynamic>> _getVisible7DayWindow() {
     if (_allDailyData.isEmpty) {
-      // Dummy 7 days fallback for immediate rendering
       const days = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
       return List.generate(
         7,
@@ -776,12 +1107,11 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     final end = (_windowStartIndex + 7).clamp(0, _allDailyData.length);
     final slice = _allDailyData.sublist(_windowStartIndex, end);
 
-    // If slice has fewer than 7 days (e.g. user selected 3 days), pad to 7 days for uniform layout
     while (slice.length < 7) {
       slice.add({
         'date': '',
-        'day': 'â€”',
-        'formatted_date': 'â€”',
+        'day': '—',
+        'formatted_date': '—',
         'revenue': 0.0,
         'total_orders': 0,
       });
@@ -790,7 +1120,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     return slice;
   }
 
-  // â”€â”€ 4. 7-Day Bar Chart Widget â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   Widget _build7DayBarChart(List<Map<String, dynamic>> windowData) {
     if (_isLoading) {
       return SizedBox(
@@ -811,13 +1140,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       );
     }
 
-    // Determine max revenue among the 7 visible days for proper height scaling
     double maxRevenue = 0.0;
     for (final d in windowData) {
       final rev = (d['revenue'] as num?)?.toDouble() ?? 0.0;
       if (rev > maxRevenue) maxRevenue = rev;
     }
-    if (maxRevenue == 0) maxRevenue = 1000.0; // fallback scaling
+    if (maxRevenue == 0) maxRevenue = 1000.0;
 
     return SizedBox(
       height: 280,
@@ -826,25 +1154,22 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           Expanded(
             child: Stack(
               children: [
-                // Background Horizontal Grid Lines
                 Column(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: List.generate(4, (index) {
-                    return Divider(
-                      color: const Color(0xFFF1F5F9),
+                    return const Divider(
+                      color: Color(0xFFF1F5F9),
                       thickness: 1.2,
                       height: 1,
                     );
                   }),
                 ),
-                // 7 Bar Columns
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: List.generate(7, (i) {
                     final dayObj = windowData[i];
                     final rev = (dayObj['revenue'] as num?)?.toDouble() ?? 0.0;
                     final totalOrders = dayObj['total_orders'] ?? 0;
-                    final dayAbbr = dayObj['day'] ?? '';
                     final dateLabel = dayObj['formatted_date'] ?? '';
 
                     final heightFactor = (rev / maxRevenue).clamp(0.05, 1.0);
@@ -864,7 +1189,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                             alignment: Alignment.bottomCenter,
                             clipBehavior: Clip.none,
                             children: [
-                              // Hover Tooltip Popover
                               if (isHovered && rev > 0)
                                 Positioned(
                                   bottom: (200 * heightFactor) + 10,
@@ -912,7 +1236,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                                     ),
                                   ),
                                 ),
-                              // Bar Container
                               Align(
                                 alignment: Alignment.bottomCenter,
                                 child: Container(
@@ -948,7 +1271,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          // X-Axis Labels (MON, TUE, WED...)
           Row(
             children: List.generate(7, (i) {
               final dayObj = windowData[i];
@@ -973,7 +1295,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
     );
   }
 
-  // ── Product & Category Analysis Card (stub) ──────────────────────
+  // ── Product & Category Card ──────────────────────────────────────
   Widget _buildProductCategoryCard() {
     return Container(
       padding: const EdgeInsets.all(24),
@@ -996,7 +1318,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Card header row
               Row(
                 children: [
                   Container(
@@ -1041,7 +1362,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               const SizedBox(height: 16),
               const Divider(height: 1, color: Color(0xFFF1F5F9)),
               const SizedBox(height: 18),
-              // Indicator 1
               Row(
                 children: [
                   Container(
@@ -1072,7 +1392,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                 ],
               ),
               const SizedBox(height: 14),
-              // Indicator 2
               Row(
                 children: [
                   Container(
@@ -1104,13 +1423,12 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 20),
           // View Analysis button
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: () {
-                // Placeholder button for future detail implementation
-              },
+              onPressed: () => _navigateToView(AnalyticsView.productAnalysis),
               icon: const Icon(Icons.auto_graph_rounded, size: 16, color: Colors.white),
               label: Text(
                 'View Analysis',
@@ -1164,7 +1482,6 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Card header
               Row(
                 children: [
                   Container(
@@ -1240,9 +1557,9 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
               ),
             ],
           ),
-          // Net Sales row (highlighted at bottom)
           Column(
             children: [
+              const SizedBox(height: 16),
               const Divider(height: 1, color: Color(0xFFF1F5F9)),
               const SizedBox(height: 14),
               Container(
@@ -1354,6 +1671,321 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
                 ),
               ),
       ],
+    );
+  }
+  // ── Breakdown Row: Payment Method + Order Type ────────────────────
+  Widget _buildBreakdownRow() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 700) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _buildPaymentBreakdownCard()),
+                const SizedBox(width: 20),
+                Expanded(child: _buildOrderTypeBreakdownCard()),
+              ],
+            ),
+          );
+        }
+        return Column(
+          children: [
+            _buildPaymentBreakdownCard(),
+            const SizedBox(height: 20),
+            _buildOrderTypeBreakdownCard(),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPaymentBreakdownCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.payment_outlined,
+                    color: Color(0xFF10B981), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Payment Method Breakdown',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          if (_isLoading)
+            ..._buildShimmerRows(3)
+          else if (_paymentBreakdown.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'No payment data for selected range',
+                  style: GoogleFonts.inter(
+                      fontSize: 13, color: const Color(0xFF94A3B8)),
+                ),
+              ),
+            )
+          else
+            ..._paymentBreakdown.entries.map((entry) {
+              final data = entry.value is Map
+                  ? entry.value as Map<String, dynamic>
+                  : <String, dynamic>{};
+              final amount =
+                  (data['total_amount'] as num?)?.toDouble() ?? 0.0;
+              final count =
+                  (data['transaction_count'] as num?)?.toInt() ?? 0;
+
+              // Color mapping for common and custom payment methods
+              final lowerKey = entry.key.trim().toLowerCase();
+              Color color = const Color(0xFF64748B);
+              if (lowerKey.contains('cash')) {
+                color = const Color(0xFF10B981);
+              } else if (lowerKey.contains('card')) {
+                color = const Color(0xFF3B82F6);
+              } else if (lowerKey.contains('upi') ||
+                  lowerKey.contains('qr') ||
+                  lowerKey.contains('gpay') ||
+                  lowerKey.contains('phonepe')) {
+                color = const Color(0xFF8B5CF6);
+              } else if (lowerKey.contains('wallet')) {
+                color = const Color(0xFFF59E0B);
+              }
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        entry.key,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '$count txns',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      _formatCurrency(amount),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderTypeBreakdownCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF1F5F9)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEFF6FF),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.restaurant_menu_outlined,
+                    color: Color(0xFF3B82F6), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Order Type Breakdown',
+                style: GoogleFonts.inter(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          if (_isLoading)
+            ..._buildShimmerRows(2)
+          else if (_orderTypeBreakdown.isEmpty)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'No order type data for selected range',
+                  style: GoogleFonts.inter(
+                      fontSize: 13, color: const Color(0xFF94A3B8)),
+                ),
+              ),
+            )
+          else
+            ..._orderTypeBreakdown.entries.map((entry) {
+              final data = entry.value is Map
+                  ? entry.value as Map<String, dynamic>
+                  : <String, dynamic>{};
+              final revenue =
+                  (data['revenue'] as num?)?.toDouble() ?? 0.0;
+              final count =
+                  (data['order_count'] as num?)?.toInt() ?? 0;
+
+              final label = entry.key == 'DineIn'
+                  ? 'Dine-In'
+                  : entry.key == 'QuickSale'
+                      ? 'Quick Sale'
+                      : entry.key;
+
+              final colorMap = {
+                'DineIn': const Color(0xFF6366F1),
+                'QuickSale': const Color(0xFFF59E0B),
+              };
+              final color =
+                  colorMap[entry.key] ?? const Color(0xFF64748B);
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '$count orders',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      _formatCurrency(revenue),
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildShimmerRows(int count) {
+    return List.generate(
+      count,
+      (i) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Container(
+          height: 20,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(6),
+          ),
+        ),
+      ),
     );
   }
 }

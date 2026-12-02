@@ -22,16 +22,19 @@ Map<String, dynamic> printerRow({
   bool enabled = true,
   bool order = true,
   bool kitchen = true,
+  bool reports = false,
+  String connectionType = 'usb',
 }) =>
     {
       'id': id,
       'printer_name': name,
-      'connection_type': 'usb',
+      'connection_type': connectionType,
       'paper_size': 'mm80',
       'is_default': 0,
       'is_enabled': enabled ? 1 : 0,
       'order_receipt_enabled': order ? 1 : 0,
       'kitchen_receipt_enabled': kitchen ? 1 : 0,
+      'print_reports': reports ? 1 : 0,
     };
 
 void seed(List<Map<String, dynamic>> rows) {
@@ -86,6 +89,34 @@ void main() {
       expect(find.text('ORDER ON'), findsOneWidget);
       expect(find.text('KITCHEN ON'), findsOneWidget);
       expect(find.textContaining('Prints: Order Receipt'), findsOneWidget);
+    });
+
+    testWidgets('draws Print Reports toggle and reflects report setting in summary', (tester) async {
+      seed([
+        printerRow(id: 1, name: 'Counter USB', reports: true),
+        printerRow(id: 2, name: 'Kitchen USB', reports: false),
+      ]);
+      await pumpScreen(tester);
+
+      expect(find.text('REPORTS ON'), findsOneWidget);
+      expect(find.text('REPORTS OFF'), findsOneWidget);
+      expect(find.textContaining('Reports'), findsOneWidget);
+    });
+
+    testWidgets('toggling Print Reports switches state', (tester) async {
+      seed([printerRow(id: 1, name: 'Counter', reports: false)]);
+      await pumpScreen(tester);
+
+      expect(find.text('REPORTS OFF'), findsOneWidget);
+      final switches = switchesFor(tester, 'Counter');
+      // switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports
+      expect(switches.length, 4);
+      expect(switches[3].value, isFalse);
+
+      await tester.tap(find.byWidget(switches[3]));
+      await tester.pumpAndSettle();
+
+      expect(find.text('REPORTS ON'), findsOneWidget);
     });
 
     testWidgets('an off toggle reads OFF, not merely unlit', (tester) async {
@@ -197,6 +228,34 @@ void main() {
 
       expect(find.text('KITCHEN OFF'), findsOneWidget);
       expect(find.textContaining('Prints: Order Receipt'), findsOneWidget);
+    });
+
+    testWidgets('draws Print Reports toggle and reflects report setting in summary', (tester) async {
+      seed([
+        printerRow(id: 1, name: 'Counter USB', reports: true),
+        printerRow(id: 2, name: 'Kitchen USB', reports: false),
+      ]);
+      await pumpScreen(tester);
+
+      expect(find.text('REPORTS ON'), findsOneWidget);
+      expect(find.text('REPORTS OFF'), findsOneWidget);
+      expect(find.textContaining('Reports'), findsOneWidget);
+    });
+
+    testWidgets('toggling Print Reports switches state', (tester) async {
+      seed([printerRow(id: 1, name: 'Counter', reports: false)]);
+      await pumpScreen(tester);
+
+      expect(find.text('REPORTS OFF'), findsOneWidget);
+      final switches = switchesFor(tester, 'Counter');
+      // switches: [0] Active, [1] Order, [2] Kitchen, [3] Reports
+      expect(switches.length, 4);
+      expect(switches[3].value, isFalse);
+
+      await tester.tap(find.byWidget(switches[3]));
+      await tester.pumpAndSettle();
+
+      expect(find.text('REPORTS ON'), findsOneWidget);
     });
 
     testWidgets('an inactive printer can still be configured', (tester) async {

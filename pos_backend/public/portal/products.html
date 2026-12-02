@@ -14,7 +14,7 @@
       <div class="page-head">
         <div>
           <h2>Product Inventory</h2>
-          <p>Normal, combo and modifier products. Everything added here is on the POS menu immediately.</p>
+          <p>Products and combo products. Assign modifiers centrally under Modifier Sets.</p>
         </div>
         <div class="head-actions">
           <button class="btn btn-secondary" id="bulk-btn">
@@ -39,20 +39,27 @@
           <div class="label">Combo</div>
           <div class="value" id="stat-combo">—</div>
         </div>
-        <div class="stat">
-          <div class="label">Modifier</div>
-          <div class="value" id="stat-modifier">—</div>
-        </div>
       </div>
 
       <div class="card">
         <div class="card-head">
-          <h3>All Products</h3>
-          <div class="search-box">
-            <input type="text" id="search" placeholder="Search name, SKU or brand…" />
+          <div style="display:flex;align-items:center;gap:12px;">
+            <h3>Products</h3>
+            <span class="badge badge-primary" id="selected-category-badge" style="display:none;"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="category-filter-box">
+              <select id="category-filter" style="padding:7px 12px;border-radius:8px;border:1px solid var(--border-soft);font-size:13px;font-weight:600;color:var(--text-dark);background:var(--bg-card);cursor:pointer;">
+                <option value="">All Categories</option>
+              </select>
+            </div>
+            <div class="search-box">
+              <input type="text" id="search" placeholder="Search name, SKU or brand…" />
+            </div>
           </div>
         </div>
         <div id="table-host"></div>
+        <div id="pagination-host"></div>
       </div>
     </main>
   </div>
@@ -141,6 +148,25 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-secondary" id="bulk-cancel">Close</button>
         <button type="button" class="btn btn-primary" id="bulk-upload">Upload Products</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Validation Error Popup -->
+  <div class="modal-backdrop" id="bulk-validation-modal">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-head">
+        <h3 id="bulk-validation-title">Validation Errors</h3>
+        <button class="modal-close" id="bulk-validation-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-med);margin-bottom:12px;">
+          Fix the following issues before uploading. Nothing has been sent yet.
+        </p>
+        <div class="validation-modal-list" id="bulk-validation-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" id="bulk-validation-ok">Close</button>
       </div>
     </div>
   </div>

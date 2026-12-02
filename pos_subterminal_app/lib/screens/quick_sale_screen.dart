@@ -36,6 +36,14 @@ class _QuickSaleScreenState extends State<QuickSaleScreen> {
             orderStatus: PosService.statusPending,
             customerName: customer,
           ),
+          onSubmitWithPricing: (items, customer, pricing) =>
+              PosService.instance.placeOrder(
+            items: items,
+            orderType: PosService.typeQuickSale,
+            orderStatus: PosService.statusPending,
+            customerName: customer,
+            pricingBreakdown: pricing,
+          ),
         ),
       ),
     );

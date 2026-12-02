@@ -10,8 +10,9 @@
  * status — those remain the POS cashier's responsibility.
  */
 
-const db               = require('../config/db');
-const { emitToBusiness } = require('../socket');
+const db = require('../config/db');
+const { emitToBusiness, emitToTable } = require('../socket');
+const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -51,19 +52,75 @@ async function createTicketForOrder({
   orderNumber,
   orderType,
   businessId,
-  tableId    = null,
-  tableName  = null,
+  tableId = null,
+  tableName = null,
   customerName = null,
-  items      = [],
+  items = [],
 }) {
   try {
-    const itemsJson = JSON.stringify(items || []);
+    // Always use the complete accumulated item list for the order so the
+    // Kitchen In Mode screen displays all dishes ordered across all rounds.
+    let fullItems = items || [];
+    if (orderId) {
+      try {
+        const [orderItemRows] = await db.execute(
+          `SELECT id, product_id, product_name, quantity, price, total,
+                  product_type, base_price, modifiers_total, combo_items_json
+             FROM order_items
+            WHERE order_id = ?
+            ORDER BY id ASC`,
+          [orderId]
+        );
+        if (orderItemRows && orderItemRows.length > 0) {
+          await attachOrderItemModifiersAndCombos(db, orderItemRows);
+          fullItems = orderItemRows.map((row) => {
+            const copy = { ...row };
+            delete copy.combo_items_json;
+            return copy;
+          });
+        } else if (orderItemRows && orderItemRows.length === 0 && (!items || items.length === 0)) {
+          fullItems = [];
+        }
+      } catch (dbErr) {
+        console.warn('createTicketForOrder fetch order_items warning:', dbErr.message);
+      }
+    }
 
     // Check if a ticket already exists for this order
     const [existing] = await db.execute(
       'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
       [orderId]
     );
+
+    // If all items have been removed/voided from the order, close the kitchen ticket and remove it from KDS
+    if (!fullItems || fullItems.length === 0) {
+      if (existing.length > 0) {
+        const ticketId = existing[0].id;
+        await db.execute(
+          "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed', items = '[]', updated_at = NOW() WHERE id = ?",
+          [ticketId]
+        );
+        const closedPayload = {
+          ticket_id: ticketId,
+          order_id: orderId,
+          order_number: orderNumber,
+          order_type: orderType,
+          business_id: businessId,
+          table_id: tableId,
+          table_name: tableName,
+          customer_name: customerName,
+          kitchen_ticket_status: 'Closed',
+          is_voided: true,
+        };
+        emitToBusiness(businessId, 'kitchen_ticket_closed', closedPayload);
+        if (tableId) {
+          emitToTable(tableId, 'kitchen_ticket_closed', closedPayload);
+        }
+      }
+      return;
+    }
+
+    const itemsJson = JSON.stringify(fullItems || []);
 
     let ticketId = null;
 
@@ -84,7 +141,7 @@ async function createTicketForOrder({
           itemsJson,
           safeStr(orderNumber),
           orderType,
-          tableId   ? safeInt(tableId)   : null,
+          tableId ? safeInt(tableId) : null,
           tableName ? safeStr(tableName) : null,
           customerName ? safeStr(customerName) : null,
           ticketId,
@@ -107,7 +164,7 @@ async function createTicketForOrder({
           safeStr(orderNumber),
           orderType,
           safeStr(businessId),
-          tableId   ? safeInt(tableId)   : null,
+          tableId ? safeInt(tableId) : null,
           tableName ? safeStr(tableName) : null,
           customerName ? safeStr(customerName) : null,
           itemsJson,
@@ -117,20 +174,23 @@ async function createTicketForOrder({
     }
 
     const payload = {
-      ticket_id:             ticketId,
-      order_id:              orderId,
-      order_number:          orderNumber,
-      order_type:            orderType,
-      business_id:           businessId,
-      table_id:              tableId,
-      table_name:            tableName,
-      customer_name:         customerName,
+      ticket_id: ticketId,
+      order_id: orderId,
+      order_number: orderNumber,
+      order_type: orderType,
+      business_id: businessId,
+      table_id: tableId,
+      table_name: tableName,
+      customer_name: customerName,
       kitchen_ticket_status: 'KitchenIn',
-      items:                 items || [],
+      items: fullItems || [],
     };
 
     emitToBusiness(businessId, 'kitchen_ticket_created', payload);
     emitToBusiness(businessId, 'kitchen_ticket_updated', payload);
+    if (tableId) {
+      emitToTable(tableId, 'kitchen_ticket_updated', payload);
+    }
   } catch (err) {
     console.error('createTicketForOrder failed (non-fatal):', err.message);
   }
@@ -148,13 +208,22 @@ async function createTicketForOrder({
  */
 async function getKitchenTickets(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const { status = '', order_type = '' } = req.query;
 
     const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
-    const VALID_TYPES           = ['DineIn', 'QuickSale'];
+    const VALID_TYPES = ['DineIn', 'QuickSale'];
 
-    const where  = ['kt.kitchen_ticket_status <> \'Closed\''];
-    const params = [];
+    const where = [
+      'kt.business_id = ?',
+      'kt.kitchen_ticket_status <> \'Closed\'',
+      'o.order_status NOT IN (\'Cancelled\', \'Canceled\')',
+    ];
+    const params = [businessId];
 
     if (status && VALID_TICKET_STATUSES.includes(status)) {
       where.push('kt.kitchen_ticket_status = ?');
@@ -169,16 +238,17 @@ async function getKitchenTickets(req, res) {
     const whereStr = where.length ? ' WHERE ' + where.join(' AND ') : '';
 
     // Fetch tickets joined with order grand_total for the card footer
+    const queryParams = [businessId, businessId, ...params];
     const [tickets] = await db.execute(
       `SELECT
          kt.id                    AS ticket_id,
          kt.order_id,
-         kt.order_number,
-         kt.order_type,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
          kt.business_id,
-         kt.table_id,
-         kt.table_name,
-         kt.customer_name,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name,
          kt.kitchen_ticket_status,
          kt.items                 AS ticket_items,
          kt.created_at,
@@ -188,10 +258,22 @@ async function getKitchenTickets(req, res) {
          o.terminal_name,
          o.order_status           AS pos_order_status
        FROM kitchen_tickets kt
-       JOIN orders o ON o.id = kt.order_id
+       JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id,
+                grand_total, subtotal, terminal_name, order_status
+           FROM orders
+          WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id,
+                t.grand_total, t.subtotal, t.terminal_name, t.order_status
+           FROM transactions t
+          WHERE t.business_id = ?
+            AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        ${whereStr}
        ORDER BY kt.created_at ASC`,
-      params
+      queryParams
     );
 
     // Attach items to each ticket
@@ -208,12 +290,58 @@ async function getKitchenTickets(req, res) {
       }
       if (!Array.isArray(itemsList) || itemsList.length === 0) {
         const [orderItems] = await db.execute(
-          'SELECT * FROM order_items WHERE order_id = ?',
+          'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
           [ticket.order_id]
         );
         itemsList = orderItems;
       }
+      if (Array.isArray(itemsList) && itemsList.length > 0) {
+        await attachOrderItemModifiersAndCombos(db, itemsList);
+      }
       ticket.items = itemsList;
+    }
+
+    // ── Attach void_items from kitchen_print_batches ──────────
+    const orderIds = tickets.map((t) => t.order_id).filter(Boolean);
+    if (orderIds.length > 0) {
+      const [batches] = await db.query(
+        `SELECT order_id, payload FROM kitchen_print_batches WHERE order_id IN (?) AND status = 'Printed' ORDER BY id ASC`,
+        [orderIds]
+      );
+
+      const voidByOrder = new Map();
+      for (const batch of batches) {
+        try {
+          const parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+          if (parsed && Array.isArray(parsed.void_items) && parsed.void_items.length > 0) {
+            const list = voidByOrder.get(batch.order_id) || [];
+            for (const vi of parsed.void_items) {
+              const qty = parseInt(vi.quantity, 10) || 0;
+              if (qty <= 0) continue;
+              const existing = list.find((item) =>
+                (item.item_key && vi.item_key && item.item_key === vi.item_key) ||
+                (item.product_name === vi.product_name && Number(item.price) === Number(vi.price))
+              );
+              if (existing) {
+                existing.quantity += qty;
+              } else {
+                list.push({
+                  item_key: vi.item_key || null,
+                  product_id: vi.product_id == null ? null : parseInt(vi.product_id, 10),
+                  product_name: vi.product_name,
+                  price: Number(vi.price) || 0,
+                  quantity: qty,
+                });
+              }
+            }
+            voidByOrder.set(batch.order_id, list);
+          }
+        } catch (_) { }
+      }
+
+      for (const ticket of tickets) {
+        ticket.void_items = voidByOrder.get(ticket.order_id) || [];
+      }
     }
 
     return res.status(200).json({ success: true, tickets });
@@ -232,14 +360,38 @@ async function getKitchenTickets(req, res) {
  */
 async function markTicketReady(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const ticketId = safeInt(req.params.id);
     if (!ticketId) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
-      [ticketId]
+      `SELECT
+         kt.id,
+         kt.order_id,
+         kt.business_id,
+         kt.kitchen_ticket_status,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
+       FROM kitchen_tickets kt
+       LEFT JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id
+           FROM orders WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+           FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
+       WHERE kt.id = ? AND kt.business_id = ?`,
+      [businessId, businessId, ticketId, businessId]
     );
 
     if (rows.length === 0) {
@@ -253,20 +405,33 @@ async function markTicketReady(req, res) {
     }
 
     await db.execute(
-      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Ready' WHERE id = ?",
-      [ticketId]
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Ready' WHERE id = ? AND business_id = ?",
+      [ticketId, businessId]
     );
 
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', {
-      ticket_id:             ticketId,
-      order_id:              ticket.order_id,
+    const readyPayload = {
+      ticket_id: ticketId,
+      order_id: ticket.order_id,
+      order_number: ticket.order_number,
+      order_type: ticket.order_type,
+      business_id: ticket.business_id,
+      table_id: ticket.table_id,
+      table_name: ticket.table_name,
+      customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Ready',
-    });
+    };
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
+
+    // Notify patron's Smart Ordering device that food is ready.
+    // Non-fatal no-op when Delivery module is off or table has no patron connected.
+    if (ticket.table_id) {
+      emitToTable(ticket.table_id, 'kitchen_ticket_ready', readyPayload);
+    }
 
     return res.status(200).json({
-      success:               true,
-      message:               'Ticket marked as ready.',
-      ticket_id:             ticketId,
+      success: true,
+      message: 'Ticket marked as ready.',
+      ticket_id: ticketId,
       kitchen_ticket_status: 'Ready',
     });
   } catch (error) {
@@ -284,14 +449,38 @@ async function markTicketReady(req, res) {
  */
 async function closeTicket(req, res) {
   try {
+    const businessId = req.businessId || (req.user && req.user.business_id) || req.query.business_id || req.body?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const ticketId = safeInt(req.params.id);
     if (!ticketId) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
     }
 
     const [rows] = await db.execute(
-      'SELECT id, order_id, business_id, kitchen_ticket_status FROM kitchen_tickets WHERE id = ?',
-      [ticketId]
+      `SELECT
+         kt.id,
+         kt.order_id,
+         kt.business_id,
+         kt.kitchen_ticket_status,
+         COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
+         COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
+         COALESCE(kt.table_id, o.table_id)                                  AS table_id,
+         COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
+         COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
+       FROM kitchen_tickets kt
+       LEFT JOIN (
+         SELECT id, order_number, order_type, table_id, table_name, customer_id
+           FROM orders WHERE business_id = ?
+         UNION ALL
+         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+           FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
+       LEFT JOIN customers c ON c.id = o.customer_id
+       WHERE kt.id = ? AND kt.business_id = ?`,
+      [businessId, businessId, ticketId, businessId]
     );
 
     if (rows.length === 0) {
@@ -303,28 +492,40 @@ async function closeTicket(req, res) {
     if (ticket.kitchen_ticket_status === 'Closed') {
       // Idempotent — already closed is fine
       return res.status(200).json({
-        success:               true,
-        message:               'Ticket was already closed.',
-        ticket_id:             ticketId,
+        success: true,
+        message: 'Ticket was already closed.',
+        ticket_id: ticketId,
         kitchen_ticket_status: 'Closed',
       });
     }
 
     await db.execute(
-      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed' WHERE id = ?",
-      [ticketId]
+      "UPDATE kitchen_tickets SET kitchen_ticket_status = 'Closed' WHERE id = ? AND business_id = ?",
+      [ticketId, businessId]
     );
 
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', {
-      ticket_id:             ticketId,
-      order_id:              ticket.order_id,
+    const closedPayload = {
+      ticket_id: ticketId,
+      order_id: ticket.order_id,
+      order_number: ticket.order_number,
+      order_type: ticket.order_type,
+      business_id: ticket.business_id,
+      table_id: ticket.table_id,
+      table_name: ticket.table_name,
+      customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Closed',
-    });
+    };
+    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);
+
+    // Notify patron's Smart Ordering device that the ticket is closed.
+    if (ticket.table_id) {
+      emitToTable(ticket.table_id, 'kitchen_ticket_closed', closedPayload);
+    }
 
     return res.status(200).json({
-      success:               true,
-      message:               'Ticket closed.',
-      ticket_id:             ticketId,
+      success: true,
+      message: 'Ticket closed.',
+      ticket_id: ticketId,
       kitchen_ticket_status: 'Closed',
     });
   } catch (error) {

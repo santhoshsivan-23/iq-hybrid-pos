@@ -21,6 +21,23 @@ const { toDateString, isExpired, daysRemaining } = require('../utils/license');
 async function findLicenseHolder(businessId) {
   if (!businessId) return null;
 
+  try {
+    const [bizRows] = await db.execute(
+      `SELECT b.id, b.business_id, b.customer_id, b.company_name, b.owner_name,
+              COALESCE(u.username, b.owner_name) AS username,
+              b.email, b.phone, b.expiration_date, b.renewal_status
+         FROM businesses b
+         LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
+        WHERE b.business_id = ?
+        LIMIT 1`,
+      [businessId]
+    );
+
+    if (bizRows.length > 0) {
+      return bizRows[0];
+    }
+  } catch (_) {}
+
   const [rows] = await db.execute(
     `SELECT id, business_id, customer_id, company_name, owner_name, username,
             email, phone, expiration_date, renewal_status
@@ -73,6 +90,14 @@ async function syncApprovedRenewal(holder) {
     }
     return null;
   }
+
+  // Update businesses base table
+  try {
+    await db.execute(
+      "UPDATE businesses SET expiration_date = ?, renewal_status = 'None' WHERE business_id = ?",
+      [newExpiration, holder.business_id]
+    );
+  } catch (_) {}
 
   // Every user of the business gets the new date so any row read later agrees
   // with the Admin's.

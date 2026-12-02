@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/data/floor_table_cache.dart';
+import 'package:flutter_frontend/data/floor_table_repository.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/product_model.dart';
@@ -16,8 +19,10 @@ import 'package:flutter_frontend/screens/dine_in_screen.dart';
 import 'package:flutter_frontend/screens/quick_sale_screen.dart';
 import 'package:flutter_frontend/services/category_service.dart';
 import 'package:flutter_frontend/services/floor_table_service.dart';
+import 'package:flutter_frontend/services/image_sync_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/state/floor_plan_state.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
 import 'package:flutter_frontend/widgets/refresh_products_button.dart';
@@ -115,6 +120,20 @@ http.Client _client() {
       );
     }
 
+    if (path.startsWith('/api/settings')) {
+      return http.Response(
+        jsonEncode({
+          'success': true,
+          'settings': {
+            'tax_percentage': '5.0',
+            'product_grid_columns': 4,
+            'show_product_images': true,
+          },
+        }),
+        200,
+      );
+    }
+
     return http.Response('{"success":false}', 404);
   });
 }
@@ -161,6 +180,7 @@ Future<void> _pumpShell(WidgetTester tester, Widget section) async {
 
 void main() {
   setUp(() async {
+    SettingsService.setMockSqliteDb(null);
     _productRequests = [];
     _dishName = 'Paneer Tikka';
 
@@ -168,7 +188,9 @@ void main() {
     ProductService.instance.client = client;
     CategoryService.instance.client = client;
     FloorTableService.instance.client = client;
+    SettingsService.instance.client = client;
     ProductRepository.instance.cache = InMemoryProductCache();
+    FloorTableRepository.instance.cache = InMemoryFloorTableCache();
 
     SharedPreferences.setMockInitialValues({
       AppConstants.prefToken: 'test-token',
@@ -177,7 +199,13 @@ void main() {
       SettingsService.prefTaxKey: 5.0,
     });
 
+    ImageSyncService.setImagesDirPath(
+      Directory.systemTemp.createTempSync('img_test').path,
+    );
     await ProductCatalog.instance.resetForTests();
+    await FloorPlanState.instance.resetForTests();
+    ProductCatalog.instance.resolveBusinessId = () async => '100';
+    FloorPlanState.instance.resolveBusinessId = () async => '100';
   });
 
   testWidgets('a screen mounting under the header raises no build error',

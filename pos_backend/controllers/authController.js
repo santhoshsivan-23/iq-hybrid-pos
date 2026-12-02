@@ -36,12 +36,12 @@ async function generateUniqueBusinessId() {
 }
 
 /** The shape of `user` every successful auth response returns. */
-function publicUser(user, expirationDate) {
+function publicUser(user, expirationDate, companyNameOverride) {
   return {
     id: user.id,
     business_id: user.business_id,
     customer_id: user.customer_id || null,
-    company_name: user.company_name,
+    company_name: companyNameOverride || user.company_name,
     owner_name: user.owner_name || null,
     username: user.username,
     email: user.email,
@@ -275,6 +275,44 @@ async function provisionFromRegistration(record) {
     ]
   );
 
+  // Also provision into dedicated businesses table
+  try {
+    await db.execute(
+      `INSERT INTO businesses
+         (business_id, customer_id, company_name, owner_name, email, phone, industry, status, expiration_date, renewal_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, 'None')
+       ON DUPLICATE KEY UPDATE
+         company_name = VALUES(company_name),
+         owner_name = VALUES(owner_name),
+         status = VALUES(status),
+         expiration_date = VALUES(expiration_date)`,
+      [
+        businessId,
+        record.customerId,
+        record.businessName || '',
+        record.ownerName || null,
+        (record.email || '').toLowerCase(),
+        record.phone || null,
+        record.industry || null,
+        expiration,
+      ]
+    );
+
+    await db.execute(
+      `INSERT IGNORE INTO pos_modules (business_id, module_quick_sale) VALUES (?, 1)`,
+      [businessId]
+    );
+
+    // Default QR Order Type to Dynamic QR (0) for the new business
+    await db.execute(
+      `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+       VALUES (?, 'qr_order_type', '0', 0)`,
+      [businessId]
+    );
+  } catch (bizErr) {
+    console.warn('Provision into businesses table warning:', bizErr.message);
+  }
+
   // Bookkeeping for the admin console; a failure must not undo a real account.
   try {
     await registry.markProvisioned(record.customerId, businessId);
@@ -344,11 +382,31 @@ async function loginExistingUser(res, user, password) {
   const license = await licenseService.evaluate(user.business_id);
   if (!license.valid) return expiredResponse(res, user, license);
 
+  // Check tenant status from businesses table
+  let businessCompanyName = user.company_name;
+  try {
+    const [bizRows] = await db.execute(
+      'SELECT status, company_name FROM businesses WHERE business_id = ? LIMIT 1',
+      [user.business_id]
+    );
+    if (bizRows && bizRows.length > 0) {
+      if (bizRows[0].status === 'Inactive') {
+        return res.status(403).json({
+          success: false,
+          message: 'This business account is inactive. Please contact support.',
+        });
+      }
+      if (bizRows[0].company_name) {
+        businessCompanyName = bizRows[0].company_name;
+      }
+    }
+  } catch (_) {}
+
   return res.status(200).json({
     success: true,
     message: 'Login successful.',
     token: signSession(user),
-    user: publicUser(user, license.expirationDate),
+    user: publicUser(user, license.expirationDate, businessCompanyName),
   });
 }
 

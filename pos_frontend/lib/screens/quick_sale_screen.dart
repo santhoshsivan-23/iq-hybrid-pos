@@ -1,22 +1,42 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../models/category_model.dart';
+import '../models/coupon_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
+import '../models/tax_model.dart';
 import '../models/product_modifier_model.dart';
+import '../widgets/modifier_selection_dialogs.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/settings_service.dart';
 import '../state/product_catalog.dart';
 import '../utils/cart_signature.dart';
+import '../utils/order_pricing.dart';
+import '../widgets/apply_coupon_dialog.dart';
 import '../widgets/cart_line_total.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/customer_order_section.dart';
+import '../widgets/order_completed_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
+import '../widgets/quick_sale_dialogs.dart';
+import '../widgets/smart_order_qr_dialog.dart';
+import '../widgets/tax_breakdown_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -27,36 +47,49 @@ class _CartItem {
   int quantity;
   double customPrice;
   List<ProductModifierModel> selectedModifiers;
+  final List<SelectedModifierEntry> modifierEntries;
+  final List<SelectedComboItemConfig> comboSelections;
 
   _CartItem({
     required this.product,
     int quantity = 1,
     double? customPrice,
     List<ProductModifierModel>? selectedModifiers,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
   }) : quantity = quantity,
        selectedModifiers = selectedModifiers ?? [],
+       modifierEntries = modifierEntries ?? const [],
+       comboSelections = comboSelections ?? const [],
        customPrice =
            customPrice ??
-           (product.isCombo
-               ? product.price
-               : (product.price +
-                     (selectedModifiers ?? []).fold(
+           (product.price +
+               ((modifierEntries != null && modifierEntries.isNotEmpty)
+                   ? modifierEntries.fold(
                        0.0,
-                       (sum, m) => sum + m.price,
-                     )));
+                       (sum, m) => sum + m.totalPerParentUnit,
+                     )
+                   : (comboSelections != null && comboSelections.isNotEmpty)
+                       ? comboSelections.fold(
+                           0.0,
+                           (sum, c) => sum + c.modifiersTotal,
+                         )
+                       : (selectedModifiers ?? []).fold(
+                           0.0,
+                           (sum, m) => sum + m.price,
+                         )));
 
   double get unitPrice => customPrice;
   double get total => unitPrice * quantity;
+  double get basePrice => product.price;
 
-  /// Identity used to decide whether adding a product tops up an existing line
-  /// or starts a new one.
-  ///
-  /// Product alone is not enough: the same pizza with different extras is two
-  /// different things to the kitchen. Price is in the key too, so a line whose
-  /// total was manually overridden is never silently merged back into one at
-  /// the standard price. A combo's contents come from the product, so its id
-  /// already covers them.
-  String get signature => cartSignature(product, selectedModifiers, unitPrice);
+  String get signature => cartSignatureV2(
+        product: product,
+        unitPrice: unitPrice,
+        legacyModifiers: selectedModifiers,
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
+      );
 }
 
 // ══════════════════════════════════════════════════════
@@ -93,35 +126,144 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
+  bool _showProductImages = true;
+  bool _showPrintQrInCart = true;
+
+  // Order session number for Quick Sale
+  String? _currentOrderNumber;
+  bool _isPlacingOrder = false;
+
+  void _ensureOrderNumber() {
+    if (_currentOrderNumber == null) {
+      final millis = DateTime.now().millisecondsSinceEpoch.toString();
+      _currentOrderNumber = 'QS-${millis.substring(millis.length - 6)}';
+    }
+  }
 
   // Discount
   String _discountType = 'none'; // 'none' | 'fixed' | 'percentage'
   double _discountValue = 0.0;
 
-  // Tax from settings
+  // Coupons (supports multiple coupons and same-coupon quantity stacking)
+  List<AppliedCouponEntry> _appliedCoupons = [];
+
+  // Customer Details (Walk-in by default)
+  int? _customerId;
+  String? _customerName;
+  String? _customerPhone;
+  double? _customerCredits;
+  int? _customerPoints;
+
+  // Tax from settings (active business/cart Tax Group or fallback single rate)
   double _taxPercentage = 5.0;
+  TaxGroupModel? _activeTaxGroup;
+
+  // Round-Off from settings
+  bool _roundOffEnabled = true;
+  String _roundOffType = 'Round Up';
+  double _roundOffValue = 0.05;
+
+  Timer? _servingScheduleTimer;
+  int? _lastScheduleMinuteKey;
+
+  int _minuteKey(DateTime dt) =>
+      dt.year * 100000000 +
+      dt.month * 1000000 +
+      dt.day * 10000 +
+      dt.hour * 100 +
+      dt.minute;
 
   @override
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.addListener(_onActiveTaxGroupChanged);
     // Cache-first, and a no-op once the catalogue is loaded. Navigating here
     // from Dine-In issues no request at all.
     _catalog.ensureLoaded();
     _loadScreenSettings();
+    _lastScheduleMinuteKey = _minuteKey(DateTime.now());
+    _servingScheduleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final minuteKey = _minuteKey(DateTime.now());
+      if (minuteKey != _lastScheduleMinuteKey) {
+        _lastScheduleMinuteKey = minuteKey;
+        if (_catalog.products.any((p) => p.hasServingSchedule)) {
+          setState(() {});
+        }
+      }
+    });
     startBarcodeScanning();
+  }
+
+  void _onSettingsSynced() {
+    _loadScreenSettings();
+  }
+
+  void _onActiveTaxGroupChanged() {
+    if (!mounted) return;
+    setState(() {
+      _activeTaxGroup = SettingsService.instance.activeTaxGroupNotifier.value;
+    });
   }
 
   @override
   void dispose() {
+    _servingScheduleTimer?.cancel();
     _catalog.removeListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.removeListener(_onActiveTaxGroupChanged);
     stopBarcodeScanning();
     _searchCtrl.dispose();
     super.dispose();
   }
 
   void _onCatalogChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _reconcileCartWithCatalog();
+    setState(() {});
+  }
+
+  void _reconcileCartWithCatalog() {
+    final allMods = _catalog.modifiers;
+    final allSets = _catalog.modifierSets;
+    for (var idx = 0; idx < _cart.length; idx++) {
+      final item = _cart[idx];
+      final res = reconcileCartItemWithCatalog(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        legacyModifiers: item.selectedModifiers,
+        currentCustomPrice: item.customPrice,
+        allModifiers: allMods,
+        allModifierSets: allSets,
+        productLookup: _catalog.productById,
+      );
+      if (res.changed) {
+        _cart[idx] = _CartItem(
+          product: res.product,
+          quantity: item.quantity,
+          customPrice: res.customPrice,
+          selectedModifiers: item.selectedModifiers,
+          modifierEntries: res.modifierEntries,
+          comboSelections: res.comboSelections,
+        );
+      }
+    }
+  }
+
+  String? _findCartModifierError() {
+    for (final item in _cart) {
+      final err = validateCartItemModifiersAfterSync(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        getSetsForProduct: _catalog.getModifierSetsForProduct,
+      );
+      if (err != null) return err;
+    }
+    return null;
   }
 
   // ── BARCODE SCANNING ────────────────────────────────
@@ -134,7 +276,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   /// scan of the same item raises the quantity on the existing line.
   @override
   void addScannedProductToCart(ProductModel product) =>
-      _onProductCardTapped(product);
+      _handleProductTap(product);
 
   @override
   TextEditingController? get scanSearchController => _searchCtrl;
@@ -148,6 +290,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   @override
   void showScanMessage(String message, {bool isError = false}) {
     if (!mounted) return;
+    _showSnackBar(message, isError: isError);
+  }
+
+  void _showSnackBar(String message, {bool isError = false}) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -160,13 +307,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Future<void> _loadScreenSettings() async {
     final tax = await SettingsService.instance.getTaxPercentage();
+    await SettingsService.instance.ensureMultiTaxCacheLoaded();
+    final activeGroup = SettingsService.instance.getActiveTaxGroupSync();
+    final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
+    final showImages = await SettingsService.instance.getShowProductImages();
+    final showQr = await SettingsService.instance.getShowPrintQrInCart();
 
     if (!mounted) return;
 
     setState(() {
       _taxPercentage = tax;
+      _activeTaxGroup = activeGroup;
+      _roundOffEnabled = roundOff.enabled;
+      _roundOffType = roundOff.type;
+      _roundOffValue = roundOff.value;
       _gridColumns = cols;
+      _showProductImages = showImages;
+      _showPrintQrInCart = showQr;
       _settingsLoaded = true;
     });
   }
@@ -183,58 +341,226 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   double get _subtotal => _cart.fold(0.0, (s, i) => s + i.total);
 
-  double get _discountAmount {
-    if (_discountType == 'fixed') {
-      return _discountValue > _subtotal ? _subtotal : _discountValue;
-    } else if (_discountType == 'percentage') {
-      return (_subtotal * _discountValue / 100).clamp(0.0, _subtotal);
-    }
-    return 0.0;
+  int get _totalQuantity => _cart.fold(0, (s, i) => s + i.quantity);
+
+  List<OrderPricingItem> get _pricingItems {
+    return _cart
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
   }
 
-  double get _subtotalAfterDiscount =>
-      (_subtotal - _discountAmount).clamp(0.0, double.infinity);
-  double get _taxAmount => _subtotalAfterDiscount * (_taxPercentage / 100);
-  double get _grandTotal => _subtotalAfterDiscount + _taxAmount;
+  OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
+    subtotal: _subtotal,
+    normalDiscountType: _discountType,
+    normalDiscountValue: _discountValue,
+    taxPercentage: _taxPercentage,
+    taxGroup: _activeTaxGroup,
+    coupons: _appliedCoupons,
+    roundOffEnabled: _roundOffEnabled,
+    roundOffType: _roundOffType,
+    roundOffValue: _roundOffValue,
+    items: _pricingItems,
+  );
+
+  double get _discountAmount => _pricing.normalDiscountAmount;
+
+  double get _couponDiscountAmount => _pricing.couponDiscountAmount;
+
+  double get _taxableSubtotal => _pricing.taxableSubtotal;
+
+  double get _taxAmount => _pricing.taxAmount;
+
+  double get _totalIncludingGst => _pricing.totalIncludingGst;
+
+  double get _grandTotal => _pricing.grandTotal;
+
+  // ── COUPON REVALIDATION & ACTIONS ───────────────────────────
+
+  bool _revalidateAppliedCoupon({bool showPopupOnInvalid = true}) {
+    if (_appliedCoupons.isEmpty) return true;
+    if (_cart.isEmpty) {
+      setState(() => _appliedCoupons = []);
+      return true;
+    }
+
+    final s = _subtotal;
+    final q = _totalQuantity;
+    final validList = <AppliedCouponEntry>[];
+    final droppedNames = <String>[];
+    CouponValidationResult? lastFailure;
+
+    for (final entry in _appliedCoupons) {
+      var candidateQty = entry.quantity < 1 ? 1 : entry.quantity;
+      var matched = false;
+      while (candidateQty >= 1) {
+        final check = OrderPricing.validateCouponLocally(
+          coupon: entry.coupon,
+          subtotal: s,
+          totalQuantity: q,
+          normalDiscountType: _discountType,
+          normalDiscountValue: _discountValue,
+          existingCoupons: validList,
+          targetQuantity: candidateQty,
+          taxPercentage: _taxPercentage,
+          taxGroup: _activeTaxGroup,
+          items: _pricingItems,
+        );
+        if (check.ok) {
+          validList.add(entry.copyWith(quantity: candidateQty));
+          matched = true;
+          break;
+        }
+        lastFailure = check;
+        candidateQty--;
+      }
+      if (!matched) {
+        droppedNames.add(entry.couponName);
+      }
+    }
+
+    final changed = droppedNames.isNotEmpty ||
+        validList.length != _appliedCoupons.length ||
+        Iterable.generate(validList.length).any(
+          (i) => validList[i].quantity != _appliedCoupons[i].quantity,
+        );
+    if (changed) {
+      setState(() => _appliedCoupons = validList);
+    }
+
+    if (droppedNames.isNotEmpty && showPopupOnInvalid && mounted && lastFailure != null) {
+      showCouponValidationPopup(
+        context,
+        title: lastFailure.title,
+        message: droppedNames.length == 1
+            ? lastFailure.message
+            : 'Removed invalid coupon(s): ${droppedNames.join(', ')}.',
+      );
+      return false;
+    }
+    return droppedNames.isEmpty;
+  }
+
+  Future<void> _openApplyCouponDialog() async {
+    if (_cart.isEmpty) return;
+    final chosen = await showApplyMultiCouponDialog(
+      context,
+      subtotal: _subtotal,
+      totalQuantity: _totalQuantity,
+      normalDiscountType: _discountType,
+      normalDiscountValue: _discountValue,
+      normalDiscountAmount: _discountAmount,
+      taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: _pricingItems,
+      initialCoupons: _appliedCoupons,
+    );
+    if (chosen != null && mounted) {
+      setState(() => _appliedCoupons = chosen);
+    }
+  }
 
   // ── CART OPERATIONS ─────────────────────────────────────────
 
+  void _handleProductTap(ProductModel product) {
+    _onProductCardTapped(product);
+  }
+
   void _onProductCardTapped(ProductModel product) {
-    if (product.isModifier) {
+    final modifierSets = _catalog.getModifierSetsForProduct(product);
+    if (product.isCombo) {
+      _openComboPopup(product);
+    } else if (modifierSets.isNotEmpty) {
+      _openModifierSetsPopup(product, modifierSets);
+    } else if (product.isModifier && product.modifiers.isNotEmpty) {
       _openModifierCustomizationPopup(product);
     } else {
       _addToCart(product);
     }
   }
 
+  Future<void> _openModifierSetsPopup(
+    ProductModel product,
+    List<ResolvedModifierSet> sets,
+  ) async {
+    final chosen = await ProductModifierSelectionDialog.show(
+      context,
+      product: product,
+      modifierSets: sets,
+      formatCurrency: formatCurrency,
+    );
+    if (chosen == null || !mounted) return;
+    _addLineToCart(product, modifierEntries: chosen);
+  }
+
   void _addToCart(
     ProductModel product, [
     List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
   ]) {
-    // The overlay already blocks the tap; this is the guarantee. Quantity
-    // steppers on a cart line and the modifier popup both land here too, so a
-    // dish that sells out while an order is open cannot be topped up.
+    // Support named calls too cleanly via local alias wrapper below
+    _addLineToCart(
+      product,
+      chosenModifiers: chosenModifiers,
+      quantity: quantity,
+      modifierEntries: modifierEntries,
+      comboSelections: comboSelections,
+    );
+  }
+
+  void _addLineToCart(
+    ProductModel product, {
+    List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+  }) {
+    _ensureOrderNumber();
     if (!product.isSellable) return;
+    if (product.trackStock) {
+      final currentInCart = _getQty(product.id);
+      final maxAvailable = product.stock ?? 0;
+      if (currentInCart + quantity > maxAvailable) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cannot add more "${product.name}". Only $maxAvailable available in stock ($currentInCart already in cart).',
+            ),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        return;
+      }
+    }
     setState(() {
-      // Build the line this tap would create, then look for one that already
-      // matches it. Comparing signatures rather than product ids is what keeps
-      // a second "Combo A + Extra cheese" from becoming its own row: the old
-      // check only topped up `isNormal` products, so every combo and every
-      // modifier product appended a fresh line of quantity 1.
       final incoming = _CartItem(
         product: product,
+        quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
-            (product.isModifier ? List.from(product.modifiers) : []),
+            ((modifierEntries == null && product.isModifier)
+                ? List.from(product.modifiers)
+                : []),
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
       );
 
       final idx = _cart.indexWhere((c) => c.signature == incoming.signature);
       if (idx >= 0) {
-        _cart[idx].quantity++;
+        _cart[idx].quantity += quantity;
       } else {
         _cart.add(incoming);
       }
     });
+    _revalidateAppliedCoupon();
   }
 
   /// Tops up one cart line.
@@ -244,7 +570,25 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   /// first one — or add a third row at the default configuration.
   void _incrementLine(_CartItem item) {
     if (!item.product.isSellable) return;
+    if (item.product.trackStock) {
+      final currentInCart = _getQty(item.product.id);
+      final maxAvailable = item.product.stock ?? 0;
+      if (currentInCart + 1 > maxAvailable) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cannot add more "${item.product.name}". Only $maxAvailable available in stock.',
+            ),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        return;
+      }
+    }
     setState(() => item.quantity++);
+    _revalidateAppliedCoupon();
   }
 
   void _decrementLine(_CartItem item) {
@@ -255,10 +599,12 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         _cart.remove(item);
       }
     });
+    _revalidateAppliedCoupon();
   }
 
   void _removeLine(_CartItem item) {
     setState(() => _cart.remove(item));
+    _revalidateAppliedCoupon();
   }
 
   /// Quantity badge on a product card: the total across every configuration of
@@ -540,6 +886,21 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     );
   }
 
+  Future<void> _openComboPopup(ProductModel product) async {
+    final result = await ComboModifierSelectionDialog.show(
+      context,
+      comboProduct: product,
+      resolveSetsForItem: _catalog.getModifierSetsForProduct,
+      formatCurrency: formatCurrency,
+    );
+    if (result == null || !mounted) return;
+    _addLineToCart(
+      product,
+      quantity: result.quantity,
+      comboSelections: result.configs,
+    );
+  }
+
   // ══════════════════════════════════════════════════
   //  BUILD
   // ══════════════════════════════════════════════════
@@ -622,21 +983,19 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   //  PRODUCT GRID
   // ══════════════════════════════════════════════════
 
+  /// Minimum tile width allowing up to 6 products per row on tablet screens.
+  static const double _minTileWidthWithImages = 115;
+  static const double _minTileWidthNoImages = 110;
+
   /// Product count per category name, for the dropdown's badges. Precomputed
   /// by the catalogue rather than recounted here on every frame.
   Map<String, int> get _categoryCounts => _catalog.categoryCounts;
 
-  /// Square cards at every column count.
-  static const double _childAspectRatio = 1.0;
-
-  /// Smallest a square tile may get before columns are dropped — below this a
-  /// card has no room for its name and price.
-  static const double _minTileWidth = 150;
-
   /// The configured column count, capped so tiles stay legible when the
   /// product area is narrow (small window, or the cart panel taking its share).
   int _effectiveColumns(double availableWidth) {
-    final fits = ((availableWidth - 32) / _minTileWidth).floor();
+    final minWidth = _showProductImages ? _minTileWidthWithImages : _minTileWidthNoImages;
+    final fits = ((availableWidth - 32) / minWidth).floor();
     return fits.clamp(1, _gridColumns);
   }
 
@@ -680,17 +1039,35 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       );
     }
     return LayoutBuilder(
-      builder: (context, constraints) => GridView.builder(
-        padding: const EdgeInsets.all(16),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: _effectiveColumns(constraints.maxWidth),
-          childAspectRatio: _childAspectRatio,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-        ),
-        itemCount: products.length,
-        itemBuilder: (_, i) => _buildProductCard(products[i]),
-      ),
+      builder: (context, constraints) {
+        final cols = _effectiveColumns(constraints.maxWidth);
+        const double crossSpacing = 10.0;
+        const double mainSpacing = 10.0;
+        const double paddingTotal = 32.0; // 16px on left & right
+        final double colWidth =
+            (constraints.maxWidth - paddingTotal - ((cols - 1) * crossSpacing)) / cols;
+
+        // When images are enabled:
+        // Image is a 1:1 square of height colWidth.
+        // Text area below receives dedicated vertical space so names and prices
+        // are never clipped or hidden.
+        // When images are disabled:
+        // Maintains a 1:1 square aspect ratio (colWidth x colWidth) with clean vertical space.
+        final double cardHeight = _showProductImages ? (colWidth + 68.0) : colWidth;
+        final double childAspectRatio = colWidth / cardHeight;
+
+        return GridView.builder(
+          padding: const EdgeInsets.all(16),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            childAspectRatio: childAspectRatio,
+            crossAxisSpacing: crossSpacing,
+            mainAxisSpacing: mainSpacing,
+          ),
+          itemCount: products.length,
+          itemBuilder: (_, i) => _buildProductCard(products[i]),
+        );
+      },
     );
   }
 
@@ -698,228 +1075,311 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     final qty = _getQty(product.id);
     final inCart = qty > 0;
 
+    final bool hasModifierSets =
+        _catalog.getModifierSetsForProduct(product).isNotEmpty ||
+        (product.isModifier && product.modifiers.isNotEmpty);
+
+    final Color cardBg = inCart
+        ? Colors.white
+        : product.isCombo
+            ? const Color(0xFFFFFBEB)
+            : hasModifierSets
+                ? const Color(0xFFFAF5FF)
+                : Colors.white;
+
+    final Color borderColor = inCart
+        ? AppConstants.posGreen
+        : product.isCombo
+            ? const Color(0xFFF59E0B)
+            : hasModifierSets
+                ? const Color(0xFF8B5CF6)
+                : const Color(0xFFE5E7EB);
+
+    final double borderWidth = (inCart || product.isCombo || hasModifierSets) ? 2.0 : 1.0;
+
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
-        onTap: () => _onProductCardTapped(product),
+        onTap: () => _handleProductTap(product),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
-              width: inCart ? 2.0 : 1.0,
+              color: borderColor,
+              width: borderWidth,
             ),
             boxShadow: [
               BoxShadow(
                 color: inCart
                     ? AppConstants.posGreen.withValues(alpha: 0.15)
-                    : Colors.black.withValues(alpha: 0.05),
-                blurRadius: inCart ? 10 : 6,
+                    : product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+                        : hasModifierSets
+                            ? const Color(0xFF8B5CF6).withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.04),
+                blurRadius: inCart ? 8 : 4,
                 offset: const Offset(0, 2),
               ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: _showProductImages
+              ? _buildProductCardWithImage(product, qty, inCart)
+              : _buildProductCardNoImage(product, qty, inCart),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProductCardWithImage(ProductModel product, int qty, bool inCart) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1:1 Square Product Image area
+        AspectRatio(
+          aspectRatio: 1.0,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                flex: 6,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Container(
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF8F9FA),
-                        borderRadius: BorderRadius.vertical(
-                          top: Radius.circular(14),
+              Container(
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF8F9FA),
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(11),
+                  ),
+                ),
+                child: product.imageUrl != null && product.imageUrl!.isNotEmpty
+                    ? ProductImage(
+                        product: product,
+                        fit: BoxFit.cover,
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(11),
                         ),
-                      ),
-                      child:
-                          product.imageUrl != null &&
-                              product.imageUrl!.isNotEmpty
-                          ? ClipRRect(
-                              borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(14),
-                              ),
-                              child: Image.network(
-                                product.imageUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) =>
-                                    _emojiFallback(product.name),
-                              ),
-                            )
-                          : _emojiFallback(product.name),
+                        fallback: _emojiFallback(product.name),
+                      )
+                    : _emojiFallback(product.name),
+              ),
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
+                Positioned(
+                  top: 5,
+                  left: 5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: product.isCombo
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF8B5CF6),
+                      borderRadius: BorderRadius.circular(5),
                     ),
-
-                    // Product Type Badge
-                    if (product.isModifier || product.isCombo)
-                      Positioned(
-                        top: 8,
-                        left: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: product.isModifier
-                                ? const Color(0xFF8B5CF6)
-                                : const Color(0xFFF59E0B),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            product.isModifier ? 'Modifier' : 'Combo',
-                            style: GoogleFonts.inter(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
+                    child: Text(
+                      product.isCombo ? 'Combo' : 'Modifiers',
+                      style: GoogleFonts.inter(
+                        fontSize: 8,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
                       ),
-
-                    if (inCart)
-                      Positioned(
-                        top: 8,
-                        right: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppConstants.posGreen,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '$qty',
-                            style: GoogleFonts.inter(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+                    ),
+                  ),
+                ),
+              if (inCart)
+                Positioned(
+                  top: 5,
+                  right: 5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreen,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '$qty',
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // Product name and price below image
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  product.name,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                    height: 1.15,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatCurrency(product.price),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                    if (product.trackStock)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (product.stock ?? 0) <= 5
+                              ? const Color(0xFFFEE2E2)
+                              : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '${product.stock ?? 0} left',
+                          style: GoogleFonts.inter(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: (product.stock ?? 0) <= 5
+                                ? Colors.red.shade700
+                                : AppConstants.posTextLight,
                           ),
                         ),
                       ),
                   ],
                 ),
-              ),
-              Expanded(
-                flex: 4,
-                child: LayoutBuilder(
-                  builder: (context, details) {
-                    // A square card gives the details block less height than the
-                    // old portrait one, so the layout is chosen from the room it
-                    // actually has rather than from the column count.
-                    final compact = details.maxHeight < 70;
-
-                    return Padding(
-                      padding: EdgeInsets.all(compact ? 6 : 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              product.name,
-                              style: GoogleFonts.inter(
-                                fontSize: compact ? 12 : 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppConstants.posTextDark,
-                                height: 1.2,
-                              ),
-                              maxLines: compact ? 1 : 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (!compact)
-                            Text(
-                              product.categoryName ?? 'General',
-                              style: GoogleFonts.inter(
-                                fontSize: 10,
-                                color: AppConstants.posTextMedium,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          SizedBox(height: compact ? 2 : 4),
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  formatCurrency(product.price),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: compact ? 12 : 13,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppConstants.posGreen,
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-
-                              // If Product with Modifiers, show "Customize" button!
-                              if (product.isModifier)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF3E8FF),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: const Color(0xFFC4B5FD),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.tune_rounded,
-                                        size: 10,
-                                        color: Color(0xFF8B5CF6),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        'Customize',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w700,
-                                          color: const Color(0xFF8B5CF6),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                )
-                              else
-                                Container(
-                                  width: compact ? 20 : 24,
-                                  height: compact ? 20 : 24,
-                                  decoration: const BoxDecoration(
-                                    color: AppConstants.posGreenLight,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.add_rounded,
-                                    size: compact ? 14 : 16,
-                                    color: AppConstants.posGreen,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildProductCardNoImage(ProductModel product, int qty, bool inCart) {
+    return Padding(
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          // Top Row: Badges & in-cart indicator
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.15)
+                        : const Color(0xFF8B5CF6).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    product.isCombo ? 'Combo' : 'Modifiers',
+                    style: GoogleFonts.inter(
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w800,
+                      color: product.isCombo
+                          ? const Color(0xFFD97706)
+                          : const Color(0xFF8B5CF6),
+                    ),
+                  ),
+                )
+              else
+                const SizedBox.shrink(),
+              if (inCart)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '$qty',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
+          // Center: Product Name (allows multiple lines cleanly without clipping)
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                product.name,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                  height: 1.25,
+                ),
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+
+          // Bottom Row: Price & Stock
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                formatCurrency(product.price),
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              if (product.trackStock)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: (product.stock ?? 0) <= 5
+                        ? const Color(0xFFFEE2E2)
+                        : const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '${product.stock ?? 0} left',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: (product.stock ?? 0) <= 5
+                          ? Colors.red.shade700
+                          : AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -944,6 +1404,29 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   //  CART PANEL
   // ══════════════════════════════════════════════════
 
+  void _showTakeawayQrDialog() async {
+    final bizId = await SettingsService.resolveCurrentBusinessId();
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    final defaultUrl = SettingsService.buildSmartOrderingUrl(
+      baseUrl: baseUrl,
+      mode: 'takeaway',
+      businessId: bizId,
+    );
+
+    if (!mounted) return;
+    SmartOrderQrDialog.show(
+      context: context,
+      title: 'Takeaway · Smart Ordering QR',
+      subtitle: 'Scan to place online takeaway orders',
+      fetchQr: () => SettingsService.instance.getSmartOrderQR(mode: 'takeaway', businessId: bizId),
+      defaultUrl: defaultUrl,
+      placardTitle: 'TAKEAWAY ORDER',
+      placardSubtitle: 'Scan with your phone camera to order online',
+      placardType: 'SMART ORDERING TAKEAWAY PLACARD',
+      fileNamePrefix: 'takeaway-qr',
+    );
+  }
+
   Widget _buildCartPanel() {
     return Container(
       decoration: const BoxDecoration(
@@ -954,31 +1437,28 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         children: [
           // Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: Row(
               children: [
                 Container(
-                  width: 36,
-                  height: 36,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     color: AppConstants.posGreenLight,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Icon(
                     Icons.point_of_sale_rounded,
-                    size: 20,
+                    size: 18,
                     color: AppConstants.posGreen,
                   ),
                 ),
-                const SizedBox(width: 10),
-                // Flexible: "Clear All" only appears once the cart has an
-                // item, and on a narrow cart panel the two together overran
-                // the row. The title gives way rather than overflowing.
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     'Quick Sale Cart',
                     style: GoogleFonts.inter(
-                      fontSize: 16,
+                      fontSize: 15,
                       fontWeight: FontWeight.w800,
                       color: AppConstants.posTextDark,
                     ),
@@ -987,19 +1467,24 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   ),
                 ),
                 const Spacer(),
-                if (_cart.isNotEmpty)
-                  GestureDetector(
-                    onTap: () => setState(() {
-                      _cart.clear();
-                      _discountType = 'none';
-                      _discountValue = 0.0;
-                    }),
-                    child: Text(
-                      'Clear All',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posRed,
+                if (_showPrintQrInCart && BusinessModuleService.instance.isSmartOrderingEnabled())
+                  Tooltip(
+                    message: 'Print Takeaway QR Code',
+                    child: InkWell(
+                      onTap: _showTakeawayQrDialog,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppConstants.posBorderMedium),
+                        ),
+                        child: const Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 18,
+                          color: AppConstants.posGreenDark,
+                        ),
                       ),
                     ),
                   ),
@@ -1021,92 +1506,251 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                   ),
           ),
 
-          // Totals + Discount + Place Order
-          if (_cart.isNotEmpty) ...[
-            const Divider(height: 1, color: Color(0xFFF0F0F0)),
-            Padding(
+          // Totals + Discount + Coupon + Place Order
+          const Divider(height: 1, color: Color(0xFFF0F0F0)),
+          Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-              child: Column(
-                children: [
-                  // formatCurrency throughout: the line totals above use it, so
-                  // the summary has to agree or one panel shows two currencies.
-                  _totalRow('Sub Total', formatCurrency(_subtotal)),
-                  if (_discountAmount > 0) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
-                      '-${formatCurrency(_discountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  const SizedBox(height: 5),
-                  _totalRow(
-                    'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    formatCurrency(_taxAmount),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: _DashedDivider(),
-                  ),
-                  _totalRow(
-                    'Grand Total',
-                    formatCurrency(_grandTotal),
-                    isTotal: true,
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Discount button
-                  GestureDetector(
-                    onTap: _openDiscountDialog,
-                    child: Container(
-                      height: 46,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF3F4F6),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFE5E7EB)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(
-                            Icons.local_offer_outlined,
-                            size: 19,
-                            color: AppConstants.posGreen,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            _discountType != 'none'
-                                ? 'Discount: ${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''}'
-                                : 'Add Discount',
-                            style: GoogleFonts.inter(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: AppConstants.posTextDark,
-                            ),
+              child: Builder(
+                builder: (_) {
+                  final couponSummary =
+                      CartCouponCategoryAmounts.fromPricing(_pricing);
+                  return Column(
+                    children: [
+                      // formatCurrency throughout: the line totals above use it, so
+                      // the summary has to agree or one panel shows two currencies.
+                      _totalRow('Sub Total', formatCurrency(_subtotal)),
+                      if (_discountAmount > 0) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Discount (${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''})',
+                          '-${formatCurrency(_discountAmount)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Coupon Discount',
+                          '-${formatCurrency(couponSummary.discountTotal)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (_discountAmount > 0 ||
+                          _pricing.hasBeforeGstCoupon ||
+                          couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Taxable Subtotal',
+                          formatCurrency(_taxableSubtotal),
+                        ),
+                      ],
+                      const SizedBox(height: 5),
+                      CartTaxSummaryRow(pricing: _pricing),
+                      if (couponSummary.hasAfterGstSection) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total Including GST',
+                          formatCurrency(_totalIncludingGst),
+                        ),
+                        if (couponSummary.hasVoucher) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Voucher',
+                            '-${formatCurrency(couponSummary.voucherTotal)}',
+                            textColor: AppConstants.posRed,
                           ),
                         ],
+                        if (couponSummary.hasPromo) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Promo',
+                            '-${formatCurrency(couponSummary.promoTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                      ],
+                      if (_pricing.hasRoundOff) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total',
+                          formatCurrency(_pricing.originalAmount),
+                        ),
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Round-Off ($_roundOffType)',
+                          _pricing.roundOffAmount > 0
+                              ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                              : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                          textColor: _pricing.roundOffAmount > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(_pricing.payableAmount),
+                          isTotal: true,
+                        ),
+                      ] else ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Grand Total',
+                          formatCurrency(_grandTotal),
+                          isTotal: true,
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+
+                  // Discount + Apply Coupon buttons
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: _openDiscountDialog,
+                          child: Container(
+                            height: 44,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF3F4F6),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0xFFE5E7EB),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.local_offer_outlined,
+                                  size: 17,
+                                  color: AppConstants.posGreen,
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    _discountType != 'none'
+                                        ? 'Discount: ${_discountType == 'fixed' ? '₹' : ''}${_discountValue.toStringAsFixed(1)}${_discountType == 'percentage' ? '%' : ''}'
+                                        : 'Add Discount',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posTextDark,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                      if (_cart.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: _openApplyCouponDialog,
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              decoration: BoxDecoration(
+                                color: _appliedCoupons.isNotEmpty
+                                    ? AppConstants.posGreenLight
+                                    : const Color(0xFFF3F4F6),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _appliedCoupons.isNotEmpty
+                                      ? AppConstants.posGreen
+                                      : const Color(0xFFE5E7EB),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.confirmation_number_outlined,
+                                    size: 17,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      _appliedCoupons.isNotEmpty
+                                          ? (_appliedCoupons.fold<int>(0, (s, e) => s + e.quantity) > 1
+                                              ? 'Change Coupon (${_appliedCoupons.fold<int>(0, (s, e) => s + e.quantity)})'
+                                              : 'Change Coupon')
+                                          : 'Apply Coupon',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: _appliedCoupons.isNotEmpty
+                                            ? AppConstants.posGreenDark
+                                            : AppConstants.posTextDark,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 10),
 
-                  // Place Order button
-                  GestureDetector(
-                    onTap: _handlePlaceOrder,
-                    child: Container(
-                      width: double.infinity,
-                      height: 50,
-                      decoration: BoxDecoration(
-                        color: AppConstants.posGreen,
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: [
-                          BoxShadow(
-                            color: AppConstants.posGreen.withValues(alpha: 0.3),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
+                  // Customer details section (Dotted Divider, Add Customer / Customer Details button, Customer Info / Walk-in)
+                  CustomerOrderSection(
+                    customerId: _customerId,
+                    customerName: _customerName,
+                    customerPhone: _customerPhone,
+                    customerCredits: _customerCredits,
+                    customerPoints: _customerPoints,
+                    onCustomerChanged: (result) {
+                      setState(() {
+                        if (result.isRemoved) {
+                          _customerId = null;
+                          _customerName = null;
+                          _customerPhone = null;
+                          _customerCredits = null;
+                          _customerPoints = null;
+                        } else {
+                          _customerId = result.id;
+                          _customerName = result.name;
+                          _customerPhone = result.phone;
+                          _customerCredits = result.credits;
+                          _customerPoints = result.points;
+                        }
+                      });
+                    },
+                  ),
+                  // Place Order button (hidden only when cart is empty)
+                  if (_cart.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GestureDetector(
+                      onTap: _handlePlaceOrder,
+                      child: Container(
+                        width: double.infinity,
+                        height: 50,
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreen,
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppConstants.posGreen.withValues(alpha: 0.3),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
                       child: Center(
                         child: Text(
                           'Place Order',
@@ -1120,9 +1764,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                     ),
                   ),
                 ],
-              ),
-            ),
-          ],
+              ],
+            );
+          },
+        ),
+      ),
         ],
       ),
     );
@@ -1231,9 +1877,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
                 total: item.total,
                 productName: item.product.name,
                 quantity: item.quantity,
-                onTotalChanged: (newTotal) => setState(
-                  () => item.customPrice = newTotal / item.quantity,
-                ),
+                onTotalChanged: (newTotal) {
+                  setState(() => item.customPrice = newTotal / item.quantity);
+                  _revalidateAppliedCoupon();
+                },
               ),
 
               const SizedBox(width: 6),
@@ -1259,66 +1906,13 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             ],
           ),
 
-          // Render Combo Included Items with '>' symbol
-          if (item.product.isCombo && item.product.comboItems.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, left: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: item.product.comboItems.map((c) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      '> ${c.name}',
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFFD97706),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-
-          // Render Selected Modifiers with '•' symbol (grouped by quantity)
-          if (item.selectedModifiers.isNotEmpty)
-            Builder(
-              builder: (_) {
-                Map<String, int> modCounts = {};
-                Map<String, double> modPrices = {};
-                for (var m in item.selectedModifiers) {
-                  modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-                  modPrices[m.name] = m.price;
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: modCounts.entries.map((entry) {
-                      final price = modPrices[entry.key] ?? 0;
-                      final priceNote = price > 0
-                          ? ' (+${formatCurrency(price * entry.value)})'
-                          : '';
-                      final label = entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})$priceNote'
-                          : '• ${entry.key}$priceNote';
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          label,
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.black,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                );
-              },
-            ),
+          CartCustomizationLinesView(
+            product: item.product,
+            modifierEntries: item.modifierEntries,
+            comboSelections: item.comboSelections,
+            legacyModifiers: item.selectedModifiers,
+            formatCurrency: formatCurrency,
+          ),
         ],
       ),
     );
@@ -1352,19 +1946,23 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
   }) {
     return Row(
       children: [
-        Text(
-          label,
-          style: GoogleFonts.inter(
-            fontSize: isTotal ? 16 : 13.5,
-            fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
-            color:
-                textColor ??
-                (isTotal
-                    ? AppConstants.posTextDark
-                    : AppConstants.posTextMedium),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: isTotal ? 16 : 13.5,
+              fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
+              color:
+                  textColor ??
+                  (isTotal
+                      ? AppConstants.posTextDark
+                      : AppConstants.posTextMedium),
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 8),
         Text(
           value,
           style: GoogleFonts.inter(
@@ -1401,180 +1999,11 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           _discountValue = result.value;
         }
       });
+      _revalidateAppliedCoupon();
     }
   }
 
   // ── HANDLE PLACE ORDER (Saves order to backend) ───────────────
-
-  /// Asks whether the order should be parked as Pending or completed now.
-  ///
-  ///  • Pending  → saved only, no receipt is printed.
-  ///  • Complete → saved and the receipt goes to every enabled printer.
-  ///
-  /// Pending orders are printed later, when they are completed from
-  /// Sales History.
-  Future<String?> _askPlaceOrderMode() {
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: AppConstants.posGreenLight,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.receipt_long_rounded,
-                color: AppConstants.posGreen,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Place Order',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: SizedBox(
-          width: 340,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Grand Total: ${formatCurrency(_grandTotal)}',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // Pending Order — save only, no printing
-              GestureDetector(
-                onTap: () => Navigator.pop(ctx, 'pending'),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                    horizontal: 14,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: const Color(0xFF3B82F6).withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.pending_actions_rounded,
-                        color: Color(0xFF3B82F6),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Pending Order',
-                              style: GoogleFonts.inter(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: const Color(0xFF1D4ED8),
-                              ),
-                            ),
-                            Text(
-                              'Save only — no receipt printed.',
-                              style: GoogleFonts.inter(
-                                fontSize: 11.5,
-                                color: AppConstants.posTextMedium,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // Complete Order — save and print
-              GestureDetector(
-                onTap: () => Navigator.pop(ctx, 'complete'),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 12,
-                    horizontal: 14,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppConstants.posGreen,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.check_circle_rounded,
-                        color: Colors.white,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Complete Order',
-                              style: GoogleFonts.inter(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: Colors.white,
-                              ),
-                            ),
-                            Text(
-                              'Complete and print the receipt.',
-                              style: GoogleFonts.inter(
-                                fontSize: 11.5,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              'Cancel',
-              style: GoogleFonts.inter(color: AppConstants.posTextMedium),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   /// Snapshots the cart into printable receipt lines.
   ///
@@ -1588,9 +2017,39 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       final combos = <ReceiptSubItem>[];
       final mods = <ReceiptSubItem>[];
 
-      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-        for (var c = 0; c < i.product.comboItems.length; c++) {
-          combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+      if (i.product.isCombo &&
+          (i.comboSelections.isNotEmpty || i.product.comboItems.isNotEmpty)) {
+        if (i.comboSelections.isNotEmpty) {
+          for (var c = 0; c < i.comboSelections.length; c++) {
+            final sel = i.comboSelections[c];
+            final nestedMods = <ReceiptSubItem>[];
+            for (var k = 0; k < sel.selectedModifiers.length; k++) {
+              final m = sel.selectedModifiers[k];
+              final label = m.quantity > 1
+                  ? '${m.modifierName} x${m.quantity}'
+                  : m.modifierName;
+              nestedMods.add(ReceiptSubItem(id: k, name: label));
+            }
+            combos.add(
+              ReceiptSubItem(
+                id: c,
+                name: sel.includedProduct.name,
+                modifiers: nestedMods,
+              ),
+            );
+          }
+        } else {
+          for (var c = 0; c < i.product.comboItems.length; c++) {
+            combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+          }
+        }
+      } else if (i.modifierEntries.isNotEmpty) {
+        for (var k = 0; k < i.modifierEntries.length; k++) {
+          final m = i.modifierEntries[k];
+          final label = m.quantity > 1
+              ? '${m.modifierName} (x${m.quantity})'
+              : m.modifierName;
+          mods.add(ReceiptSubItem(id: k, name: label));
         }
       } else if (i.selectedModifiers.isNotEmpty) {
         final counts = <String, int>{};
@@ -1608,6 +2067,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       out.add(
         ReceiptItem(
           cartItemId: idx,
+          productId: i.product.id,
+          categoryId: i.product.categoryId,
           name: i.product.name,
           quantity: i.quantity,
           lineTotal: i.total,
@@ -1619,219 +2080,460 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     return out;
   }
 
-  Future<void> _handlePlaceOrder() async {
-    if (_cart.isEmpty) return;
-
-    final mode = await _askPlaceOrderMode();
-    if (mode == null || !mounted) return;
-    final isComplete = mode == 'complete';
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
-    );
-
-    final itemsPayload = _cart.map((i) {
-      String formattedName = i.product.name;
-      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-        final comboSubItems = i.product.comboItems
-            .map((c) => '> ${c.name}')
-            .join('\n');
-        formattedName += '\n$comboSubItems';
-      } else if (i.selectedModifiers.isNotEmpty) {
-        Map<String, int> modCounts = {};
-        for (var m in i.selectedModifiers) {
-          modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+  List<Map<String, dynamic>> _buildItemsPayload() {
+    return _cart.map((i) {
+      String formattedName;
+      if (i.modifierEntries.isNotEmpty || i.comboSelections.isNotEmpty) {
+        formattedName = formatOrderItemDisplayName(
+          product: i.product,
+          modifierEntries: i.modifierEntries,
+          comboSelections: i.comboSelections,
+          formatPrice: formatCurrency,
+        );
+      } else {
+        formattedName = i.product.name;
+        if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
+          final comboSubItems = i.product.comboItems
+              .map((c) => '> ${c.name}')
+              .join('\n');
+          formattedName += '\n$comboSubItems';
+        } else if (i.selectedModifiers.isNotEmpty) {
+          Map<String, int> modCounts = {};
+          for (var m in i.selectedModifiers) {
+            modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
+          }
+          final modSubItems = modCounts.entries
+              .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
+              .join('\n');
+          formattedName += '\n$modSubItems';
         }
-        final modSubItems = modCounts.entries
-            .map((e) => e.value > 1 ? '• ${e.key} (x${e.value})' : '• ${e.key}')
-            .join('\n');
-        formattedName += '\n$modSubItems';
       }
+
+      final modifiersPayload = buildOrderItemModifiersPayload(
+        isCombo: i.product.isCombo,
+        modifierEntries: i.modifierEntries,
+        selectedModifiers: i.selectedModifiers,
+      );
+
       return {
         'product_id': i.product.id,
         'product_name': formattedName,
+        'product_type': i.product.productType,
+        'base_price': i.basePrice,
         'quantity': i.quantity,
         'price': i.unitPrice,
+        if (modifiersPayload != null) 'modifiers': modifiersPayload,
+        if (i.product.isCombo && i.comboSelections.isNotEmpty)
+          'combo_selections':
+              i.comboSelections.map((c) => c.toOrderJson()).toList(),
       };
     }).toList();
+  }
 
-    final res = await OrderService.instance.placeOrder(
-      items: itemsPayload,
-      subtotal: _subtotal,
-      discountType: _discountType,
-      discountValue: _discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
-      grandTotal: _grandTotal,
-      orderStatus: isComplete
-          ? OrderService.statusCompleted
-          : OrderService.statusPending,
-      orderType: OrderService.typeQuickSale,
+  void _clearCartState() {
+    setState(() {
+      _cart.clear();
+      _discountType = 'none';
+      _discountValue = 0.0;
+      _appliedCoupons = [];
+      _customerId = null;
+      _customerName = null;
+      _customerPhone = null;
+      _customerCredits = null;
+      _customerPoints = null;
+      _currentOrderNumber = null;
+    });
+  }
+
+  Future<void> _handlePlaceOrder() async {
+    if (_isPlacingOrder || _cart.isEmpty) return;
+    _isPlacingOrder = true;
+    try {
+      await _performPlaceOrder();
+    } finally {
+      _isPlacingOrder = false;
+    }
+  }
+
+  Future<void> _performPlaceOrder() async {
+    if (!_revalidateAppliedCoupon()) return;
+
+    // Call GET /api/products/sync-status before Place Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Place Order',
     );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
+      return;
+    }
 
-    if (!mounted) return;
-    Navigator.pop(context);
+    final modErr = _findCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
+      return;
+    }
 
-    if (res['success'] == true) {
-      final orderNum = res['order_number'] as String? ?? 'ORD-0000';
-      final paidTotal = _grandTotal;
-
-      // Snapshot the receipt before the cart is cleared.
-      final receiptOrder = ReceiptOrder(
-        orderNumber: orderNum,
-        status: isComplete
-            ? OrderService.statusCompleted
-            : OrderService.statusPending,
-        subtotal: _subtotal,
-        discount: _discountAmount,
-        taxAmount: _taxAmount,
-        taxPercentage: _taxPercentage,
-        total: _grandTotal,
-        createdAt: DateTime.now(),
-      );
-      final receiptItems = _buildReceiptItems();
-
-      setState(() {
-        _cart.clear();
-        _discountType = 'none';
-        _discountValue = 0.0;
-      });
-
-      // Only a completed order prints. Pending orders are printed later,
-      // when they are completed from Sales History.
-      if (isComplete) {
-        // Complete puts out both copies — the kitchen ticket for the pass and
-        // the order receipt for the customer. Without the first one the kitchen
-        // never sees an order the customer has already been charged for.
-        //
-        // Claim-guarded inside printKitchenTicket, so a Quick Sale the Kitchen
-        // In (T) board already sent through does not produce a second ticket;
-        // that is what makes calling it unconditionally safe here.
-        final completedId = AppConstants.parseInt(res['order_id']);
-        if (completedId > 0) {
-          await ReceiptService.printKitchenTicket(
-            order: {'id': completedId, 'order_number': orderNum},
+    // 5. Quick Sale – Place Order Popup
+    // Immediately display the existing Place Order popup with its exact height and width.
+    // Initially, show only a loader inside the popup while the API request is processing.
+    // Once the response is received, display the available options: Pending Order, Complete Order
+    final mode = await showQuickSalePlaceOrderDialog(
+      context: context,
+      grandTotal: _grandTotal,
+      onPreCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update product before placing order.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
+            pendingCount: syncStatus.pendingCount,
           );
-          if (!mounted) return;
+        }
+      },
+    );
+    if (mode == null || !mounted) return;
+
+    // 5.1 Quick Sale – Pending Order
+    // When the user clicks Pending Order:
+    // Immediately display the existing Order Saved as Pending popup.
+    // Maintain its exact existing dimensions.
+    // Show only a loader while the pending order API request is processing.
+    // Once the response is received, display the pending order confirmation details.
+    if (mode == 'pending') {
+      final rejectedRes = await showQuickSalePendingOrderDialog(
+        context: context,
+        initialGrandTotal: _grandTotal,
+        onSavePending: () async {
+          final itemsPayload = _buildItemsPayload();
+          final res = await OrderService.instance.placeOrder(
+            items: itemsPayload,
+            subtotal: _subtotal,
+            discountType: _discountType,
+            discountValue: _discountValue,
+            discountAmount: _discountAmount,
+            taxPercentage: _pricing.taxPercentage,
+            taxAmount: _taxAmount,
+            taxGroupId: _pricing.taxGroupId,
+            taxGroupName: _pricing.taxGroupName,
+            taxBreakdown: _pricing.taxBreakdown,
+            grandTotal: _grandTotal,
+            orderStatus: OrderService.statusPending,
+            orderType: OrderService.typeQuickSale,
+            customerId: _customerId,
+            customerName: _customerName,
+            customerPhone: _customerPhone,
+            couponId: _appliedCoupons.isNotEmpty && _appliedCoupons.first.id > 0
+                ? _appliedCoupons.first.id
+                : null,
+            couponCode: _appliedCoupons.isNotEmpty
+                ? _appliedCoupons.first.couponCode
+                : null,
+            coupons: _appliedCoupons.isNotEmpty ? _appliedCoupons : null,
+          );
+          return res;
+        },
+        onFinish: () {
+          _clearCartState();
+        },
+      );
+      if (rejectedRes != null && mounted) {
+        setState(() => _appliedCoupons = []);
+        await showCouponValidationPopup(
+          context,
+          title: rejectedRes['title']?.toString().isNotEmpty == true
+              ? rejectedRes['title'].toString()
+              : 'Unable to Apply Coupon',
+          message: rejectedRes['message']?.toString().isNotEmpty == true
+              ? rejectedRes['message'].toString()
+              : 'The applied coupon could not be redeemed. Please review your order.',
+        );
+      }
+      return;
+    }
+
+    // 5.2 Quick Sale – Complete Order and Payment Selection
+    // When the user clicks Complete Order:
+    // Immediately display the existing Select Payment Type popup.
+    // Maintain the exact existing height and width.
+    // Show only a loader while the required API data is loading.
+    // Once the response is received, display the payment methods and required details.
+    final chosen = await showPaymentMethodSelectionDialog(
+      context,
+      subtitle: 'Quick Sale · Complete Order',
+      grandTotal: _grandTotal,
+      customerId: _customerId,
+      customerName: _customerName,
+      customerCredits: _customerCredits,
+      customerPoints: _customerPoints,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update product before proceeding with payment.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+      },
+    );
+    if (chosen == null || !mounted) return;
+    final selectedPaymentMethod = chosen.paymentMethod;
+    final splitPayments = chosen.splitPayments;
+
+    // Subterminal cash gating check before initiating transaction
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
+    // 5.3 Quick Sale – Receipt Popup
+    // After selecting the payment method and clicking Complete:
+    // Immediately display the existing Receipt popup.
+    // Initially, show only a loader inside the popup.
+    // Once the receipt API response is received, display the receipt details.
+    // If the API fails, display an appropriate error message.
+    // Preserve existing receipt printing functionality.
+    String? completedOrderNumber;
+    double? completedGrandTotal;
+
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        final itemsPayload = _buildItemsPayload();
+        final res = await OrderService.instance.placeOrder(
+          items: itemsPayload,
+          subtotal: _subtotal,
+          discountType: _discountType,
+          discountValue: _discountValue,
+          discountAmount: _discountAmount,
+          taxPercentage: _pricing.taxPercentage,
+          taxAmount: _taxAmount,
+          taxGroupId: _pricing.taxGroupId,
+          taxGroupName: _pricing.taxGroupName,
+          taxBreakdown: _pricing.taxBreakdown,
+          grandTotal: _grandTotal,
+          orderStatus: OrderService.statusCompleted,
+          orderType: OrderService.typeQuickSale,
+          customerId: _customerId,
+          customerName: _customerName,
+          customerPhone: _customerPhone,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          couponId: _appliedCoupons.isNotEmpty && _appliedCoupons.first.id > 0
+              ? _appliedCoupons.first.id
+              : null,
+          couponCode: _appliedCoupons.isNotEmpty
+              ? _appliedCoupons.first.couponCode
+              : null,
+          coupons: _appliedCoupons.isNotEmpty ? _appliedCoupons : null,
+        );
+
+        if (res['success'] != true) {
+          final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+          if (syncEx != null) throw syncEx;
+          throw Exception(res['message'] ?? 'Failed to place order');
+        }
+
+        final orderNum = res['order_number'] as String? ?? 'ORD-0000';
+        final paidTotal = res['grand_total'] != null
+            ? AppConstants.parseDouble(res['grand_total'])
+            : _grandTotal;
+        final serverTaxAmt = res['tax_amount'] != null
+            ? AppConstants.parseDouble(res['tax_amount'])
+            : _taxAmount;
+        final serverDiscountAmt = res['discount_amount'] != null
+            ? AppConstants.parseDouble(res['discount_amount'])
+            : _discountAmount;
+        final serverCoupons = ReceiptCouponEntry.listFromOrderMap(res);
+        final receiptCoupons = serverCoupons.isNotEmpty
+            ? serverCoupons
+            : [
+                for (final c in _pricing.appliedCoupons)
+                  ReceiptCouponEntry(
+                    couponId: c.coupon.id > 0 ? c.coupon.id : null,
+                    couponName: c.coupon.couponName,
+                    couponCode: c.coupon.couponCode,
+                    couponType: c.coupon.couponType,
+                    deductionMode: c.deductionMode,
+                    quantity: c.quantity,
+                    unitDiscountAmount: c.unitDiscountAmount,
+                    actualDiscountAmount: c.totalDiscountAmount,
+                  ),
+              ];
+        final couponDetails = res['coupon_details'] is Map
+            ? Map<String, dynamic>.from(res['coupon_details'] as Map)
+            : null;
+        final primaryCoupon = _appliedCoupons.isNotEmpty ? _appliedCoupons.first.coupon : null;
+        final couponName = receiptCoupons.isNotEmpty
+            ? receiptCoupons.map((c) => c.couponName).join(', ')
+            : (couponDetails?['coupon_name']?.toString() ?? primaryCoupon?.couponName);
+        final couponCode = couponDetails?['coupon_code']?.toString() ??
+            res['applied_coupon_code']?.toString() ??
+            primaryCoupon?.couponCode;
+        final couponType =
+            couponDetails?['coupon_type']?.toString() ?? primaryCoupon?.couponType;
+        final couponDiscount = res['coupon_discount_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_discount_amount'])
+            : (couponDetails?['actual_discount_amount'] != null
+                ? AppConstants.parseDouble(couponDetails!['actual_discount_amount'])
+                : _couponDiscountAmount);
+        final couponMode = res['coupon_deduction_mode']?.toString() ??
+            couponDetails?['deduction_mode']?.toString() ??
+            ((couponName != null || couponCode != null || couponDiscount > 0)
+                ? _pricing.deductionMode
+                : null);
+        final couponBeforeOverride = res['coupon_before_gst_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_before_gst_amount'])
+            : _pricing.beforeGstCouponDiscount;
+        final couponAfterOverride = res['coupon_after_gst_amount'] != null
+            ? AppConstants.parseDouble(res['coupon_after_gst_amount'])
+            : _pricing.afterGstCouponDiscount;
+        final couponAppliedAt = couponDetails?['applied_at']?.toString();
+
+        final pricingRo = _pricing.roundOffAmount;
+        final serverRo = res['round_off_amount'] != null
+            ? AppConstants.parseDouble(res['round_off_amount'])
+            : null;
+        final finalRo = serverRo ?? (_pricing.hasRoundOff ? pricingRo : 0.0);
+
+        final serverOrigAmt = res['original_amount'] != null
+            ? AppConstants.parseDouble(res['original_amount'])
+            : null;
+        final finalOrigAmt = (serverOrigAmt != null && serverOrigAmt > 0)
+            ? serverOrigAmt
+            : (_pricing.hasRoundOff ? _pricing.originalAmount : null);
+
+        final serverPayableAmt = res['payable_amount'] != null
+            ? AppConstants.parseDouble(res['payable_amount'])
+            : null;
+        final finalPayableAmt = (serverPayableAmt != null && serverPayableAmt > 0)
+            ? serverPayableAmt
+            : (_pricing.hasRoundOff ? _pricing.payableAmount : paidTotal);
+
+        final serverRoType = res['round_off_type']?.toString();
+        final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
+
+        final completedId = AppConstants.parseInt(res['order_id'] ?? res['id']);
+        if (completedId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(completedId);
+          final fullOrderMap = Map<String, dynamic>.from(
+            res['order'] is Map ? res['order'] as Map : {},
+          );
+          fullOrderMap['id'] = completedId;
+          fullOrderMap['order_number'] = orderNum;
+          if (!fullOrderMap.containsKey('items') ||
+              (fullOrderMap['items'] is List &&
+                  (fullOrderMap['items'] as List).isEmpty)) {
+            fullOrderMap['items'] = itemsPayload;
+          }
+          await ReceiptService.printKitchenTicket(order: fullOrderMap);
         }
 
         final businessName = await ReceiptService.resolveBusinessName();
-        if (!mounted) return;
-        await showReceiptPreview(
-          context: context,
+
+        completedOrderNumber = orderNum;
+        completedGrandTotal = paidTotal;
+
+        final serverBreakdown = OrderTaxBreakdownItem.parseList(
+          res['order'] is Map ? (res['order'] as Map)['tax_breakdown'] : null,
+        );
+        final effectiveBreakdown = serverBreakdown.isNotEmpty
+            ? serverBreakdown
+            : _pricing.taxBreakdown;
+        final serverTaxPct = res['order'] is Map &&
+                (res['order'] as Map)['tax_percentage'] != null
+            ? (double.tryParse('${(res['order'] as Map)['tax_percentage']}') ??
+                _pricing.taxPercentage)
+            : _pricing.taxPercentage;
+        final serverPointsEarned = res['points_earned'] != null
+            ? AppConstants.parseInt(res['points_earned'])
+            : (res['order'] is Map && (res['order'] as Map)['points_earned'] != null
+                ? AppConstants.parseInt((res['order'] as Map)['points_earned'])
+                : 0);
+        final serverPointsRedeemed = res['points_redeemed'] != null
+            ? AppConstants.parseInt(res['points_redeemed'])
+            : (res['order'] is Map && (res['order'] as Map)['points_redeemed'] != null
+                ? AppConstants.parseInt((res['order'] as Map)['points_redeemed'])
+                : 0);
+        final receiptOrder = ReceiptOrder(
+          orderNumber: orderNum,
+          status: OrderService.statusCompleted,
+          subtotal: _subtotal,
+          discount: serverDiscountAmt,
+          taxAmount: serverTaxAmt,
+          taxPercentage: serverTaxPct,
+          taxBreakdown: effectiveBreakdown,
+          total: paidTotal,
+          originalAmount: finalOrigAmt,
+          roundOffAmount: finalRo,
+          payableAmount: finalPayableAmt,
+          roundOffType: finalRoType,
+          createdAt: DateTime.now(),
+          orderType: OrderService.typeQuickSale,
+          customerName: _customerName,
+          customerPhone: _customerPhone,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pointsEarned: serverPointsEarned,
+          pointsRedeemed: serverPointsRedeemed,
+          couponName: couponName,
+          couponCode: couponCode,
+          couponType: couponType,
+          couponDiscount: couponDiscount,
+          couponDeductionMode: couponMode,
+          couponAppliedAt: couponAppliedAt,
+          coupons: receiptCoupons,
+          couponBeforeGstDiscountOverride: couponBeforeOverride,
+          couponAfterGstDiscountOverride: couponAfterOverride,
+        );
+        final receiptItems = _buildReceiptItems();
+
+        return ReceiptLoadPayload(
           order: receiptOrder,
           items: receiptItems,
           businessName: businessName,
         );
-        if (!mounted) return;
-      }
+      },
+    );
 
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  isComplete ? 'Order Completed!' : 'Order Saved as Pending',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order Number: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Type: Quick Sale  •  Status: ${isComplete ? 'Completed' : 'Pending'}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Grand Total: ${formatCurrency(paidTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                isComplete
-                    ? 'Order saved. Kitchen ticket and order receipt sent to the printer.'
-                    : 'Order saved as pending. The receipt prints when you complete it from Sales History.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                  height: 1.4,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res['message'] ?? 'Failed to place order'),
-          backgroundColor: AppConstants.posRed,
-        ),
-      );
-    }
+    if (receiptDone != true || !mounted) return;
+
+    // 5.4 Quick Sale – Order Completed Popup
+    // When the user clicks Done in the Receipt popup:
+    // Immediately display the existing Order Completed popup.
+    // Show only a loader while the order completion API is processing.
+    // Once the response is received, display the order completion details.
+    // Handle API failures with an appropriate error message.
+    await showOrderCompletedDialog(
+      context: context,
+      orderNum: completedOrderNumber ?? 'ORD-0000',
+      orderType: 'Quick Sale',
+      selectedPaymentMethod: selectedPaymentMethod,
+      initialPaidTotal: completedGrandTotal ?? _grandTotal,
+      onCompleteOrder: () async {
+        return {
+          'success': true,
+          'order_number': completedOrderNumber,
+          'grand_total': completedGrandTotal ?? _grandTotal,
+        };
+      },
+      onFinish: () {
+        _clearCartState();
+      },
+    );
   }
 }
 

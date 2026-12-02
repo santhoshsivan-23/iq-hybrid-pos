@@ -13,6 +13,8 @@ import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/widgets/cart_line_total.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/services/image_sync_service.dart';
 
 /// A ₹10 item, so the ×3 = ₹30 case from the request is checked literally.
 const _tenRupeeItem = 'Masala Tea';
@@ -136,11 +138,14 @@ Future<void> _openTable(WidgetTester tester) async {
 }
 
 void main() {
-  setUp(() {
+  setUp(() async {
     final client = _client();
     ProductService.instance.client = client;
     CategoryService.instance.client = client;
     FloorTableService.instance.client = client;
+    ImageSyncService.instance.client = client;
+    ProductCatalog.instance.resolveBusinessId = () async => '1';
+    await ProductCatalog.instance.resetForTests();
     SharedPreferences.setMockInitialValues({
       SettingsService.prefGridColumnsKey: 4,
       SettingsService.prefTaxKey: 5.0,

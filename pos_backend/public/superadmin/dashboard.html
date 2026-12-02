@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Platform Business Directory — IQ POS Super Admin</title>
+  <link rel="stylesheet" href="/superadmin/css/style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+
+<body class="dashboard-page">
+  <div class="sa-layout">
+    <!-- Super Admin Sidebar -->
+    <aside class="sa-sidebar">
+      <div class="sa-sidebar-brand">
+        <div class="brand-icon">
+          <i class="fa-solid fa-shield-halved"></i>
+        </div>
+        <div>
+          <div class="brand-title">IQ POS</div>
+          <div class="brand-badge">Super Admin</div>
+        </div>
+      </div>
+
+      <nav class="sa-nav">
+        <div class="sa-nav-section-title">Business Management</div>
+        <a href="/superadmin/dashboard" class="sa-nav-link active" id="navPlatformDirectory">
+          <i class="fa-solid fa-store"></i>
+          <span>Platform Business Directory</span>
+        </a>
+
+        <div class="sa-nav-section-title">Business Configuration</div>
+        <div class="sa-nav-group open" id="navGroupBusinessSettings">
+          <div class="sa-nav-group-header">
+            <i class="fa-solid fa-sliders"></i>
+            <span>Business Settings</span>
+            <i class="fa-solid fa-chevron-down sa-group-chevron"></i>
+          </div>
+          <div class="sa-nav-subitems">
+            <a href="/superadmin/email-settings" class="sa-nav-sublink" id="navBusinessEmailSettings">
+              <i class="fa-solid fa-envelope-circle-check"></i>
+              <span>Business Email Settings</span>
+            </a>
+          </div>
+        </div>
+      </nav>
+
+      <div class="sa-sidebar-footer">
+        <div class="user-tag">
+          <div class="user-avatar" id="userAvatar">SA</div>
+          <span id="usernameDisplay">Super Admin</span>
+        </div>
+        <button id="logoutBtn" class="btn-logout" title="Sign out from Super Admin portal">
+          <i class="fa-solid fa-arrow-right-from-bracket"></i>
+          <span>Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <div class="sa-main-area">
+      <main class="main-content">
+        <div class="page-title-row">
+          <div>
+            <h1 class="page-title">Platform Business Directory</h1>
+            <p class="page-subtitle">Real-time management, live telemetry, and business module configuration across all onboarded restaurants</p>
+          </div>
+        </div>
+
+        <!-- Live Metric Cards -->
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-icon-box icon-emerald">
+              <i class="fa-solid fa-store"></i>
+            </div>
+            <div class="metric-info">
+              <span class="metric-label">Total Businesses</span>
+              <span class="metric-value" id="metricTotal">--</span>
+            </div>
+          </div>
+
+          <div class="metric-card">
+            <div class="metric-icon-box icon-blue">
+              <i class="fa-solid fa-circle-check"></i>
+            </div>
+            <div class="metric-info">
+              <span class="metric-label">Active Businesses</span>
+              <span class="metric-value" id="metricActive" style="color: #34d399;">--</span>
+            </div>
+          </div>
+
+          <div class="metric-card">
+            <div class="metric-icon-box icon-amber">
+              <i class="fa-solid fa-circle-pause"></i>
+            </div>
+            <div class="metric-info">
+              <span class="metric-label">Inactive Businesses</span>
+              <span class="metric-value" id="metricInactive" style="color: #f87171;">--</span>
+            </div>
+          </div>
+
+          <div class="metric-card">
+            <div class="metric-icon-box icon-purple">
+              <i class="fa-solid fa-calendar-plus"></i>
+            </div>
+            <div class="metric-info">
+              <span class="metric-label">New (Last 30 Days)</span>
+              <span class="metric-value" id="metricRecent" style="color: #a78bfa;">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Businesses Data Table Card -->
+        <div class="table-card">
+          <div class="table-toolbar">
+            <div class="table-heading">
+              <span>Registered Businesses Directory</span>
+              <span id="businessCountBadge" class="stat-pill" style="margin-left: 8px;">Loading...</span>
+            </div>
+            <div class="table-actions">
+              <div class="search-input-box">
+                <span class="input-icon" style="left: 10px; font-size: 13px;"><i class="fa-solid fa-magnifying-glass"></i></span>
+                <input type="text" id="searchInput" class="search-input" placeholder="Search by business, ID, email...">
+              </div>
+
+              <select id="statusFilter" class="filter-select">
+                <option value="all">All Statuses</option>
+                <option value="Active">Active Only</option>
+                <option value="Inactive">Inactive Only</option>
+              </select>
+
+              <button id="refreshBtn" class="btn-logout"
+                style="color: #10b981; border-color: rgba(16, 185, 129, 0.3); background: rgba(16, 185, 129, 0.1);">
+                <i class="fa-solid fa-arrows-rotate" id="refreshIcon"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table id="businessesTable">
+              <thead>
+                <tr>
+                  <th>Business ID</th>
+                  <th>Company / Business Name</th>
+                  <th>Industry / Type</th>
+                  <th>Owner &amp; Contact</th>
+                  <th style="text-align: center;">Terminals</th>
+                  <th style="text-align: center;">Orders</th>
+                  <th>Status</th>
+                  <th style="text-align: center;">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="businessesTableBody">
+                <tr>
+                  <td colspan="8" class="empty-state">
+                    <span class="spinner"></span>
+                    <p style="margin-top: 12px;">Loading live business directory...</p>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Business Details & Module Configuration Modal -->
+  <div id="businessDetailsModal" class="modal-overlay" style="display: none;">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <div class="modal-title-box">
+          <div class="modal-icon">
+            <i class="fa-solid fa-store"></i>
+          </div>
+          <div>
+            <div class="modal-title" id="modalBizHeaderTitle">Business Details &amp; Configuration</div>
+            <div class="modal-subtitle">Review business profile information and configure active POS modules</div>
+          </div>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeBizModalBtn" aria-label="Close dialog">&times;</button>
+      </div>
+
+      <div class="modal-body" style="padding: 24px;">
+        <!-- Section 1: Business Information -->
+        <div class="modal-section-box">
+          <div class="modal-section-title">
+            <i class="fa-solid fa-circle-info" style="color: #6366f1;"></i>
+            <span>Business Information</span>
+          </div>
+          <div class="biz-info-grid">
+            <div class="biz-info-item">
+              <span class="biz-info-label">Business Name</span>
+              <span class="biz-info-value" id="modalBizName">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Business ID</span>
+              <span class="biz-info-value">
+                <span class="biz-id-tag" id="modalBizId">—</span>
+              </span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Owner Name</span>
+              <span class="biz-info-value" id="modalBizOwner">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Email Address</span>
+              <span class="biz-info-value" id="modalBizEmail">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Phone Number</span>
+              <span class="biz-info-value" id="modalBizPhone">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Business Status</span>
+              <span class="biz-info-value" id="modalBizStatus">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Industry / Type</span>
+              <span class="biz-info-value" id="modalBizIndustry">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">Terminals &amp; Orders</span>
+              <span class="biz-info-value" id="modalBizCounts">—</span>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">License Expiration Date</span>
+              <div style="display: flex; gap: 8px; align-items: center; margin-top: 4px;">
+                <input type="date" id="modalBizExpirationDate" class="renewal-date-input" style="padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(15,23,42,0.6); color: #f8fafc; font-size: 13px; outline: none;" />
+                <button type="button" id="btnUpdateExpirationDate" class="btn-action btn-edit" style="padding: 5px 12px; font-size: 12px; font-weight: 600; background: #f59e0b; color: white; border: none; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+                  <i class="fa-solid fa-calendar-check"></i>
+                  <span>Update</span>
+                </button>
+              </div>
+            </div>
+            <div class="biz-info-item">
+              <span class="biz-info-label">License Renewal Date</span>
+              <div style="display: flex; gap: 8px; align-items: center; margin-top: 4px;">
+                <input type="date" id="modalBizRenewalDate" class="renewal-date-input" style="padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(15,23,42,0.6); color: #f8fafc; font-size: 13px; outline: none;" />
+                <button type="button" id="btnUpdateRenewalDate" class="btn-action btn-edit" style="padding: 5px 12px; font-size: 12px; font-weight: 600; background: #6366f1; color: white; border: none; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+                  <i class="fa-solid fa-arrows-rotate"></i>
+                  <span>Update</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Module Configuration -->
+        <div class="modal-section-box" style="margin-top: 20px;">
+          <div class="modal-section-header">
+            <div>
+              <div class="modal-section-title">
+                <i class="fa-solid fa-cubes-stacked" style="color: #10b981;"></i>
+                <span>POS Module Configuration</span>
+              </div>
+              <div class="modal-section-desc">
+                Enable or disable feature modules for this business. Disabled modules cannot be accessed by terminals.
+              </div>
+            </div>
+          </div>
+
+          <div class="module-config-list" id="moduleConfigList">
+            <!-- 1. Dine-In -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">
+                  <i class="fa-solid fa-utensils"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Dine-In Module</div>
+                  <div class="mod-desc">Floor plan, table layout management, and dine-in order handling.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Dine-In module">
+                  <input type="checkbox" id="modToggleDineIn" data-mod="module_dine_in">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 2. Quick Sale (Always Enabled & Locked) -->
+            <div class="module-config-card is-locked">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border-color: rgba(16, 185, 129, 0.3);">
+                  <i class="fa-solid fa-bolt"></i>
+                </div>
+                <div>
+                  <div class="mod-title">
+                    Quick Sale Module
+                    <span class="badge-locked"><i class="fa-solid fa-lock"></i> Locked &bull; Always Enabled</span>
+                  </div>
+                  <div class="mod-desc">Core fast cash checkout and direct counter sale operations.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Quick Sale must remain enabled and locked">
+                  <input type="checkbox" id="modToggleQuickSale" data-mod="module_quick_sale" checked disabled>
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 3. Analytics Dashboard -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(59, 130, 246, 0.15); color: #3b82f6; border-color: rgba(59, 130, 246, 0.3);">
+                  <i class="fa-solid fa-chart-pie"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Analytics Dashboard</div>
+                  <div class="mod-desc">Real-time revenue telemetry, metrics, hourly sales charts, and reporting.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Analytics Dashboard">
+                  <input type="checkbox" id="modToggleAnalytics" data-mod="module_analytics_dashboard">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 4. Printers Configuration -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(139, 92, 246, 0.15); color: #8b5cf6; border-color: rgba(139, 92, 246, 0.3);">
+                  <i class="fa-solid fa-print"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Printers Configuration</div>
+                  <div class="mod-desc">Configure thermal receipt printers, kitchen printers, and printer routing.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Printers Configuration">
+                  <input type="checkbox" id="modTogglePrinters" data-mod="module_printers">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 5. Barcode Management -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(236, 72, 153, 0.15); color: #ec4899; border-color: rgba(236, 72, 153, 0.3);">
+                  <i class="fa-solid fa-barcode"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Barcode Management</div>
+                  <div class="mod-desc">Product barcode scanning, hardware barcode scanner support, and SKU lookup.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Barcode Management">
+                  <input type="checkbox" id="modToggleBarcode" data-mod="module_barcode">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 6. Email Configuration -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(14, 165, 233, 0.15); color: #0ea5e9; border-color: rgba(14, 165, 233, 0.3);">
+                  <i class="fa-solid fa-envelope"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Email Configuration</div>
+                  <div class="mod-desc">Automated shift end Z-Report emails, OAuth sender settings, and alerts.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Email Configuration">
+                  <input type="checkbox" id="modToggleEmail" data-mod="module_email_configuration">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 7. Stock Management -->
+            <div class="module-config-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(20, 184, 166, 0.15); color: #14b8a6; border-color: rgba(20, 184, 166, 0.3);">
+                  <i class="fa-solid fa-boxes-stacked"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Stock Management</div>
+                  <div class="mod-desc">Inventory management, live stock deductions, and low stock warnings.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Stock Management">
+                  <input type="checkbox" id="modToggleStock" data-mod="module_stock_management">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Module 8: Smart Ordering -->
+            <div class="mod-card">
+              <div class="mod-card-left">
+                <div class="mod-icon-box" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border-color: rgba(16, 185, 129, 0.3);">
+                  <i class="fa-solid fa-mobile-screen-button"></i>
+                </div>
+                <div>
+                  <div class="mod-title">Smart Ordering</div>
+                  <div class="mod-desc">Table QR ordering, customer self-service menu, and real-time smart order dispatching.</div>
+                </div>
+              </div>
+              <div class="mod-card-right">
+                <label class="sa-toggle-switch" title="Toggle Smart Ordering">
+                  <input type="checkbox" id="modToggleSmartOrdering" data-mod="module_smart_ordering">
+                  <span class="sa-slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="footer-left">
+          <span style="font-size: 12px; color: var(--text-dark);">
+            <i class="fa-solid fa-shield-halved" style="color: #64748b; margin-right: 4px;"></i>
+            Changes take effect immediately on next terminal synchronization.
+          </span>
+        </div>
+        <div class="footer-right">
+          <button type="button" class="btn-cancel-modal" id="cancelBizModalBtn">Cancel</button>
+          <button type="button" class="btn-save-modules" id="saveBizModulesBtn" style="padding: 9px 18px; font-size: 13px;">
+            <i class="fa-solid fa-floppy-disk"></i>
+            <span>Save Changes</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notice Container -->
+  <div id="toastContainer"></div>
+
+  <script src="/superadmin/js/auth.js"></script>
+  <script src="/superadmin/js/dashboard.js"></script>
+</body>
+
+</html>

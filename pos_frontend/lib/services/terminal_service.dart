@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
@@ -14,6 +15,14 @@ class TerminalService {
   TerminalService._();
   static final TerminalService instance = TerminalService._();
 
+  /// Overridable HTTP client so widget and unit tests can drive terminal
+  /// selection without a live server.
+  @visibleForTesting
+  http.Client client = http.Client();
+
+  static const String _prefTerminalPrintReceiptMap =
+      'pref_terminal_print_receipt_map';
+
   /// In-memory mirror of the stored terminal, so the many callers that gate on
   /// [current] do not each have to await SharedPreferences on every rebuild.
   TerminalModel? _current;
@@ -25,11 +34,20 @@ class TerminalService {
   /// terminal has been chosen — printing is opt-in, never assumed.
   bool get canPrint => _current?.canPrint ?? false;
 
+  /// In-memory cache of locally saved print-receipt toggle states per terminal ID.
+  Map<int, bool>? _localPrintReceiptMap;
+
   /// Loads all active terminals for the signed-in user's business.
   ///
   /// [subOnly] restricts the result to Sub terminals, which is what the Mobile
   /// POS needs — a phone must never claim to be the Primary till.
-  Future<Map<String, dynamic>> fetchTerminals({bool subOnly = false}) async {
+  ///
+  /// [includeInactive] fetches all terminals regardless of status. Used by the
+  /// Terminals settings screen so the operator sees the full picture.
+  Future<Map<String, dynamic>> fetchTerminals({
+    bool subOnly = false,
+    bool includeInactive = false,
+  }) async {
     try {
       final token = await AuthService.instance.getToken();
       if (token == null || token.isEmpty) {
@@ -40,26 +58,40 @@ class TerminalService {
         };
       }
 
-      final query = subOnly ? '?status=Active&type=Sub' : '?status=Active';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query');
+      String query;
+      if (subOnly) {
+        query = includeInactive ? '?type=Sub' : '?status=Active&type=Sub';
+      } else {
+        query = includeInactive ? '' : '?status=Active';
+      }
+      final bizId = await AuthService.instance.getBusinessId();
+      final bizParam = (bizId != null && bizId.isNotEmpty)
+          ? '${query.isEmpty ? '?' : '&'}business_id=${Uri.encodeComponent(bizId)}'
+          : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query$bizParam');
 
-      final response = await http.get(
+      final headers = await AuthService.instance.getAuthHeaders();
+      final response = await client.get(
         uri,
-        headers: {
-          ...AppConstants.apiHeaders,
-          'Authorization': 'Bearer $token',
-        },
+        headers: headers,
       ).timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (body['success'] == true) {
         final raw = body['terminals'] as List<dynamic>? ?? [];
+        final localMap = await getLocalPrintReceiptMap();
+        final terminals = raw.map((e) {
+          final t = TerminalModel.fromJson(e as Map<String, dynamic>);
+          if (localMap.containsKey(t.id)) {
+            return t.copyWith(printReceipt: localMap[t.id]);
+          }
+          return t;
+        }).toList();
+
         return {
           'success': true,
-          'terminals': raw
-              .map((e) => TerminalModel.fromJson(e as Map<String, dynamic>))
-              .toList(),
+          'terminals': terminals,
         };
       }
 
@@ -69,20 +101,93 @@ class TerminalService {
         'terminals': <TerminalModel>[],
       };
     } catch (e) {
+      // If server is unreachable, return locally cached terminal if available
+      final localTerminals = <TerminalModel>[];
+      if (_current != null) {
+        localTerminals.add(_current!);
+      }
       return {
         'success': false,
         'message': 'Unable to reach the server. Check your connection.',
-        'terminals': <TerminalModel>[],
+        'terminals': localTerminals,
       };
     }
+  }
+
+  // ── Local Print Receipt Settings ─────────────────────────
+
+  /// Loads the map of `{ terminalId: printReceipt }` from SharedPreferences.
+  Future<Map<int, bool>> getLocalPrintReceiptMap() async {
+    if (_localPrintReceiptMap != null) return _localPrintReceiptMap!;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefTerminalPrintReceiptMap);
+    final map = <int, bool>{};
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        for (final entry in decoded.entries) {
+          final id = int.tryParse(entry.key);
+          if (id != null && entry.value is bool) {
+            map[id] = entry.value as bool;
+          }
+        }
+      } catch (_) {}
+    }
+    _localPrintReceiptMap = map;
+    return map;
+  }
+
+  /// Sets and persists the `print_receipt` toggle for a terminal locally.
+  Future<void> setLocalTerminalPrintReceipt(int terminalId, bool printReceipt) async {
+    final map = await getLocalPrintReceiptMap();
+    map[terminalId] = printReceipt;
+    _localPrintReceiptMap = map;
+
+    final prefs = await SharedPreferences.getInstance();
+    final jsonMap = map.map((k, v) => MapEntry(k.toString(), v));
+    await prefs.setString(_prefTerminalPrintReceiptMap, jsonEncode(jsonMap));
+
+    if (_current != null && _current!.id == terminalId) {
+      _current = _current!.copyWith(printReceipt: printReceipt);
+      await prefs.setString(AppConstants.prefTerminal, _current!.toJsonString());
+    }
+  }
+
+  /// Checks whether receipt printing is enabled for a given terminal ID.
+  /// The Primary POS is always considered enabled for printing.
+  /// For Sub-terminals, reads local SharedPreferences state first.
+  bool isReceiptPrintEnabledForTerminal(int? terminalId) {
+    if (terminalId == null) return true;
+    if (_current != null && _current!.id == terminalId && _current!.isPrimary) {
+      return true;
+    }
+    if (_localPrintReceiptMap != null && _localPrintReceiptMap!.containsKey(terminalId)) {
+      return _localPrintReceiptMap![terminalId]!;
+    }
+    if (_current != null && _current!.id == terminalId) {
+      return _current!.isPrimary ? true : _current!.printReceipt;
+    }
+    return true;
+  }
+
+  /// Checks whether receipt printing is enabled for the currently active terminal on this device.
+  /// The Primary POS is always enabled.
+  bool isCurrentTerminalReceiptPrintEnabled() {
+    final cur = _current;
+    if (cur == null) return false;
+    if (cur.isPrimary) return true;
+    return isReceiptPrintEnabledForTerminal(cur.id);
   }
 
   // ── Persistence ───────────────────────────────────
 
   Future<void> selectTerminal(TerminalModel terminal) async {
-    _current = terminal;
+    final localMap = await getLocalPrintReceiptMap();
+    final effectivePrintReceipt =
+        localMap[terminal.id] ?? terminal.printReceipt;
+    _current = terminal.copyWith(printReceipt: effectivePrintReceipt);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(AppConstants.prefTerminal, terminal.toJsonString());
+    await prefs.setString(AppConstants.prefTerminal, _current!.toJsonString());
   }
 
   /// Restores the stored terminal into [current]. Call once at startup, before
@@ -96,7 +201,11 @@ class TerminalService {
     }
 
     try {
-      _current = TerminalModel.fromJsonString(raw);
+      final parsed = TerminalModel.fromJsonString(raw);
+      final localMap = await getLocalPrintReceiptMap();
+      final effectivePrintReceipt =
+          localMap[parsed.id] ?? parsed.printReceipt;
+      _current = parsed.copyWith(printReceipt: effectivePrintReceipt);
     } catch (_) {
       // A stored value written by an older build is not worth crashing over;
       // dropping it just sends the user back to terminal selection.
@@ -108,7 +217,60 @@ class TerminalService {
 
   Future<void> clearTerminal() async {
     _current = null;
+    _localPrintReceiptMap = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(AppConstants.prefTerminal);
+    await prefs.remove(_prefTerminalPrintReceiptMap);
+  }
+
+  /// Toggles the `print_receipt` flag for a terminal locally and best-effort on the server.
+  ///
+  /// Always saves locally first so no server/admin dependency blocks the cashier.
+  Future<Map<String, dynamic>> updateTerminalPrintReceipt({
+    required int terminalId,
+    required bool printReceipt,
+  }) async {
+    // 1. Save locally in SharedPreferences immediately
+    await setLocalTerminalPrintReceipt(terminalId, printReceipt);
+
+    // 2. Best-effort async update to backend
+    try {
+      final token = await AuthService.instance.getToken();
+      if (token != null && token.isNotEmpty) {
+        final bizId = await AuthService.instance.getBusinessId();
+        final uri = Uri.parse(
+            '${AppConstants.baseUrl}/api/terminals/$terminalId/print-receipt');
+
+        final headers = await AuthService.instance.getAuthHeaders(isJson: true);
+        final response = await client
+            .patch(
+              uri,
+              headers: headers,
+              body: jsonEncode({
+                'print_receipt': printReceipt,
+                if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+              }),
+            )
+            .timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body) as Map<String, dynamic>;
+          return {
+            'success': true,
+            'message': body['message']?.toString() ??
+                'Receipt printing ${printReceipt ? 'enabled' : 'disabled'}.',
+            'terminal': body['terminal'],
+          };
+        }
+      }
+    } catch (_) {
+      // Non-fatal: Local save succeeded
+    }
+
+    return {
+      'success': true,
+      'message': 'Receipt printing ${printReceipt ? 'enabled' : 'disabled'}.',
+    };
   }
 }
+

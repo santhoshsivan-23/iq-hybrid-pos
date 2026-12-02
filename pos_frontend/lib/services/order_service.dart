@@ -1,9 +1,15 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../data/order_sqlite.dart';
 import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
+import 'cash_float_service.dart';
+import 'receipt_auto_print.dart';
+import 'settings_service.dart';
 import 'terminal_service.dart';
+import '../models/coupon_model.dart';
+import '../models/tax_model.dart';
 
 /// A kitchen print this terminal has claimed and now owes an answer for.
 ///
@@ -36,11 +42,7 @@ class OrderService {
   /// an order cannot claim to have been rung up by someone else. It stays
   /// optional: the order still saves without a token, just unattributed.
   Future<Map<String, String>> _authedJsonHeaders() async {
-    final token = await AuthService.instance.getToken();
-    return {
-      ...AppConstants.jsonHeaders,
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-    };
+    return await AuthService.instance.getAuthHeaders(isJson: true);
   }
 
   // ── Valid statuses ────────────────────────────────────────────
@@ -56,17 +58,6 @@ class OrderService {
   // Which station rang an order — mirrors terminals.terminal_type.
   static const String terminalTypePrimary = 'Primary';
   static const String terminalTypeSub     = 'Sub';
-
-  // ── Valid payment methods ─────────────────────────────────────
-  /// Shown in the dashboard's Recent Orders table.
-  static const List<String> paymentMethods = [
-    'Cash',
-    'Credit Card',
-    'Debit Card',
-    'UPI',
-    'Wallet',
-    'Other',
-  ];
 
   /// Create an order in backend MySQL database.
   ///
@@ -90,9 +81,11 @@ class OrderService {
   /// Falls back to the old constant rather than an empty string when no user is
   /// stored, so a session-less caller behaves exactly as it did before.
   Future<String> _resolveBusinessId() async {
-    final user = await AuthService.instance.getStoredUser();
-    final id = user?.businessId.trim() ?? '';
-    return id.isEmpty ? '100' : id;
+    try {
+      final biz = await SettingsService.resolveCurrentBusinessId();
+      if (biz.isNotEmpty) return biz;
+    } catch (_) {}
+    return await AuthService.instance.getBusinessId() ?? '';
   }
 
   Future<Map<String, dynamic>> placeOrder({
@@ -104,22 +97,53 @@ class OrderService {
     required double discountAmount,
     required double taxPercentage,
     required double taxAmount,
+    int? taxGroupId,
+    String? taxGroupName,
+    List<OrderTaxBreakdownItem>? taxBreakdown,
     required double grandTotal,
     String orderStatus = statusPending,
     int? floorId,
     String? floorName,
     int? tableId,
     String? tableName,
+    int? pax,
     String orderType = typeQuickSale,
+    int? customerId,
     String? customerName,
+    String? customerPhone,
     String paymentMethod = 'Cash',
+    List<Map<String, dynamic>>? splitPayments,
+    int? couponId,
+    String? couponCode,
+    List<AppliedCouponEntry>? coupons,
+    int? shiftId,
   }) async {
+    final isLocalQuickSaleCompletion =
+        orderType == typeQuickSale &&
+        orderStatus == statusCompleted &&
+        (TerminalService.instance.current?.isPrimary ?? false);
+    final quickSalePrintToken = isLocalQuickSaleCompletion
+        ? ReceiptAutoPrint.instance.beginLocalQuickSaleCheckout()
+        : null;
+
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders');
       // Only the id is sent; the backend looks the name and type up in the
       // terminals table so an order cannot mislabel which station rang it.
       final terminalId = TerminalService.instance.current?.id;
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final activeShiftId = shiftId ??
+          CashFloatService.instance.currentShift.value?.id ??
+          await SettingsService.instance.getLastSyncedShiftId();
+      final effectiveCoupons = coupons != null && coupons.isNotEmpty
+          ? coupons
+          : null;
+      final effectivePrimaryId = effectiveCoupons != null
+          ? (effectiveCoupons.first.id > 0 ? effectiveCoupons.first.id : couponId)
+          : couponId;
+      final effectivePrimaryCode = effectiveCoupons != null
+          ? effectiveCoupons.first.couponCode
+          : couponCode;
       final response = await client
           .post(
             uri,
@@ -127,6 +151,8 @@ class OrderService {
             body: jsonEncode({
               'business_id':    resolvedBusinessId,
               'terminal_id':    terminalId,
+              if (activeShiftId != null && activeShiftId > 0)
+                'shift_id':     activeShiftId,
               'items':          items,
               'subtotal':       subtotal,
               'discount_type':  discountType,
@@ -134,26 +160,103 @@ class OrderService {
               'discount_amount': discountAmount,
               'tax_percentage': taxPercentage,
               'tax_amount':     taxAmount,
+              if (taxGroupId != null && taxGroupId > 0)
+                'tax_group_id': taxGroupId,
               'grand_total':    grandTotal,
               'order_status':   orderStatus,
               'floor_id':       floorId,
               'floor_name':     floorName,
               'table_id':       tableId,
               'table_name':     tableName,
+              if (pax != null && pax > 0) 'pax': pax,
               'order_type':     orderType,
+              if (customerId != null && customerId > 0)
+                'customer_id':   customerId,
               'customer_name':  customerName,
+              if (customerPhone != null && customerPhone.trim().isNotEmpty)
+                'customer_phone': customerPhone.trim(),
               'payment_method': paymentMethod,
+              if (splitPayments != null && splitPayments.isNotEmpty)
+                'split_payments': splitPayments,
+              if (effectivePrimaryId != null && effectivePrimaryId > 0)
+                'coupon_id': effectivePrimaryId,
+              if (effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+                'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+              if (effectiveCoupons != null)
+                'coupons': effectiveCoupons.map((c) => c.toOrderJson()).toList(),
             }),
           )
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        final savedOrderId = AppConstants.parseInt(body['order_id'] ?? body['id']);
+        // Mark printed before SQLite save and before releasing quickSalePrintToken
+        // so socket order.created events never trigger a duplicate auto-print.
+        if (isLocalQuickSaleCompletion && savedOrderId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(savedOrderId);
+        }
+        if (savedOrderId > 0) {
+          final serverOrder = body['order'] is Map
+              ? Map<String, dynamic>.from(body['order'] as Map)
+              : const <String, dynamic>{};
+          await OrderSqlite.instance.saveOrderFromMap({
+            ...body,
+            ...serverOrder,
+            'id': savedOrderId,
+            'order_id': savedOrderId,
+            'business_id': body['business_id'] ??
+                serverOrder['business_id'] ??
+                (resolvedBusinessId.isNotEmpty ? resolvedBusinessId : null),
+            'order_number': body['order_number'] ?? serverOrder['order_number'],
+            'table_id': tableId,
+            'table_name': tableName,
+            'floor_id': floorId,
+            'floor_name': floorName,
+            'pax': pax ?? (orderType == typeDineIn ? 1 : 0),
+            'order_status': orderStatus,
+            'order_type': orderType,
+            'subtotal': subtotal,
+            'discount_type': body['discount_type'] ?? discountType,
+            'discount_value': body['discount_value'] ?? discountValue,
+            'discount_amount': body['discount_amount'] ?? discountAmount,
+            'tax_percentage': body['tax_percentage'] ?? serverOrder['tax_percentage'] ?? taxPercentage,
+            'tax_amount': body['tax_amount'] ?? serverOrder['tax_amount'] ?? taxAmount,
+            if ((serverOrder['tax_group_id'] ?? body['tax_group_id'] ?? taxGroupId) != null)
+              'tax_group_id': serverOrder['tax_group_id'] ?? body['tax_group_id'] ?? taxGroupId,
+            if ((serverOrder['tax_group_name'] ?? body['tax_group_name'] ?? taxGroupName) != null)
+              'tax_group_name': serverOrder['tax_group_name'] ?? body['tax_group_name'] ?? taxGroupName,
+            if ((serverOrder['tax_breakdown'] ?? body['tax_breakdown']) != null)
+              'tax_breakdown': serverOrder['tax_breakdown'] ?? body['tax_breakdown']
+            else if (taxBreakdown != null && taxBreakdown.isNotEmpty)
+              'tax_breakdown': taxBreakdown.map((t) => t.toJson()).toList(),
+            'grand_total': body['grand_total'] ?? grandTotal,
+            if (customerId != null && customerId > 0)
+              'customer_id': body['customer_id'] ?? customerId,
+            if (customerName != null)
+              'customer_name': body['customer_name'] ?? customerName,
+            if (customerPhone != null)
+              'customer_phone': body['customer_phone'] ?? customerPhone,
+            if (couponId != null && couponId > 0)
+              'applied_coupon_id': body['applied_coupon_id'] ?? couponId,
+            if (couponCode != null)
+              'applied_coupon_code': body['applied_coupon_code'] ?? couponCode,
+            'items': (serverOrder['items'] is List && (serverOrder['items'] as List).isNotEmpty)
+                ? serverOrder['items']
+                : items,
+          });
+        }
+      }
       return body;
     } catch (e) {
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
       };
+    } finally {
+      if (quickSalePrintToken != null) {
+        ReceiptAutoPrint.instance.endLocalQuickSaleCheckout(quickSalePrintToken);
+      }
     }
   }
 
@@ -173,11 +276,14 @@ class OrderService {
     String startDate = '',
     String endDate   = '',
     String terminalType = '',
+    String? businessId,
   }) async {
     try {
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final qParams = <String>[
         'page=$page',
         'limit=$limit',
+        if (resolvedBusinessId.isNotEmpty) 'business_id=$resolvedBusinessId',
         if (status.isNotEmpty)    'status=$status',
         if (floorId != null)      'floor_id=$floorId',
         if (tableId != null)      'table_id=$tableId',
@@ -187,7 +293,7 @@ class OrderService {
         if (terminalType.isNotEmpty) 'terminal_type=$terminalType',
       ];
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -207,8 +313,98 @@ class OrderService {
   /// falls back to the list row when it is unavailable.
   Future<Map<String, dynamic>> getOrderById(int orderId) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId$q');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true && body['order'] is Map) {
+        final orderMap = Map<String, dynamic>.from(body['order'] as Map);
+        await OrderSqlite.instance.saveOrderFromMap(orderMap);
+      }
+      return body;
+    } catch (e) {
+      final cached = await OrderSqlite.instance.getOrderById(orderId);
+      if (cached != null) {
+        return {'success': true, 'order': cached};
+      }
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Headers with optional Bearer token for authenticated GET/DELETE calls.
+  Future<Map<String, String>> _authedApiHeaders() async {
+    return await AuthService.instance.getAuthHeaders();
+  }
+
+  /// Get order with refundable items, remaining quantities, and refund history.
+  Future<Map<String, dynamic>> getRefundableOrder(int orderId) async {
+    try {
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable$q');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
+      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Process a Partial or Full Refund on a completed order.
+  Future<Map<String, dynamic>> processRefund({
+    required int orderId,
+    required String refundType, // 'Partial' | 'Full'
+    required List<Map<String, dynamic>> items,
+    required String refundReason,
+    String refundPaymentMethod = 'Cash',
+    String? notes,
+    int? terminalId,
+  }) async {
+    try {
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
+      final resolvedTerminalId =
+          terminalId ?? TerminalService.instance.current?.id;
+      final bId = await _resolveBusinessId();
+      final payload = <String, dynamic>{
+        if (bId.isNotEmpty) 'business_id': bId,
+        'refund_type': refundType,
+        'items': items,
+        'refund_reason': refundReason,
+        'refund_payment_method': refundPaymentMethod,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        'terminal_id': ?resolvedTerminalId,
+      };
+
+      final response = await client
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error processing refund: $e',
+      };
+    }
+  }
+
+  /// Get all past refund records for an order.
+  Future<Map<String, dynamic>> getOrderRefunds(int orderId) async {
+    try {
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refunds');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -220,10 +416,11 @@ class OrderService {
   }
 
   /// Get summary order counts (All, Completed, Pending, Canceled).
-  Future<Map<String, dynamic>> getOrderStats() async {
+  Future<Map<String, dynamic>> getOrderStats({String? businessId}) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats');
-      final response = await client.get(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats?business_id=$resolvedBusinessId');
+      final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
       return body;
     } catch (e) {
@@ -236,11 +433,44 @@ class OrderService {
   }
 
   /// Permanently delete all canceled orders from database.
-  Future<Map<String, dynamic>> deleteCancelledOrders() async {
+  Future<Map<String, dynamic>> deleteCancelledOrders({String? businessId}) async {
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled');
-      final response = await client.delete(uri, headers: AppConstants.apiHeaders).timeout(const Duration(seconds: 15));
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled?business_id=$resolvedBusinessId');
+      final response = await client.delete(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
       final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      return body;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Permanently delete an individual order by ID (e.g. on Void).
+  Future<Map<String, dynamic>> deleteOrder(
+    int orderId, {
+    String? businessId,
+  }) async {
+    try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}/api/orders/$orderId?business_id=${Uri.encodeComponent(effectiveBizId)}',
+      );
+      final headers = await _authedApiHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['x-business-id'] = effectiveBizId;
+      }
+      final response = await client
+          .delete(uri, headers: headers)
+          .timeout(const Duration(seconds: 15));
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await OrderSqlite.instance.deleteOrder(orderId);
+      }
       return body;
     } catch (e) {
       return {
@@ -273,23 +503,59 @@ class OrderService {
 
   /// Check if a given table has an active KitchenIn order.
   /// Returns the order map (with items) or null.
-  Future<Map<String, dynamic>?> getActiveOrderForTable(int tableId) async {
+  ///
+  /// Always fetches the latest active order from the backend API first and caches
+  /// it in [OrderSqlite]. If the API explicitly returns an empty order list,
+  /// clears any stale local active rows for that table and returns null.
+  /// Falls back to [OrderSqlite] only when offline or when the API request fails.
+  Future<Map<String, dynamic>?> getActiveOrderForTable(
+    int tableId, {
+    String? businessId,
+  }) async {
+    final resolvedBizId = (businessId != null && businessId.trim().isNotEmpty)
+        ? businessId.trim()
+        : await _resolveBusinessId();
     try {
       final res = await getOrders(
         tableId: tableId,
         status: statusKitchenIn,
         orderType: typeDineIn,
         limit: 1,
+        businessId: resolvedBizId,
       );
       if (res['success'] == true) {
         final orders = res['orders'] as List<dynamic>? ?? [];
         if (orders.isNotEmpty) {
-          return orders.first as Map<String, dynamic>;
+          final orderMap = Map<String, dynamic>.from(orders.first as Map);
+          final responseTableId = orderMap['table_id'] != null
+              ? AppConstants.parseInt(orderMap['table_id'])
+              : null;
+          if (responseTableId == null || responseTableId == tableId) {
+            if ((orderMap['business_id'] == null ||
+                    orderMap['business_id'].toString().trim().isEmpty) &&
+                resolvedBizId.isNotEmpty) {
+              orderMap['business_id'] = resolvedBizId;
+            }
+            await OrderSqlite.instance.saveOrderFromMap(orderMap);
+            return orderMap;
+          }
+          return null;
         }
+        await OrderSqlite.instance.clearActiveOrdersForTable(
+          tableId,
+          businessId: resolvedBizId,
+        );
+        return null;
       }
-      return null;
+      return await OrderSqlite.instance.getActiveOrderForTable(
+        tableId,
+        businessId: resolvedBizId,
+      );
     } catch (_) {
-      return null;
+      return await OrderSqlite.instance.getActiveOrderForTable(
+        tableId,
+        businessId: resolvedBizId,
+      );
     }
   }
 
@@ -308,10 +574,17 @@ class OrderService {
   /// second copy of an order the kitchen made twice.
   Future<bool> claimKitchenPrint(int orderId) async {
     try {
+      final bId = await _resolveBusinessId();
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-print');
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({
+              if (bId.isNotEmpty) 'business_id': bId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       return body['claimed'] == true;
@@ -349,6 +622,7 @@ class OrderService {
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
               'terminal_id': TerminalService.instance.current?.id,
             }),
           )
@@ -388,8 +662,8 @@ class OrderService {
       final response = await client
           .post(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'printed': printed}),
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(), 'printed': printed}),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -409,10 +683,12 @@ class OrderService {
   Future<KitchenDelta> getKitchenPending(int orderId) async {
     if (orderId <= 0) return KitchenDelta.empty;
     try {
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -432,10 +708,12 @@ class OrderService {
   Future<Map<String, int>?> getKitchenSentQuantities(int orderId) async {
     if (orderId <= 0) return null;
     try {
+      final bId = await _resolveBusinessId();
+      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
-          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending');
+          '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-pending$q');
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -449,17 +727,82 @@ class OrderService {
   /// Update order status.
   ///
   /// Valid statuses: 'Pending', 'KitchenIn', 'Completed', 'Cancelled'.
-  Future<Map<String, dynamic>> updateOrderStatus(int orderId, String newStatus) async {
+  Future<Map<String, dynamic>> updateOrderStatus(
+    int orderId,
+    String newStatus, {
+    int? pax,
+    String? paymentMethod,
+    List<Map<String, dynamic>>? splitPayments,
+    String? discountType,
+    double? discountValue,
+    int? couponId,
+    String? couponCode,
+    List<AppliedCouponEntry>? coupons,
+    bool removeCoupon = false,
+    int? shiftId,
+    int? customerId,
+    String? customerName,
+    String? customerPhone,
+  }) async {
+    // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
+    if (newStatus == statusCompleted &&
+        (TerminalService.instance.current?.isPrimary ?? false) &&
+        orderId > 0) {
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+    }
+
     try {
-      final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/status');
+      final currentTerminal = TerminalService.instance.current;
+      final activeShiftId = shiftId ??
+          CashFloatService.instance.currentShift.value?.id ??
+          await SettingsService.instance.getLastSyncedShiftId();
+      final hasCouponsList = coupons != null;
+      final effectivePrimaryId = hasCouponsList && coupons.isNotEmpty
+          ? (coupons.first.id > 0 ? coupons.first.id : couponId)
+          : couponId;
+      final effectivePrimaryCode = hasCouponsList && coupons.isNotEmpty
+          ? coupons.first.couponCode
+          : couponCode;
+      final effectiveRemoveCoupon = removeCoupon || (hasCouponsList && coupons.isEmpty);
       final response = await client
           .put(
             uri,
-            headers: AppConstants.jsonHeaders,
-            body: jsonEncode({'order_status': newStatus}),
+            headers: await _authedJsonHeaders(),
+            body: jsonEncode({
+              if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+              'order_status': newStatus,
+              if (pax != null && pax > 0) 'pax': pax,
+              if (activeShiftId != null && activeShiftId > 0)
+                'shift_id': activeShiftId,
+              if (paymentMethod != null && paymentMethod.trim().isNotEmpty)
+                'payment_method': paymentMethod.trim(),
+              if (splitPayments != null && splitPayments.isNotEmpty)
+                'split_payments': splitPayments,
+              if (currentTerminal != null) 'terminal_id': currentTerminal.id,
+              'discount_type': ?discountType,
+              'discount_value': ?discountValue,
+              if (!effectiveRemoveCoupon && effectivePrimaryId != null && effectivePrimaryId > 0)
+                'coupon_id': effectivePrimaryId,
+              if (!effectiveRemoveCoupon && effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+                'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+              if (!effectiveRemoveCoupon && hasCouponsList && coupons.isNotEmpty)
+                'coupons': coupons.map((c) => c.toOrderJson()).toList(),
+              if (effectiveRemoveCoupon) 'remove_coupon': true,
+              if (effectiveRemoveCoupon && hasCouponsList) 'coupons': const [],
+              if (customerId != null && customerId > 0)
+                'customer_id': customerId,
+              if (customerName != null && customerName.trim().isNotEmpty)
+                'customer_name': customerName.trim(),
+              if (customerPhone != null && customerPhone.trim().isNotEmpty)
+                'customer_phone': customerPhone.trim(),
+            }),
           )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        await OrderSqlite.instance.updateOrderStatus(orderId, newStatus, pax: pax);
+      }
       return body;
     } catch (e) {
       return {
@@ -479,12 +822,19 @@ class OrderService {
   ///
   /// [status]    Optional: 'KitchenIn' | 'Ready'
   /// [orderType] Optional: 'DineIn' | 'QuickSale'
+  /// [businessId] Optional override; if omitted or empty, resolves dynamically.
   Future<Map<String, dynamic>> getKitchenTickets({
     String status    = '',
     String orderType = '',
+    String? businessId,
   }) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+
       final qParams = <String>[
+        if (effectiveBizId.isNotEmpty) 'business_id=${Uri.encodeComponent(effectiveBizId)}',
         if (status.isNotEmpty)    'status=$status',
         if (orderType.isNotEmpty) 'order_type=$orderType',
       ];
@@ -492,8 +842,12 @@ class OrderService {
         '${AppConstants.baseUrl}/api/kitchen-tickets'
         '${qParams.isNotEmpty ? '?${qParams.join('&')}' : ''}',
       );
+      final headers = await _authedApiHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .get(uri, headers: AppConstants.apiHeaders)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
@@ -508,13 +862,27 @@ class OrderService {
   /// Advances a kitchen ticket from KitchenIn → Ready.
   ///
   /// Does NOT change the POS order_status.
-  Future<Map<String, dynamic>> markTicketReady(int ticketId) async {
+  Future<Map<String, dynamic>> markTicketReady(int ticketId, {String? businessId}) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final qParam = effectiveBizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready',
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/ready$qParam',
       );
+      final headers = await _authedJsonHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
@@ -528,19 +896,87 @@ class OrderService {
   /// Closes a kitchen ticket (any → Closed). Removes it from KDS/ODS.
   ///
   /// Does NOT change the POS order_status, payment status, or table status.
-  Future<Map<String, dynamic>> closeTicket(int ticketId) async {
+  Future<Map<String, dynamic>> closeTicket(int ticketId, {String? businessId}) async {
     try {
+      final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
+          ? businessId.trim()
+          : await _resolveBusinessId();
+      final qParam = effectiveBizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBizId)}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close',
+        '${AppConstants.baseUrl}/api/kitchen-tickets/$ticketId/close$qParam',
       );
+      final headers = await _authedJsonHeaders();
+      if (effectiveBizId.isNotEmpty) {
+        headers['X-Business-Id'] = effectiveBizId;
+      }
       final response = await client
-          .post(uri, headers: AppConstants.jsonHeaders)
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+            }),
+          )
           .timeout(const Duration(seconds: 15));
       return jsonDecode(response.body) as Map<String, dynamic>;
     } catch (e) {
       return {
         'success': false,
         'message': 'Error connecting to server: $e',
+      };
+    }
+  }
+
+  /// Fetches ongoing orders placed via Smart Ordering.
+  Future<Map<String, dynamic>> getOngoingSmartOrders({
+    required String businessId,
+  }) async {
+    try {
+      final queryParams = <String, String>{
+        'status': 'ongoing',
+        'order_source': 'Smart Ordering',
+        if (businessId.isNotEmpty) 'business_id': businessId,
+      };
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders')
+          .replace(queryParameters: queryParams);
+      final response = await client
+          .get(uri, headers: await _authedApiHeaders())
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'orders': [],
+      };
+    }
+  }
+
+  /// Fetches completed orders placed via Smart Ordering within the specified cash register time window.
+  Future<Map<String, dynamic>> getCompletedSmartOrders({
+    required String businessId,
+    required String startTime,
+    required String endTime,
+  }) async {
+    try {
+      final queryParams = <String, String>{
+        'status': 'completed',
+        'order_source': 'Smart Ordering',
+        if (businessId.isNotEmpty) 'business_id': businessId,
+        'start_time': startTime,
+        'end_time': endTime,
+      };
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/orders')
+          .replace(queryParameters: queryParams);
+      final response = await client
+          .get(uri, headers: await _authedApiHeaders())
+          .timeout(const Duration(seconds: 15));
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Error connecting to server: $e',
+        'orders': [],
       };
     }
   }

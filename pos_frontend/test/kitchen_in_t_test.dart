@@ -7,14 +7,19 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/screens/kitchen_in_t_screen.dart';
+import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/settings_service.dart';
 
 /// Query strings the screen asked for, so the terminal_type filter can be
 /// asserted rather than assumed.
 late List<String> _requestedQueries;
 
-/// Status writes the screen sent: (orderId, newStatus).
-late List<List<String>> _statusWrites;
+/// Query strings requested from `/api/payment-methods`.
+late List<String> _paymentQueries;
+
+/// Status writes the screen sent: (orderId, newStatus, paymentMethod).
+late List<List<String?>> _statusWrites;
 
 /// Current server-side status of order 501, so a refetch reflects a write.
 late String _order501Status;
@@ -78,9 +83,35 @@ http.Client _client() {
       final id = path.split('/')[3];
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       final status = body['order_status'] as String;
-      _statusWrites.add([id, status]);
+      final paymentMethod = body['payment_method'] as String?;
+      _statusWrites.add([id, status, paymentMethod]);
       if (id == '501') _order501Status = status;
       return http.Response('{"success":true,"message":"ok"}', 200);
+    }
+
+    if (path == '/api/payment-methods' && request.method == 'GET') {
+      _paymentQueries.add(request.url.query);
+      return _json({
+        'success': true,
+        'payment_methods': [
+          {
+            'id': 1,
+            'name': 'Cash',
+            'code': 'cash',
+            'available_in': 'Both',
+            'is_enabled': 1,
+            'is_permanent': 1,
+          },
+          {
+            'id': 2,
+            'name': 'UPI / QR Pay',
+            'code': 'upi_qr',
+            'available_in': 'POS',
+            'is_enabled': 1,
+            'is_permanent': 0,
+          },
+        ],
+      });
     }
 
     if (path.startsWith('/api/orders')) {
@@ -123,10 +154,20 @@ Future<void> _pump(WidgetTester tester) async {
 void main() {
   setUp(() {
     _requestedQueries = [];
+    _paymentQueries = [];
     _statusWrites = [];
     _order501Status = OrderService.statusPending;
     SharedPreferences.setMockInitialValues({});
-    OrderService.instance.client = _client();
+    CashFloatService.instance.isOpen.value = true;
+    final mockClient = _client();
+    OrderService.instance.client = mockClient;
+    SettingsService.instance.client = mockClient;
+  });
+
+  tearDown(() {
+    CashFloatService.instance.isOpen.value = false;
+    OrderService.instance.client = http.Client();
+    SettingsService.instance.client = http.Client();
   });
 
   group('Kitchen In (T)', () {
@@ -162,23 +203,35 @@ void main() {
       );
     });
 
-    testWidgets('modifiers and combo lines are rendered as separate chips',
+    testWidgets('order items are hidden by default and expand/collapse on dropdown tap',
         (tester) async {
       await _pump(tester);
 
+      // Initially items are hidden
+      expect(find.text('Combo A'), findsNothing);
+      expect(find.text('Latte'), findsNothing);
+      expect(find.text('₹396.90'), findsOneWidget); // grand total is visible in main order info
+
+      // Tap the dropdown icon to expand
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+
+      // Now items, modifiers and sub-prices are visible
       expect(find.text('Combo A'), findsOneWidget);
       expect(find.text('Latte'), findsOneWidget);
       expect(find.text('> Burger'), findsOneWidget);
       expect(find.text('> Fries'), findsOneWidget);
       expect(find.text('• Extra shot (x2)'), findsOneWidget);
-    });
-
-    testWidgets('shows the money the Sub-Terminal sent', (tester) async {
-      await _pump(tester);
-
-      expect(find.text('₹396.90'), findsOneWidget); // grand total
       expect(find.text('₹300.00'), findsOneWidget); // 100 x 3
       expect(find.text('₹120.00'), findsOneWidget); // 60 x 2
+
+      // Tap again to collapse
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+
+      // Items are hidden again
+      expect(find.text('Combo A'), findsNothing);
+      expect(find.text('Latte'), findsNothing);
     });
 
     testWidgets('carries the customer and the handheld that rang it',
@@ -198,7 +251,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(_statusWrites, [
-        ['501', OrderService.statusKitchenIn],
+        ['501', OrderService.statusKitchenIn, null],
       ]);
 
       // The card stays on the board, now orange, and the move is no longer
@@ -213,7 +266,7 @@ void main() {
       );
     });
 
-    testWidgets('Complete Order completes it and clears the board',
+    testWidgets('Complete Order requires payment type selection and clears the board',
         (tester) async {
       await _pump(tester);
 
@@ -222,10 +275,61 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Popup opens and queries POS-filtered enabled payment methods.
+      expect(find.text('Select Payment Type'), findsOneWidget);
+      expect(_paymentQueries, ['enabled_only=true&channel=pos']);
+      expect(find.text('Cash'), findsOneWidget);
+      expect(find.text('UPI / QR Pay'), findsOneWidget);
+
+      // Nothing written until an explicit payment type is chosen and confirmed.
+      expect(_statusWrites, isEmpty);
+      await tester.tap(find.text('UPI / QR Pay'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Complete'));
+      await tester.pumpAndSettle();
+
       expect(_statusWrites, [
-        ['501', OrderService.statusCompleted],
+        ['501', OrderService.statusCompleted, 'UPI / QR Pay'],
       ]);
       expect(find.text('ORD-500001'), findsNothing);
+      expect(find.text('No Quick Sale Tickets'), findsOneWidget);
+    });
+
+    testWidgets('cancelling payment popup keeps the ticket on the board',
+        (tester) async {
+      await _pump(tester);
+
+      await tester.tap(
+        find.widgetWithText(ElevatedButton, 'Complete Order'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Payment Type'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(_statusWrites, isEmpty);
+      expect(find.text('ORD-500001'), findsOneWidget);
+    });
+
+    testWidgets('Kitchen In -> Complete Order prompts payment type and records Cash',
+        (tester) async {
+      _order501Status = OrderService.statusKitchenIn;
+      await _pump(tester);
+
+      await tester.tap(
+        find.widgetWithText(ElevatedButton, 'Complete Order'),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Cash'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Complete'));
+      await tester.pumpAndSettle();
+
+      expect(_statusWrites, [
+        ['501', OrderService.statusCompleted, 'Cash'],
+      ]);
       expect(find.text('No Quick Sale Tickets'), findsOneWidget);
     });
 

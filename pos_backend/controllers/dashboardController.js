@@ -54,30 +54,49 @@ const COMPLETED = 'Completed';
  * Order counts additionally exclude cancelled orders but keep open ones,
  * so "Total Orders" reflects everything taken in that day.
  */
-async function fetchTotals(startDateTime, endDateTime) {
+async function fetchTotals(startDateTime, endDateTime, businessId) {
   const [rows] = await db.execute(
     `SELECT
        COUNT(*)                                                                  AS total_orders,
-       COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END)     AS cancelled_orders,
-       COUNT(CASE WHEN order_status = ? THEN 1 END)                              AS completed_orders,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN subtotal        ELSE 0 END), 0) AS total_sales,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN grand_total     ELSE 0 END), 0) AS total_revenue,
-       COALESCE(SUM(CASE WHEN order_status = ? THEN discount_amount ELSE 0 END), 0) AS total_discount,
+       COUNT(CASE WHEN source_table = 'orders' AND order_status IN ('Cancelled', 'Canceled') THEN 1 END) AS cancelled_orders,
+       COUNT(CASE WHEN source_table = 'orders' AND order_status = ? THEN 1 END)  AS completed_orders,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) ELSE 0 END), 0) AS total_sales,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) AS total_revenue,
+       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = ? THEN GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0)) ELSE 0 END), 0) AS total_discount,
        COALESCE(SUM(
          CASE 
-           WHEN order_status = ? THEN 
-             CASE 
-               WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
-               WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND((subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
-               WHEN grand_total > (subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - (subtotal - COALESCE(discount_amount, 0)), 2)
-               ELSE 0
-             END
+           WHEN source_table = 'orders' AND order_status = ? THEN 
+             GREATEST(0,
+               (CASE 
+                 WHEN tax_amount IS NOT NULL AND tax_amount > 0 THEN tax_amount
+                 WHEN applied_coupon_id IS NOT NULL OR COALESCE(coupon_discount_amount, 0) > 0 THEN COALESCE(tax_amount, 0)
+                 WHEN tax_percentage IS NOT NULL AND tax_percentage > 0 THEN ROUND(GREATEST(0, subtotal - COALESCE(discount_amount, 0)) * (tax_percentage / 100.0), 2)
+                 WHEN grand_total > GREATEST(0, subtotal - COALESCE(discount_amount, 0)) THEN ROUND(grand_total - GREATEST(0, subtotal - COALESCE(discount_amount, 0)), 2)
+                 ELSE 0
+               END) - COALESCE(refunded_tax_amount, 0)
+             )
            ELSE 0 
          END
        ), 0) AS total_tax
-     FROM orders
-     WHERE created_at >= ? AND created_at <= ?`,
-    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, startDateTime, endDateTime]
+     FROM (
+       SELECT 'orders' AS source_table, id, order_status, subtotal, discount_amount,
+              coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
+              refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
+              grand_total, refunded_tax_amount, total_refunded_amount
+         FROM orders
+        WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+          AND order_status NOT IN ('Pending', 'KitchenIn')
+       UNION ALL
+       SELECT 'transactions' AS source_table, t.id, t.order_status, t.subtotal, t.discount_amount,
+              t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
+              t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
+              t.grand_total, t.refunded_tax_amount, t.total_refunded_amount
+         FROM transactions t
+        WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+          AND t.order_status IN ('Pending', 'KitchenIn')
+          AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+     ) combined_dashboard`,
+    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
   );
 
   const row = rows[0] || {};
@@ -94,28 +113,29 @@ async function fetchTotals(startDateTime, endDateTime) {
     total_revenue: round2(row.total_revenue),
     total_discount: totalDiscount,
     total_tax: round2(row.total_tax),
-    net_sales: round2(totalSales - totalDiscount),
+    net_sales: round2(Math.max(0, totalSales - totalDiscount)),
     avg_order_value: completedOrders > 0 ? round2(num(row.total_revenue) / completedOrders) : 0,
   };
 }
 
 /** Best-selling product (by units) in a window, with its image for the UI. */
-async function fetchTopProduct(startDateTime, endDateTime) {
+async function fetchTopProduct(startDateTime, endDateTime, businessId) {
   const [rows] = await db.execute(
     `SELECT
        oi.product_name,
        MAX(p.image_url)          AS image_url,
-       SUM(oi.quantity)          AS quantity,
-       COALESCE(SUM(oi.total), 0) AS revenue
+       SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))) AS quantity,
+       COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
      FROM order_items oi
      JOIN orders o        ON o.id = oi.order_id
      LEFT JOIN products p ON p.id = oi.product_id
-     WHERE o.created_at >= ? AND o.created_at <= ?
+     WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
        AND o.order_status = ?
      GROUP BY oi.product_name
+     HAVING quantity > 0
      ORDER BY quantity DESC, revenue DESC
      LIMIT 1`,
-    [startDateTime, endDateTime, COMPLETED]
+    [businessId, startDateTime, endDateTime, COMPLETED]
   );
 
   if (rows.length === 0) return null;
@@ -135,6 +155,11 @@ async function fetchTopProduct(startDateTime, endDateTime) {
 // with the previous day's equivalents that drive the trend badges.
 async function getSummary(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const day = parseDate(req.query.date);
     const dayStr = formatDate(day);
 
@@ -143,9 +168,9 @@ async function getSummary(req, res) {
     const prevDayStr = formatDate(prevDay);
 
     const [current, previous, topProduct] = await Promise.all([
-      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`),
-      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`),
-      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`),
+      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
+      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`, businessId),
+      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
     ]);
 
     // Share of gross sales given away as discount, and the blended tax rate
@@ -159,6 +184,7 @@ async function getSummary(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       date: dayStr,
       summary: {
         ...current,
@@ -194,6 +220,11 @@ async function getSummary(req, res) {
 // weekly → one point per week (Mon–Sun) for the last `points` weeks.
 async function getSalesTrend(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const mode = req.query.mode === 'weekly' ? 'weekly' : 'daily';
     const points = Math.min(30, Math.max(2, int(req.query.points) || 7));
     const end = parseDate(req.query.end);
@@ -239,13 +270,13 @@ async function getSalesTrend(req, res) {
       `SELECT
          DATE(created_at)          AS order_date,
          COUNT(*)                  AS orders,
-         COALESCE(SUM(grand_total), 0) AS revenue,
-         COALESCE(SUM(subtotal), 0)    AS sales
+         COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS revenue,
+         COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS sales
        FROM orders
-       WHERE created_at >= ? AND created_at <= ?
+       WHERE business_id = ? AND created_at >= ? AND created_at <= ?
          AND order_status = ?
        GROUP BY DATE(created_at)`,
-      [rangeStart, rangeEnd, COMPLETED]
+      [businessId, rangeStart, rangeEnd, COMPLETED]
     );
 
     const byDate = {};
@@ -291,6 +322,7 @@ async function getSalesTrend(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       mode,
       points: series.length,
       total_revenue: round2(totalRevenue),
@@ -313,6 +345,11 @@ async function getSalesTrend(req, res) {
 // period so the list can show a growth badge.
 async function getTopProducts(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const limit = Math.min(20, Math.max(1, int(req.query.limit) || 5));
     const period = ['today', 'week', 'month', 'all'].includes(req.query.period)
       ? req.query.period
@@ -336,30 +373,31 @@ async function getTopProducts(req, res) {
       `SELECT
          oi.product_name,
          MAX(p.image_url)           AS image_url,
-         SUM(oi.quantity)           AS quantity,
-         COALESCE(SUM(oi.total), 0) AS revenue
+         SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))) AS quantity,
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o        ON o.id = oi.order_id
        LEFT JOIN products p ON p.id = oi.product_id
-       WHERE o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
          AND o.order_status = ?
        GROUP BY oi.product_name
+       HAVING quantity > 0
        ORDER BY quantity DESC, revenue DESC
        LIMIT ${limit}`,
-      [startDateTime, endDateTime, COMPLETED]
+      [businessId, startDateTime, endDateTime, COMPLETED]
     );
 
     // Previous-period revenue for the same products, for the growth badge.
     const [prevRows] = await db.execute(
       `SELECT
          oi.product_name,
-         COALESCE(SUM(oi.total), 0) AS revenue
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
          AND o.order_status = ?
        GROUP BY oi.product_name`,
-      [`${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, COMPLETED]
+      [businessId, `${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, COMPLETED]
     );
 
     const prevByName = {};
@@ -378,6 +416,7 @@ async function getTopProducts(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       period,
       start_date: formatDate(start),
       end_date: formatDate(today),
@@ -398,35 +437,55 @@ async function getTopProducts(req, res) {
 // Server-side pagination: only the requested slice leaves the database.
 async function getRecentOrders(req, res) {
   try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
     const page = Math.max(1, int(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, int(req.query.limit) || 10));
     const offset = (page - 1) * limit;
 
-    const where = [];
-    const params = [];
+    const where = ['o.business_id = ?'];
+    const params = [businessId];
 
     const status = req.query.status;
     if (status && ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'].includes(status)) {
-      where.push('order_status = ?');
+      where.push('o.order_status = ?');
       params.push(status === 'Canceled' ? 'Cancelled' : status);
     }
 
-    const whereSql = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+    const whereSql = ` WHERE ${where.join(' AND ')}`;
+
+    let recentFrom = `FROM (
+      SELECT * FROM orders WHERE business_id = ?
+      UNION ALL
+      SELECT t.* FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+    ) o LEFT JOIN customers c ON o.customer_id = c.id`;
+    let recentFromParams = [businessId, businessId];
+    if (status === 'Pending' || status === 'KitchenIn') {
+      recentFrom = 'FROM transactions o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFromParams = [];
+    } else if (status === 'Completed' || status === 'Cancelled' || status === 'Canceled') {
+      recentFrom = 'FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFromParams = [];
+    }
 
     const [countRows] = await db.execute(
-      `SELECT COUNT(*) AS total FROM orders${whereSql}`,
-      params
+      `SELECT COUNT(*) AS total ${recentFrom}${whereSql}`,
+      [...recentFromParams, ...params]
     );
     const total = int(countRows[0] && countRows[0].total);
 
     const [rows] = await db.execute(
       `SELECT
-         id, order_number, customer_name, table_name, order_type,
-         grand_total, payment_method, payment_status, order_status, created_at
-       FROM orders${whereSql}
-       ORDER BY created_at DESC, id DESC
+         o.id, o.order_number, c.name AS customer_name, o.table_name, o.order_type,
+         o.grand_total, o.payment_method, o.payment_status, o.order_status, o.created_at
+       ${recentFrom}
+       ${whereSql}
+       ORDER BY o.created_at DESC, o.id DESC
        LIMIT ${limit} OFFSET ${offset}`,
-      params
+      [...recentFromParams, ...params]
     );
 
     const orders = rows.map((row) => ({
@@ -446,6 +505,7 @@ async function getRecentOrders(req, res) {
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       orders,
       pagination: {
         total,
@@ -463,9 +523,92 @@ async function getRecentOrders(req, res) {
   }
 }
 
+// ── GET /api/dashboard/category-sales ─────────────────────────
+// Query: date=YYYY-MM-DD (defaults to today)
+//
+// Category-wise sales contribution for the donut chart.
+const CATEGORY_CHART_COLORS = [
+  '#10B981', // Emerald
+  '#3B82F6', // Blue
+  '#8B5CF6', // Purple
+  '#F59E0B', // Amber
+  '#06B6D4', // Cyan
+  '#EC4899', // Pink
+  '#6366F1', // Indigo
+  '#14B8A6', // Teal
+  '#F97316', // Orange
+];
+
+async function getCategorySales(req, res) {
+  try {
+    const businessId = req.businessId;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const day = parseDate(req.query.date);
+    const dayStr = formatDate(day);
+    const startDateTime = `${dayStr} 00:00:00`;
+    const endDateTime = `${dayStr} 23:59:59`;
+
+    const [rows] = await db.execute(
+      `SELECT
+         COALESCE(c.id, 0) AS category_id,
+         COALESCE(c.name, 'General') AS category_name,
+         COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) AS units_sold,
+         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS sales_amount,
+         COUNT(DISTINCT oi.order_id) AS orders_count
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+       LEFT JOIN categories c ON p.category_id = c.id
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+         AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
+         AND o.order_status NOT IN ('Cancelled', 'Canceled')
+       GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
+       HAVING sales_amount > 0
+       ORDER BY sales_amount DESC`,
+      [businessId, startDateTime, endDateTime]
+    );
+
+    const totalSales = rows.reduce((sum, r) => sum + num(r.sales_amount), 0);
+
+    const categories = rows.map((row, index) => {
+      const amount = round2(row.sales_amount);
+      const percentage = totalSales > 0 ? round2((amount / totalSales) * 100) : 0;
+      return {
+        category_id: int(row.category_id),
+        category_name: row.category_name,
+        sales_amount: amount,
+        units_sold: int(row.units_sold),
+        orders_count: int(row.orders_count),
+        percentage,
+        color: CATEGORY_CHART_COLORS[index % CATEGORY_CHART_COLORS.length],
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      date: dayStr,
+      total_sales: round2(totalSales),
+      categories,
+    });
+  } catch (error) {
+    console.error('getCategorySales error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error while fetching category sales.',
+    });
+  }
+}
+
+
 module.exports = {
   getSummary,
   getSalesTrend,
   getTopProducts,
   getRecentOrders,
+  getCategorySales,
 };
+

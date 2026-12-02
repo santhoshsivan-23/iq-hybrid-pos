@@ -23,6 +23,26 @@ async function ensureColumn(table, column, definition) {
   return true;
 }
 
+/** Widen a string column when existing schemas hold a shorter length. */
+async function ensureColumnLength(table, column, targetDefinition, minLength) {
+  const [rows] = await db.execute(
+    `SELECT CHARACTER_MAXIMUM_LENGTH
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND COLUMN_NAME  = ?`,
+    [table, column]
+  );
+
+  if (rows.length === 0) return false;
+  const currentLength = Number(rows[0].CHARACTER_MAXIMUM_LENGTH || 0);
+  if (currentLength >= minLength) return false;
+
+  await db.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` ${targetDefinition}`);
+  console.log(`🛠️  Widened column ${table}.${column} (${currentLength} -> ${minLength})`);
+  return true;
+}
+
 /** Add an index only when it is missing. */
 async function ensureIndex(table, indexName, columns) {
   const [rows] = await db.execute(
@@ -38,6 +58,24 @@ async function ensureIndex(table, indexName, columns) {
 
   await db.query(`CREATE INDEX \`${indexName}\` ON \`${table}\` (${columns})`);
   console.log(`🛠️  Added index ${table}.${indexName}`);
+  return true;
+}
+
+/** Add a unique index only when it is missing. */
+async function ensureUniqueIndex(table, indexName, columns) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND INDEX_NAME   = ?`,
+    [table, indexName]
+  );
+
+  if ((rows[0] && rows[0].cnt) > 0) return false;
+
+  await db.query(`CREATE UNIQUE INDEX \`${indexName}\` ON \`${table}\` (${columns})`);
+  console.log(`🛠️  Added unique index ${table}.${indexName}`);
   return true;
 }
 
@@ -102,6 +140,60 @@ async function ensureNullable(table, column, definition) {
   return true;
 }
 
+/** Check whether a column exists in a table. */
+async function columnExists(table, column) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND COLUMN_NAME  = ?`,
+    [table, column]
+  );
+  return (rows[0] && rows[0].cnt) > 0;
+}
+
+/** Drop a column if it exists. */
+async function dropColumn(table, column) {
+  if (!(await columnExists(table, column))) return false;
+  await db.query(`ALTER TABLE \`${table}\` DROP COLUMN \`${column}\``);
+  console.log(`🛠️  Dropped column ${table}.${column}`);
+  return true;
+}
+
+/** Drop an index by name if it exists. */
+async function dropIndex(table, indexName) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND INDEX_NAME   = ?`,
+    [table, indexName]
+  );
+  if ((rows[0] && rows[0].cnt) === 0) return false;
+  await db.query(`ALTER TABLE \`${table}\` DROP INDEX \`${indexName}\``);
+  console.log(`🛠️  Dropped index ${table}.${indexName}`);
+  return true;
+}
+
+/** Add a foreign key constraint only when missing. */
+async function ensureForeignKey(table, constraintName, definition) {
+  const [rows] = await db.execute(
+    `SELECT COUNT(*) AS cnt
+       FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME   = ?
+        AND CONSTRAINT_NAME = ?
+        AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
+    [table, constraintName]
+  );
+  if ((rows[0] && rows[0].cnt) > 0) return false;
+  await db.query(`ALTER TABLE \`${table}\` ADD CONSTRAINT \`${constraintName}\` FOREIGN KEY ${definition}`);
+  console.log(`🛠️  Added foreign key ${table}.${constraintName}`);
+  return true;
+}
+
 /**
  * Everything the Terminal Management Portal needs.
  *
@@ -150,6 +242,10 @@ async function ensureTerminalPortalSchema() {
     await ensureNullable('users', 'company_name', 'VARCHAR(150)');
     await ensureNullable('users', 'phone', 'VARCHAR(20)');
     await ensureNullable('users', 'industry', 'VARCHAR(100)');
+    await ensureColumn('users', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'logo_path', 'TEXT NULL');
 
     await ensureColumn(
       'users',
@@ -175,6 +271,14 @@ async function ensureTerminalPortalSchema() {
     await ensureIndex('orders', 'idx_orders_terminal', 'terminal_id');
     await ensureIndex('orders', 'idx_orders_user', 'user_id');
 
+    // Smart Ordering order source attribution
+    await ensureColumn('orders', 'order_source', "VARCHAR(50) NOT NULL DEFAULT 'POS'");
+    await ensureIndex('orders', 'idx_orders_source', 'order_source');
+    await db.execute(
+      `UPDATE orders SET order_source = 'Smart Ordering'
+       WHERE terminal_name = 'Smart Ordering' OR terminal_type = 'SmartOrdering'`
+    );
+
     // Availability, kept separate from the `stock` quantity on purpose. A
     // kitchen marks a dish unavailable when it runs out mid-service without
     // counting anything, and the dashboard's low-stock figure reads `stock` —
@@ -184,6 +288,16 @@ async function ensureTerminalPortalSchema() {
       'products',
       'stock_status',
       "ENUM('InStock','OutOfStock') NOT NULL DEFAULT 'InStock'"
+    );
+
+    // Whether the Primary terminal should auto-print customer receipts for
+    // orders completed on this terminal. Defaults to 1 (enabled) so existing
+    // terminals keep their current behaviour after the migration; a Primary
+    // operator can flip it off per-terminal in the Terminals settings screen.
+    await ensureColumn(
+      'terminals',
+      'print_receipt',
+      'TINYINT(1) NOT NULL DEFAULT 1'
     );
   } catch (error) {
     console.error('⚠️  ensureTerminalPortalSchema failed:', error.message);
@@ -198,8 +312,8 @@ async function ensureTerminalPortalSchema() {
  */
 async function ensureDashboardSchema() {
   try {
-    await ensureColumn('orders', 'customer_name', 'VARCHAR(150) NULL');
-    await ensureColumn('orders', 'payment_method', "VARCHAR(50) NOT NULL DEFAULT 'Cash'");
+    await ensureColumn('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'");
+    await ensureColumnLength('orders', 'payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
     await ensureIndex('orders', 'idx_orders_created_at', 'created_at');
 
     // When the kitchen's copy of this order was printed, or NULL if it never
@@ -233,6 +347,7 @@ async function ensureLicenseSchema() {
 
     await ensureColumn('users', 'owner_name', 'VARCHAR(150) NULL');
     await ensureColumn('users', 'expiration_date', 'DATE NULL');
+    await ensureColumn('users', 'renewal_date', 'DATE NULL');
 
     // Mirrors the Firestore renewal state so an expired login knows whether it
     // is worth reading Firestore at all — a customer who has not asked for a
@@ -278,9 +393,7 @@ async function ensureKitchenDeltaSchema() {
           updated_at    TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP
                                       ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uniq_order_kitchen_item (order_id, item_key),
-          KEY idx_order_kitchen_order (order_id),
-          CONSTRAINT fk_order_kitchen_items_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_order_kitchen_order (order_id)
         )
       `);
       console.log('🛠️  Created table order_kitchen_items');
@@ -297,9 +410,7 @@ async function ensureKitchenDeltaSchema() {
           payload     LONGTEXT  NOT NULL,
           created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           settled_at  TIMESTAMP NULL,
-          KEY idx_kitchen_batch_order (order_id, status),
-          CONSTRAINT fk_kitchen_print_batches_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_kitchen_batch_order (order_id, status)
         )
       `);
       console.log('🛠️  Created table kitchen_print_batches');
@@ -341,17 +452,2375 @@ async function ensureKitchenTicketsSchema() {
           KEY idx_kitchen_tickets_order    (order_id),
           KEY idx_kitchen_tickets_business (business_id),
           KEY idx_kitchen_tickets_status   (kitchen_ticket_status),
-          KEY idx_kitchen_tickets_type     (order_type),
-          CONSTRAINT fk_kitchen_tickets_order
-            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+          KEY idx_kitchen_tickets_type     (order_type)
         )
       `);
       console.log('🛠️  Created table kitchen_tickets');
     } else {
+      await ensureColumnLength('kitchen_tickets', 'business_id', 'VARCHAR(50) NOT NULL', 50);
       await ensureColumn('kitchen_tickets', 'items', 'LONGTEXT NULL');
     }
   } catch (error) {
     console.error('⚠️  ensureKitchenTicketsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Customer and Smart Ordering Schema.
+ *
+ * Ensures the `customers` table exists for storing dine-in smart ordering customers,
+ * with hashed passwords when register-with-password is enabled.
+ * Also seeds default settings for Smart Ordering.
+ */
+async function ensureCustomerSchema() {
+  try {
+    // Ensure settings table exists first
+    if (!(await tableExists('settings'))) {
+      await db.query(`
+        CREATE TABLE settings (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          setting_key   VARCHAR(100) NOT NULL UNIQUE,
+          setting_value VARCHAR(255) NOT NULL,
+          updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      console.log('🛠️  Created table settings');
+    }
+
+    // Seed default settings if missing
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('register_with_password', 'false') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('smart_ordering_base_url', 'http://localhost:5173') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    // Delivery / Smart Ordering module toggle — OFF by default so pure-POS
+    // installs never open customer-facing table sockets until an admin
+    // explicitly enables the feature in the Management Portal.
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('enable_delivery_module', 'false') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    // Product Grid Image visibility — ON by default ('true')
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('show_product_images', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    // Customer Credits & Customer Points POS payment toggles — ON by default ('true')
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('customer_credits_enabled', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    await db.query(`
+      INSERT INTO settings (setting_key, setting_value) 
+      VALUES ('customer_points_enabled', 'true') 
+      ON DUPLICATE KEY UPDATE setting_key = setting_key
+    `);
+
+    // Create customers table
+    if (!(await tableExists('customers'))) {
+      await db.query(`
+        CREATE TABLE customers (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   VARCHAR(50)  NULL,
+          name          VARCHAR(150) NOT NULL,
+          phone         VARCHAR(30)  NULL,
+          password_hash VARCHAR(255) NULL,
+          credits       DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+          points        INT NOT NULL DEFAULT 0,
+          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_customers_phone (phone),
+          KEY idx_customers_created_at (created_at),
+          KEY idx_customers_business_id (business_id)
+        )
+      `);
+      console.log('🛠️  Created table customers');
+    } else {
+      await ensureColumn('customers', 'business_id', 'VARCHAR(50) NULL');
+      await ensureColumn('customers', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('customers', 'phone', 'VARCHAR(30) NULL');
+      await ensureNullable('customers', 'phone', 'VARCHAR(30)');
+      await ensureColumn('customers', 'password_hash', 'VARCHAR(255) NULL');
+      await ensureColumn('customers', 'credits', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('customers', 'points', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('customers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureIndex('customers', 'idx_customers_phone', 'phone');
+      await ensureIndex('customers', 'idx_customers_business_id', 'business_id');
+      await db.query('UPDATE customers SET credits = 0.00 WHERE credits IS NULL');
+      await db.query('UPDATE customers SET points = 0 WHERE points IS NULL');
+      // Backfill missing business_id with registered admin business ID
+      const [adminBiz] = await db.execute(
+        "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+      );
+      if (adminBiz.length > 0 && adminBiz[0].business_id) {
+        await db.execute(
+          'UPDATE customers SET business_id = ? WHERE business_id IS NULL OR business_id = ""',
+          [String(adminBiz[0].business_id).trim()]
+        );
+      }
+    }
+
+    // ── Customer Credit Transactions Table (Top-Up transactions only) ──
+    if (!(await tableExists('customer_credit_transactions'))) {
+      await db.query(`
+        CREATE TABLE customer_credit_transactions (
+          id                INT AUTO_INCREMENT PRIMARY KEY,
+          customer_id       INT NOT NULL,
+          amount            DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+          payment_method    VARCHAR(50) NOT NULL,
+          created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          transaction_id    INT AS (id) VIRTUAL,
+          topup_amount      DECIMAL(10, 2) AS (amount) VIRTUAL,
+          KEY idx_cct_customer (customer_id),
+          KEY idx_cct_created_at (created_at),
+          CONSTRAINT fk_cct_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table customer_credit_transactions');
+    } else {
+      await ensureColumn('customer_credit_transactions', 'customer_id', 'INT NOT NULL');
+      await ensureColumn('customer_credit_transactions', 'amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('customer_credit_transactions', 'payment_method', 'VARCHAR(50) NOT NULL');
+      if (await columnExists('customer_credit_transactions', 'payment_reference')) {
+        await db.query('ALTER TABLE customer_credit_transactions DROP COLUMN payment_reference');
+        console.log('🛠️  Dropped payment_reference column from customer_credit_transactions');
+      }
+      await ensureColumn('customer_credit_transactions', 'transaction_id', 'INT AS (id) VIRTUAL');
+      await ensureColumn('customer_credit_transactions', 'topup_amount', 'DECIMAL(10, 2) AS (amount) VIRTUAL');
+      await ensureIndex('customer_credit_transactions', 'idx_cct_customer', 'customer_id');
+      await ensureIndex('customer_credit_transactions', 'idx_cct_created_at', 'created_at');
+      await ensureForeignKey(
+        'customer_credit_transactions',
+        'fk_cct_customer',
+        '(customer_id) REFERENCES customers(id) ON DELETE CASCADE'
+      );
+    }
+
+    // ── Centralized Customer Table Integration for Orders ──
+    // 1. Ensure customer_id foreign key column exists on orders table
+    await ensureColumn('orders', 'customer_id', 'INT NULL');
+    await ensureIndex('orders', 'idx_orders_customer_id', 'customer_id');
+
+    // 2. Data Migration: if legacy customer_phone or customer_name columns exist on orders,
+    // migrate customer details to the centralized customers table.
+    const hasCustomerPhoneCol = await columnExists('orders', 'customer_phone');
+    const hasCustomerNameCol = await columnExists('orders', 'customer_name');
+
+    if (hasCustomerPhoneCol || hasCustomerNameCol) {
+      const phoneColSql = hasCustomerPhoneCol ? 'customer_phone' : "'' AS customer_phone";
+      const nameColSql = hasCustomerNameCol ? 'customer_name' : "'' AS customer_name";
+
+      const [unlinkedOrders] = await db.query(
+        `SELECT DISTINCT ${nameColSql}, ${phoneColSql}
+           FROM orders
+          WHERE customer_id IS NULL
+            AND ((${hasCustomerPhoneCol ? "customer_phone IS NOT NULL AND TRIM(customer_phone) != ''" : '0 = 1'})
+                 OR (${hasCustomerNameCol ? "customer_name IS NOT NULL AND TRIM(customer_name) != ''" : '0 = 1'}))`
+      );
+
+      for (const row of unlinkedOrders) {
+        const rawPhone = row.customer_phone ? String(row.customer_phone).trim() : null;
+        const rawName = row.customer_name ? String(row.customer_name).trim() : 'Customer';
+        let targetCustomerId = null;
+
+        if (rawPhone) {
+          const [custRows] = await db.execute(
+            'SELECT id FROM customers WHERE phone = ? LIMIT 1',
+            [rawPhone]
+          );
+          if (custRows.length > 0) {
+            targetCustomerId = custRows[0].id;
+          } else {
+            const [ins] = await db.execute(
+              'INSERT INTO customers (name, phone, credits, status) VALUES (?, ?, 0.00, ?)',
+              [rawName, rawPhone, 'Active']
+            );
+            targetCustomerId = ins.insertId;
+          }
+          if (hasCustomerPhoneCol) {
+            await db.execute(
+              'UPDATE orders SET customer_id = ? WHERE customer_phone = ? AND customer_id IS NULL',
+              [targetCustomerId, rawPhone]
+            );
+          }
+        } else if (rawName) {
+          const [ins] = await db.execute(
+            'INSERT INTO customers (name, phone, credits, status) VALUES (?, NULL, 0.00, ?)',
+            [rawName, 'Active']
+          );
+          targetCustomerId = ins.insertId;
+          if (hasCustomerNameCol) {
+            await db.execute(
+              'UPDATE orders SET customer_id = ? WHERE customer_name = ? AND customer_id IS NULL',
+              [targetCustomerId, rawName]
+            );
+          }
+        }
+      }
+
+      // 3. Drop legacy index on customer_phone if present
+      await dropIndex('orders', 'idx_orders_customer_phone');
+
+      // 4. Drop legacy columns customer_name and customer_phone from orders table
+      if (hasCustomerPhoneCol) {
+        await dropColumn('orders', 'customer_phone');
+      }
+      if (hasCustomerNameCol) {
+        await dropColumn('orders', 'customer_name');
+      }
+    }
+
+    // Ensure referential integrity before applying FK constraint
+    await db.query(
+      'UPDATE orders SET customer_id = NULL WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT id FROM customers)'
+    );
+
+    // 5. Ensure Foreign Key constraint: orders(customer_id) -> customers(id)
+    await ensureForeignKey(
+      'orders',
+      'fk_orders_customer',
+      '(customer_id) REFERENCES customers(id) ON DELETE SET NULL'
+    );
+
+    // 6. Ensure composite index on orders for fast customer order history
+    await ensureIndex('orders', 'idx_orders_customer_biz_id', 'customer_id, business_id, id');
+  } catch (error) {
+    console.error('⚠️  ensureCustomerSchema failed:', error.message);
+  }
+}
+
+/**
+ * Payment Methods Schema.
+ *
+ * Ensures the `payment_methods` table exists for managing restaurant payment options,
+ * with enable/disable toggles for customer smart ordering and POS checkout.
+ */
+async function ensurePaymentMethodsSchema() {
+  try {
+    if (!(await tableExists('payment_methods'))) {
+      await db.query(`
+        CREATE TABLE payment_methods (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          name          VARCHAR(100) NOT NULL UNIQUE,
+          code          VARCHAR(50)  NOT NULL UNIQUE,
+          is_enabled    TINYINT(1)   NOT NULL DEFAULT 1,
+          display_order INT          NOT NULL DEFAULT 0,
+          available_in  VARCHAR(30)  NOT NULL DEFAULT 'Both',
+          is_permanent  TINYINT(1)   NOT NULL DEFAULT 0,
+          created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_payment_methods_enabled (is_enabled),
+          KEY idx_payment_methods_order (display_order),
+          KEY idx_payment_methods_available (available_in)
+        )
+      `);
+      console.log('🛠️  Created table payment_methods');
+
+      // Seed standard payment methods
+      const defaultMethods = [
+        ['Cash', 'cash', 1, 1, 'Both', 1],
+        ['UPI / QR Pay', 'upi', 1, 2, 'Both', 0],
+        ['Credit / Debit Card', 'card', 1, 3, 'Both', 0],
+        ['Online Wallet', 'wallet', 1, 4, 'Both', 0],
+        ['Pay at Counter', 'counter', 1, 5, 'Smart Ordering', 0],
+      ];
+
+      for (const [name, code, enabled, order, availableIn, isPermanent] of defaultMethods) {
+        await db.execute(
+          `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE name = name`,
+          [name, code, enabled, order, availableIn, isPermanent]
+        );
+      }
+      console.log('🛠️  Seeded default payment methods');
+    } else {
+      await ensureColumn('payment_methods', 'name', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('payment_methods', 'code', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('payment_methods', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('payment_methods', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('payment_methods', 'available_in', "VARCHAR(30) NOT NULL DEFAULT 'Both'");
+      await ensureColumn('payment_methods', 'is_permanent', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('payment_methods', 'idx_payment_methods_available', 'available_in');
+    }
+
+    // Backfill null/empty/unknown channel visibility to 'Both'
+    await db.execute(
+      `UPDATE payment_methods
+          SET available_in = 'Both'
+        WHERE available_in IS NULL
+           OR TRIM(available_in) = ''
+           OR available_in NOT IN ('POS', 'Smart Ordering', 'Both')`
+    );
+
+    // Ensure Cash method permanently exists and is marked non-deletable
+    const [cashRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash' LIMIT 1"
+    );
+    if (cashRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Cash', 'cash', 1, 1, 'Both', 1)`
+      );
+      console.log('🛠️  Inserted permanent Cash payment method');
+    } else {
+      await db.execute(
+        "UPDATE payment_methods SET is_permanent = 1 WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash'"
+      );
+    }
+
+    // Ensure Card method exists and is enabled for Both (POS & Smart Ordering)
+    const [cardRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'card' OR LOWER(TRIM(name)) = 'card' OR LOWER(TRIM(name)) LIKE '%card%' LIMIT 1"
+    );
+    if (cardRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Card', 'card', 1, 2, 'Both', 0)`
+      );
+      console.log('🛠️  Inserted default Card payment method');
+    }
+
+    // Ensure Credits method exists for POS
+    const [creditRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'credits' OR LOWER(TRIM(name)) = 'credits' LIMIT 1"
+    );
+    if (creditRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Credits', 'credits', 1, 6, 'POS', 0)`
+      );
+      console.log('🛠️  Inserted default Credits payment method');
+    }
+
+    // Ensure Points method exists for POS alongside Credits
+    const [pointsRows] = await db.execute(
+      "SELECT id FROM payment_methods WHERE LOWER(code) = 'points' OR LOWER(TRIM(name)) = 'points' LIMIT 1"
+    );
+    if (pointsRows.length === 0) {
+      await db.execute(
+        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
+         VALUES ('Points', 'points', 1, 7, 'POS', 0)`
+      );
+      console.log('🛠️  Inserted default Points payment method');
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures floors and tables tables exist, along with required columns on orders table.
+ */
+async function ensureFloorTableSchema() {
+  try {
+    if (!(await tableExists('floors'))) {
+      await db.query(`
+        CREATE TABLE floors (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          name VARCHAR(100) NOT NULL UNIQUE,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+      console.log('🛠️  Created table floors');
+    }
+
+    // Seed default floors if empty
+    try {
+      const [floorRows] = await db.execute('SELECT COUNT(*) AS cnt FROM floors');
+      if ((floorRows[0] && floorRows[0].cnt) === 0) {
+        await db.execute("INSERT INTO floors (name) VALUES ('Ground Floor'), ('First Floor'), ('VIP Area')");
+        console.log('🛠️  Seeded default floors');
+      }
+    } catch (_) { }
+
+    if (!(await tableExists('tables'))) {
+      await db.query(`
+        CREATE TABLE tables (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          floor_id INT NOT NULL,
+          table_name VARCHAR(100) NOT NULL,
+          status ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available',
+          pax INT NOT NULL DEFAULT 0,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_tables_floor (floor_id)
+        )
+      `);
+      console.log('🛠️  Created table tables');
+    } else {
+      await ensureColumn('tables', 'floor_id', 'INT NOT NULL');
+      await ensureColumn('tables', 'table_name', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('tables', 'status', "ENUM('Available', 'Reserved') NOT NULL DEFAULT 'Available'");
+      await ensureColumn('tables', 'pax', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('tables', 'business_id', 'VARCHAR(50) NULL');
+      await ensureIndex('tables', 'idx_tables_floor', 'floor_id');
+      await ensureIndex('tables', 'idx_tables_business', 'business_id');
+
+      // Populate business_id for existing tables if not set
+      try {
+        await db.execute(`
+          UPDATE tables t
+          SET t.business_id = COALESCE(
+            (SELECT o.business_id FROM orders o WHERE o.table_id = t.id AND o.business_id IS NOT NULL AND o.business_id != '' ORDER BY o.id DESC LIMIT 1),
+            (SELECT u.business_id FROM users u WHERE u.role = 'Admin' AND u.business_id IS NOT NULL AND u.business_id != '' ORDER BY u.id ASC LIMIT 1)
+          )
+          WHERE t.business_id IS NULL OR t.business_id = ''
+        `);
+      } catch (_) { }
+    }
+
+    // Ensure floor & table attributes on orders table
+    if (await tableExists('orders')) {
+      await ensureColumnLength('orders', 'business_id', 'VARCHAR(50) NULL', 50);
+      await ensureColumn('orders', 'floor_id', 'INT NULL');
+      await ensureColumn('orders', 'floor_name', 'VARCHAR(100) NULL');
+      await ensureColumn('orders', 'table_id', 'INT NULL');
+      await ensureColumn('orders', 'table_name', 'VARCHAR(100) NULL');
+      await ensureColumn('orders', 'pax', 'INT NOT NULL DEFAULT 1');
+      await ensureColumn('orders', 'order_type', "ENUM('QuickSale', 'DineIn') NOT NULL DEFAULT 'QuickSale'");
+    }
+  } catch (error) {
+    console.error('⚠️  ensureFloorTableSchema failed:', error.message);
+  }
+}
+
+/**
+ * Composite indexes the Analytics Dashboard relies on for fast date-range
+ * aggregations.
+ *
+ * Verified with EXPLAIN: adding (order_status, created_at) turns the full-table
+ * scan on `orders` into a range scan that reads only the index
+ * (type: range, Extra: Using where; Using index).
+ *
+ * Each ensureIndex call is a no-op when the index already exists, so this is
+ * safe to run on every startup.
+ */
+async function ensureAnalyticsIndexes() {
+  try {
+    // Core composite: most analytics queries filter by status + date range
+    await ensureIndex('orders', 'idx_orders_status_created', 'order_status, created_at');
+
+    // Business-scoped date filtering
+    await ensureIndex('orders', 'idx_orders_business_created', 'business_id, created_at');
+
+    // Payment method breakdown
+    await ensureIndex('orders', 'idx_orders_payment_created', 'payment_method, created_at');
+
+    // Order type breakdown (DineIn / QuickSale)
+    await ensureIndex('orders', 'idx_orders_type_created', 'order_type, created_at');
+
+    // Faster product join aggregations in order_items
+    await ensureIndex('order_items', 'idx_order_items_product', 'product_id');
+  } catch (error) {
+    console.error('⚠️  ensureAnalyticsIndexes failed:', error.message);
+  }
+}
+
+/**
+ * Background report job table.
+ *
+ * When a report takes more than a few seconds to generate (large date ranges,
+ * PDF rendering), the API creates a row here and returns the job_id
+ * immediately. A background worker picks it up, runs the aggregation queries,
+ * renders the PDF into IQPOS/Reports, and marks the row COMPLETED.
+ *
+ * The client can close and reopen — on launch it checks the latest job and
+ * shows the result if it is ready.
+ */
+async function ensureReportJobsSchema() {
+  try {
+    if (!(await tableExists('report_jobs'))) {
+      await db.query(`
+        CREATE TABLE report_jobs (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          job_id        VARCHAR(64)  NOT NULL UNIQUE,
+          business_id   CHAR(3)      NULL,
+          start_date    DATE         NOT NULL,
+          end_date      DATE         NOT NULL,
+          status        ENUM('PENDING','PROCESSING','COMPLETED','FAILED')
+                                     NOT NULL DEFAULT 'PENDING',
+          progress      TINYINT      NOT NULL DEFAULT 0,
+          file_name     VARCHAR(255) NULL,
+          file_path     TEXT         NULL,
+          summary_data  LONGTEXT     NULL,
+          error_message TEXT         NULL,
+          created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          completed_at  TIMESTAMP    NULL,
+          KEY idx_report_jobs_job_id  (job_id),
+          KEY idx_report_jobs_status  (status),
+          KEY idx_report_jobs_created (created_at)
+        )
+      `);
+      console.log('🛠️  Created table report_jobs');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureReportJobsSchema failed:', error.message);
+  }
+}
+
+async function ensureSuperAdminSchema() {
+  try {
+    if (!(await tableExists('admins'))) {
+      await db.query(`
+        CREATE TABLE admins (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          username VARCHAR(100) NOT NULL UNIQUE,
+          password_hash VARCHAR(255) NOT NULL,
+          role VARCHAR(50) NOT NULL DEFAULT 'superadmin',
+          status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_admins_username (username)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table admins for Super Admin');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSuperAdminSchema failed:', error.message);
+  }
+}
+
+async function ensureEmailSendersSchema() {
+  try {
+    if (!(await tableExists('email_senders'))) {
+      await db.query(`
+        CREATE TABLE email_senders (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL UNIQUE,
+          sender_email VARCHAR(255) NOT NULL,
+          client_id VARCHAR(500) NOT NULL,
+          client_secret_encrypted TEXT NOT NULL,
+          refresh_token_encrypted TEXT NULL,
+          is_connected TINYINT(1) NOT NULL DEFAULT 0,
+          status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          last_tested_at TIMESTAMP NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_email_senders_biz (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table email_senders for Gmail OAuth');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureEmailSendersSchema failed:', error.message);
+  }
+}
+
+async function ensureRefundSchema() {
+  try {
+    // 1. Ensure refund tracking columns on orders table
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'refund_status',
+        "ENUM('No Refund', 'Partially Refunded', 'Fully Refunded') NOT NULL DEFAULT 'No Refund'"
+      );
+      await ensureColumn(
+        'orders',
+        'total_refunded_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_subtotal',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_discount_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_coupon_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_tax_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'refunded_round_off_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureIndex('orders', 'idx_orders_refund_status', 'refund_status');
+    }
+
+    // 2. Ensure refunded_quantity on order_items table
+    if (await tableExists('order_items')) {
+      await ensureColumn(
+        'order_items',
+        'refunded_quantity',
+        'INT NOT NULL DEFAULT 0'
+      );
+    }
+
+    // 3. Ensure order_refunds ledger table exists
+    if (!(await tableExists('order_refunds'))) {
+      await db.query(`
+        CREATE TABLE order_refunds (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          refund_number          VARCHAR(50)   NOT NULL UNIQUE,
+          order_id               INT           NOT NULL,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          refund_type            ENUM('Partial', 'Full') NOT NULL DEFAULT 'Partial',
+          refund_subtotal        DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_coupon_amount   DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_taxable_subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_tax_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_round_off_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_total_incl_gst  DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_total_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          refund_reason          VARCHAR(255)  NOT NULL,
+          refund_payment_method  VARCHAR(100)  NOT NULL DEFAULT 'Cash',
+          refund_status          ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed',
+          terminal_id            INT           NULL,
+          terminal_name          VARCHAR(100)  NULL,
+          terminal_type          VARCHAR(20)   NULL,
+          user_id                INT           NULL,
+          username               VARCHAR(100)  NULL,
+          notes                  TEXT          NULL,
+          items                  LONGTEXT      NOT NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_order_refunds_order (order_id),
+          KEY idx_order_refunds_biz_date (business_id, created_at),
+          CONSTRAINT fk_order_refunds_order
+            FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE RESTRICT
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table order_refunds');
+    } else {
+      await ensureColumnLength('order_refunds', 'refund_payment_method', "VARCHAR(100) NOT NULL DEFAULT 'Cash'", 100);
+      await ensureColumn(
+        'order_refunds',
+        'refund_coupon_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_taxable_subtotal',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_total_incl_gst',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_round_off_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'customer_id',
+        'INT NULL DEFAULT NULL'
+      );
+      await ensureColumn(
+        'order_refunds',
+        'refund_breakdown',
+        'JSON NULL DEFAULT NULL'
+      );
+      await ensureIndex(
+        'order_refunds',
+        'idx_order_refunds_biz_status_created',
+        'business_id, refund_status, created_at'
+      );
+      await ensureIndex(
+        'order_refunds',
+        'idx_order_refunds_customer',
+        'customer_id'
+      );
+    }
+
+    // 4. Composite covering index on orders for fast Today's Report & shift date-range queries
+    if (await tableExists('orders')) {
+      await ensureIndex(
+        'orders',
+        'idx_orders_biz_status_created',
+        'business_id, order_status, created_at'
+      );
+    }
+
+    // 5. Ensure normalized order_refund_payments table exists for fast indexed refund reporting
+    //    and exact multi-destination split refund tracking.
+    if (await tableExists('order_refunds')) {
+      if (!(await tableExists('order_refund_payments'))) {
+        await db.query(`
+          CREATE TABLE order_refund_payments (
+            id                    INT AUTO_INCREMENT PRIMARY KEY,
+            refund_id             INT NOT NULL,
+            order_id              INT NOT NULL,
+            business_id           VARCHAR(50) NOT NULL DEFAULT '100',
+            cash_shift_id         INT NULL,
+            terminal_id           INT NULL,
+            customer_id           INT NULL,
+            source_payment_method VARCHAR(100) NOT NULL,
+            refund_method         VARCHAR(100) NOT NULL,
+            amount                DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            refund_status         ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed',
+            created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_orp_biz_id (business_id, id),
+            KEY idx_orp_biz_status_created (business_id, refund_status, created_at),
+            KEY idx_orp_biz_shift_status (business_id, cash_shift_id, refund_status),
+            KEY idx_orp_refund (refund_id),
+            KEY idx_orp_order (order_id),
+            KEY idx_orp_shift (cash_shift_id),
+            KEY idx_orp_terminal (terminal_id),
+            KEY idx_orp_customer (customer_id),
+            KEY idx_orp_method (refund_method),
+            CONSTRAINT fk_orp_refund
+              FOREIGN KEY (refund_id) REFERENCES order_refunds(id) ON DELETE CASCADE
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        `);
+        console.log('🛠️  Created table order_refund_payments');
+      } else {
+        await ensureColumn('order_refund_payments', 'refund_id', 'INT NOT NULL');
+        await ensureColumn('order_refund_payments', 'order_id', 'INT NOT NULL');
+        await ensureColumn('order_refund_payments', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+        await ensureColumn('order_refund_payments', 'cash_shift_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'terminal_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'customer_id', 'INT NULL');
+        await ensureColumn('order_refund_payments', 'source_payment_method', 'VARCHAR(100) NOT NULL');
+        await ensureColumn('order_refund_payments', 'refund_method', 'VARCHAR(100) NOT NULL');
+        await ensureColumn('order_refund_payments', 'amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+        await ensureColumn('order_refund_payments', 'refund_status', "ENUM('Completed', 'Cancelled') NOT NULL DEFAULT 'Completed'");
+        await ensureColumn('order_refund_payments', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP');
+
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_id', 'business_id, id');
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_status_created', 'business_id, refund_status, created_at');
+        await ensureIndex('order_refund_payments', 'idx_orp_biz_shift_status', 'business_id, cash_shift_id, refund_status');
+        await ensureIndex('order_refund_payments', 'idx_orp_refund', 'refund_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_order', 'order_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_shift', 'cash_shift_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_terminal', 'terminal_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_customer', 'customer_id');
+        await ensureIndex('order_refund_payments', 'idx_orp_method', 'refund_method');
+      }
+
+      // Backfill customer_id onto existing order_refunds where missing
+      try {
+        await db.query(`
+          UPDATE order_refunds r
+          JOIN orders o ON o.id = r.order_id
+             SET r.customer_id = o.customer_id
+           WHERE r.customer_id IS NULL
+             AND o.customer_id IS NOT NULL
+        `);
+      } catch (bfCustErr) {
+        console.warn('⚠️  Could not backfill order_refunds.customer_id:', bfCustErr.message);
+      }
+
+      // Backfill existing legacy order_refunds into order_refund_payments so reports
+      // can hit indexed order_refund_payments rows cleanly without repeated fallback scans
+      try {
+        await db.query(`
+          INSERT INTO order_refund_payments
+            (refund_id, order_id, business_id, cash_shift_id, terminal_id, customer_id,
+             source_payment_method, refund_method, amount, refund_status, created_at)
+          SELECT r.id,
+                 r.order_id,
+                 r.business_id,
+                 r.cash_shift_id,
+                 r.terminal_id,
+                 COALESCE(r.customer_id, o.customer_id),
+                 COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash'),
+                 COALESCE(NULLIF(TRIM(r.refund_payment_method), ''), 'Cash'),
+                 r.refund_total_amount,
+                 r.refund_status,
+                 r.created_at
+            FROM order_refunds r
+            LEFT JOIN orders o ON o.id = r.order_id
+            LEFT JOIN order_refund_payments orp ON orp.refund_id = r.id
+           WHERE orp.id IS NULL
+             AND r.refund_total_amount > 0
+        `);
+      } catch (bfOrpErr) {
+        console.warn('⚠️  Could not backfill order_refund_payments:', bfOrpErr.message);
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureRefundSchema failed:', error.message);
+  }
+}
+
+async function ensureCashFloatSchema() {
+  try {
+    // 1. Ensure cash_shifts table exists
+    if (!(await tableExists('cash_shifts'))) {
+      await db.query(`
+        CREATE TABLE cash_shifts (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          shift_number           VARCHAR(50)   NOT NULL UNIQUE,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          terminal_id            INT           NOT NULL,
+          terminal_name          VARCHAR(100)  NOT NULL,
+          terminal_type          VARCHAR(20)   NOT NULL DEFAULT 'Primary',
+          opened_by_user_id      INT           NOT NULL,
+          opened_by_username     VARCHAR(100)  NOT NULL,
+          closed_by_user_id      INT           NULL,
+          closed_by_username     VARCHAR(100)  NULL,
+          status                 ENUM('Open', 'Closed') NOT NULL DEFAULT 'Open',
+          opened_at              TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          closed_at              TIMESTAMP     NULL,
+          opening_float          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_in          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_out         DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_sales       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_cash_refunds     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_card_sales       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_upi_sales        DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          total_other_sales      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          expected_cash          DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          actual_cash            DECIMAL(10,2) NULL,
+          discrepancy            DECIMAL(10,2) NULL,
+          denominations_json     LONGTEXT      NULL,
+          opening_notes          TEXT          NULL,
+          closing_notes          TEXT          NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_cash_shifts_biz_status (business_id, status),
+          KEY idx_cash_shifts_term_status (terminal_id, status),
+          KEY idx_cash_shifts_dates (business_id, opened_at, closed_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table cash_shifts');
+    }
+
+    // 2. Ensure cash_float_transactions table exists
+    if (!(await tableExists('cash_float_transactions'))) {
+      await db.query(`
+        CREATE TABLE cash_float_transactions (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          shift_id               INT           NOT NULL,
+          business_id            CHAR(3)       NOT NULL DEFAULT '100',
+          terminal_id            INT           NOT NULL,
+          transaction_type       ENUM('Opening Float', 'Cash In', 'Cash Out', 'Safe Drop', 'No Sale', 'Closing Count') NOT NULL,
+          amount                 DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          reason                 VARCHAR(255)  NOT NULL,
+          notes                  TEXT          NULL,
+          user_id                INT           NOT NULL,
+          username               VARCHAR(100)  NOT NULL,
+          created_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_cft_shift (shift_id),
+          KEY idx_cft_biz_date (business_id, created_at),
+          CONSTRAINT fk_cft_shift FOREIGN KEY (shift_id) REFERENCES cash_shifts(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table cash_float_transactions');
+    }
+
+    // 3. Ensure cash_shift_id on orders
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'cash_shift_id',
+        'INT NULL'
+      );
+      await ensureIndex('orders', 'idx_orders_cash_shift', 'cash_shift_id');
+    }
+
+    // 4. Ensure cash_shift_id on order_refunds
+    if (await tableExists('order_refunds')) {
+      await ensureColumn(
+        'order_refunds',
+        'cash_shift_id',
+        'INT NULL'
+      );
+      await ensureIndex('order_refunds', 'idx_refunds_cash_shift', 'cash_shift_id');
+    }
+
+    // 5. Ensure composite index for fast Open Cash Register lookup
+    if (await tableExists('cash_shifts')) {
+      await ensureIndex('cash_shifts', 'idx_business_status', 'business_id, status');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCashFloatSchema failed:', error.message);
+  }
+}
+
+async function ensureCouponSchema() {
+  try {
+    // 1. Ensure coupons master table exists
+    if (!(await tableExists('coupons'))) {
+      await db.query(`
+        CREATE TABLE coupons (
+          id                  INT AUTO_INCREMENT PRIMARY KEY,
+          business_id         VARCHAR(16) NOT NULL DEFAULT '100',
+          coupon_name         VARCHAR(150) NOT NULL,
+          coupon_code         VARCHAR(64)  NOT NULL,
+          coupon_type         ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
+          discount_type       ENUM('fixed', 'percentage') NOT NULL,
+          discount_value      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          min_purchase_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          min_quantity        INT NOT NULL DEFAULT 1,
+          total_quantity      INT NOT NULL DEFAULT 1,
+          redeemed_quantity   INT NOT NULL DEFAULT 0,
+          start_date          DATE NOT NULL,
+          end_date            DATE NOT NULL,
+          start_time          TIME NOT NULL,
+          end_time            TIME NOT NULL,
+          status              ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_business_coupon_code (business_id, coupon_code),
+          KEY idx_coupons_biz_status_dates (business_id, status, start_date, end_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table coupons');
+    }
+
+    // 2. Ensure orders carries coupon linkage columns for Pending/KitchenIn/Completed tracking
+    if (await tableExists('orders')) {
+      await ensureColumn(
+        'orders',
+        'applied_coupon_id',
+        'INT NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'applied_coupon_code',
+        'VARCHAR(64) NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_discount_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_before_gst_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_after_gst_amount',
+        'DECIMAL(10,2) NOT NULL DEFAULT 0.00'
+      );
+      await ensureColumn(
+        'orders',
+        'coupon_deduction_mode',
+        'VARCHAR(32) NULL'
+      );
+      await ensureColumn(
+        'orders',
+        'applied_coupons_json',
+        'JSON NULL'
+      );
+      await ensureIndex('orders', 'idx_orders_applied_coupon', 'applied_coupon_id');
+
+      // Widen legacy ENUM('before_gst', 'after_gst') -> VARCHAR(32) to support 'mixed'
+      const [modeCols] = await db.execute(
+        `SELECT DATA_TYPE
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'orders'
+            AND COLUMN_NAME  = 'coupon_deduction_mode'`
+      );
+      if (modeCols.length > 0 && String(modeCols[0].DATA_TYPE || '').toLowerCase() === 'enum') {
+        await db.query('ALTER TABLE `orders` MODIFY COLUMN `coupon_deduction_mode` VARCHAR(32) NULL');
+        console.log('🛠️  Widened orders.coupon_deduction_mode ENUM -> VARCHAR(32)');
+      }
+    }
+
+    // 3. Ensure sales_coupon_details snapshot table exists (depends on orders & coupons)
+    if (
+      (await tableExists('orders')) &&
+      (await tableExists('coupons')) &&
+      !(await tableExists('sales_coupon_details'))
+    ) {
+      await db.query(`
+        CREATE TABLE sales_coupon_details (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          sale_id                INT NOT NULL,
+          coupon_id              INT NULL,
+          business_id            VARCHAR(16) NOT NULL DEFAULT '100',
+          coupon_name            VARCHAR(150) NOT NULL,
+          coupon_code            VARCHAR(64)  NOT NULL,
+          coupon_type            ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
+          discount_type          ENUM('fixed', 'percentage') NOT NULL,
+          coupon_value           DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          quantity               INT NOT NULL DEFAULT 1,
+          unit_discount_amount   DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          actual_discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          applied_at             DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_scd_sale (sale_id),
+          KEY idx_scd_coupon (coupon_id),
+          KEY idx_scd_biz_applied (business_id, applied_at),
+          CONSTRAINT fk_scd_sale FOREIGN KEY (sale_id) REFERENCES orders(id) ON DELETE CASCADE,
+          CONSTRAINT fk_scd_coupon FOREIGN KEY (coupon_id) REFERENCES coupons(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table sales_coupon_details');
+    }
+
+    // 4. Multi-coupon migration for existing databases
+    if (await tableExists('sales_coupon_details')) {
+      // Ensure non-unique idx_scd_sale BEFORE dropping uq_sale_coupon (FK requires an index on sale_id)
+      await ensureIndex('sales_coupon_details', 'idx_scd_sale', 'sale_id');
+      const [uqRows] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'sales_coupon_details'
+            AND INDEX_NAME   = 'uq_sale_coupon'`
+      );
+      if ((uqRows[0] && uqRows[0].cnt) > 0) {
+        await db.query('ALTER TABLE `sales_coupon_details` DROP INDEX `uq_sale_coupon`');
+        console.log('🛠️  Dropped unique index uq_sale_coupon on sales_coupon_details');
+      }
+      await ensureColumn('sales_coupon_details', 'quantity', 'INT NOT NULL DEFAULT 1 AFTER coupon_value');
+      await ensureColumn('sales_coupon_details', 'unit_discount_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER quantity');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCouponSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensure stock management schema:
+ * - Products track_stock column & indexes
+ * - stock_movements audit ledger table
+ */
+async function ensureStockManagementSchema() {
+  try {
+    if (await tableExists('products')) {
+      const [cols] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'products'
+            AND COLUMN_NAME  = 'business_id'`
+      );
+      if ((cols[0]?.cnt || 0) === 0) {
+        const [bizRows] = await db.execute(
+          "SELECT business_id FROM terminals WHERE business_id IS NOT NULL AND business_id != '' LIMIT 1"
+        );
+        const fallbackBiz = (bizRows.length > 0 && bizRows[0].business_id)
+          ? String(bizRows[0].business_id).trim()
+          : null;
+        if (fallbackBiz) {
+          await db.query(`ALTER TABLE \`products\` ADD COLUMN \`business_id\` VARCHAR(50) NOT NULL DEFAULT '${fallbackBiz}' AFTER \`id\``);
+        } else {
+          await db.query('ALTER TABLE `products` ADD COLUMN `business_id` VARCHAR(50) NOT NULL AFTER `id`');
+        }
+        console.log('🛠️  Added column products.business_id');
+      }
+      await ensureIndex('products', 'idx_products_business_id', 'business_id');
+
+      await ensureColumn(
+        'products',
+        'track_stock',
+        'TINYINT(1) NOT NULL DEFAULT 0 AFTER stock'
+      );
+      await ensureProductServingScheduleSchema();
+      await ensureIndex('products', 'idx_products_stock_track', 'status, track_stock, stock');
+      await ensureIndex('products', 'idx_products_updated_at', 'updated_at');
+    }
+
+    if (await tableExists('products') && !(await tableExists('stock_movements'))) {
+      await db.query(`
+        CREATE TABLE stock_movements (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL DEFAULT '100',
+          product_id INT NOT NULL,
+          terminal_id INT NULL,
+          user_id INT NULL,
+          order_id INT NULL,
+          change_type ENUM('Sale', 'Restock', 'Adjustment', 'Cancellation', 'Refund', 'Initial') NOT NULL,
+          quantity_changed INT NOT NULL,
+          previous_stock INT NOT NULL,
+          new_stock INT NOT NULL,
+          notes VARCHAR(255) NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_sm_prod_date (product_id, created_at),
+          KEY idx_sm_biz_date (business_id, created_at),
+          CONSTRAINT fk_sm_prod FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      console.log('🛠️  Created table stock_movements');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureStockManagementSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the six nullable Serving Schedule columns exist on the products table.
+ */
+async function ensureProductServingScheduleSchema() {
+  try {
+    if (!(await tableExists('products'))) return;
+    await ensureColumn('products', 'serving_start_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_end_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_start_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_end_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_days', 'VARCHAR(64) NULL DEFAULT NULL');
+    await ensureColumn('products', 'serving_sequence', 'INT NULL DEFAULT NULL');
+  } catch (error) {
+    console.error('⚠️  ensureProductServingScheduleSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures Round-Off columns on orders table and default settings in settings table.
+ */
+async function ensureRoundOffSchema() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'original_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'round_off_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'payable_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('orders', 'round_off_enabled', 'TINYINT(1) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'round_off_type', 'VARCHAR(30) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'round_off_value', 'DECIMAL(10,2) NULL DEFAULT NULL');
+
+      try {
+        await db.execute(
+          'UPDATE orders SET original_amount = grand_total, payable_amount = grand_total WHERE payable_amount = 0.00 AND grand_total > 0'
+        );
+      } catch (_) { }
+    }
+
+    if (await tableExists('settings')) {
+      const defaultSettings = [
+        { key: 'round_off_enabled', value: 'false' },
+        { key: 'round_off_type', value: 'Round Up' },
+        { key: 'round_off_value', value: '0.05' },
+      ];
+      for (const s of defaultSettings) {
+        await db.execute(
+          'INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = setting_value',
+          [s.key, s.value]
+        );
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureRoundOffSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the `printers` table exists for storing LAN printer configurations per business.
+ */
+async function ensurePrintersSchema() {
+  try {
+    if (!(await tableExists('printers'))) {
+      await db.query(`
+        CREATE TABLE printers (
+          id                      INT AUTO_INCREMENT PRIMARY KEY,
+          business_id             VARCHAR(50) NOT NULL DEFAULT '100',
+          printer_name            VARCHAR(150) NOT NULL,
+          connection_type         VARCHAR(30) NOT NULL DEFAULT 'lan',
+          ip_address              VARCHAR(100) NOT NULL,
+          port                    INT NOT NULL DEFAULT 9100,
+          paper_size              VARCHAR(20) NOT NULL DEFAULT 'mm80',
+          is_enabled              TINYINT(1) NOT NULL DEFAULT 1,
+          is_default              TINYINT(1) NOT NULL DEFAULT 0,
+          order_receipt_enabled   TINYINT(1) NOT NULL DEFAULT 1,
+          kitchen_receipt_enabled TINYINT(1) NOT NULL DEFAULT 1,
+          print_reports           TINYINT(1) NOT NULL DEFAULT 0,
+          store_logo_path         TEXT NULL,
+          addr_line1              VARCHAR(255) NULL,
+          addr_line2              VARCHAR(255) NULL,
+          addr_line3              VARCHAR(255) NULL,
+          addr_line4              VARCHAR(255) NULL,
+          phone_number            VARCHAR(50) NULL,
+          business_name           VARCHAR(255) NULL,
+          printer_group_id        INT NULL,
+          printer_group_ids       JSON NULL,
+          created_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port),
+          KEY idx_printers_business (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table printers');
+    } else {
+      await ensureColumn('printers', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('printers', 'printer_name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('printers', 'connection_type', "VARCHAR(30) NOT NULL DEFAULT 'lan'");
+      await ensureColumn('printers', 'ip_address', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('printers', 'port', 'INT NOT NULL DEFAULT 9100');
+      await ensureColumn('printers', 'paper_size', "VARCHAR(20) NOT NULL DEFAULT 'mm80'");
+      await ensureColumn('printers', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'is_default', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('printers', 'order_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'kitchen_receipt_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('printers', 'print_reports', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('printers', 'store_logo_path', 'TEXT NULL');
+      await ensureColumn('printers', 'addr_line1', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line2', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line3', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'addr_line4', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'phone_number', 'VARCHAR(50) NULL');
+      await ensureColumn('printers', 'business_name', 'VARCHAR(255) NULL');
+      await ensureColumn('printers', 'printer_group_id', 'INT NULL');
+      await ensureColumn('printers', 'printer_group_ids', 'JSON NULL');
+      await ensureIndex('printers', 'idx_printers_business', 'business_id');
+      try {
+        const [idxRows] = await db.execute(
+          `SELECT COUNT(*) AS cnt FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'printers' AND INDEX_NAME = 'uq_business_lan_ip_port'`
+        );
+        if (!(idxRows[0] && idxRows[0].cnt > 0)) {
+          await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
+        }
+      } catch (_) { }
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePrintersSchema failed:', error.message);
+  }
+}
+
+/**
+ * Printer Groups schema: stores printer groups for Category/Product assignment.
+ */
+async function ensurePrinterGroupsSchema() {
+  try {
+    if (!(await tableExists('printer_groups'))) {
+      await db.query(`
+        CREATE TABLE printer_groups (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL DEFAULT '100',
+          name            VARCHAR(150) NOT NULL,
+          assignment_type ENUM('Category', 'Product') NOT NULL DEFAULT 'Category',
+          category_ids    JSON NULL,
+          product_ids     JSON NULL,
+          description     VARCHAR(255) NULL,
+          created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_printer_groups_biz (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table printer_groups');
+    } else {
+      await ensureColumn('printer_groups', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('printer_groups', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('printer_groups', 'assignment_type', "ENUM('Category', 'Product') NOT NULL DEFAULT 'Category'");
+      await ensureColumn('printer_groups', 'category_ids', 'JSON NULL');
+      await ensureColumn('printer_groups', 'product_ids', 'JSON NULL');
+      await ensureColumn('printer_groups', 'description', 'VARCHAR(255) NULL');
+    }
+  } catch (error) {
+    console.error('⚠️  ensurePrinterGroupsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Terminal-Based Product Sync Tracking schema: normalized per-(product, terminal)
+ * tracking table storing which terminals have not yet synchronized product updates.
+ */
+async function ensureProductSyncTrackingSchema() {
+  try {
+    if (!(await tableExists('product_sync_tracking'))) {
+      await db.query(`
+        CREATE TABLE product_sync_tracking (
+          id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL DEFAULT '100',
+          entity_type ENUM('product', 'modifier', 'modifier_set') NOT NULL DEFAULT 'product',
+          entity_id   INT NOT NULL DEFAULT 0,
+          product_id  INT NULL DEFAULT NULL,
+          terminal_id INT NOT NULL,
+          change_type ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated',
+          sync_status ENUM('pending') NOT NULL DEFAULT 'pending',
+          created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_sync_biz_entity_term (business_id, entity_type, entity_id, terminal_id),
+          KEY idx_product_sync_biz_term (business_id, terminal_id, sync_status),
+          KEY idx_product_sync_entity (entity_type, entity_id),
+          KEY idx_product_sync_prod (product_id),
+          KEY idx_product_sync_terminal (terminal_id),
+          CONSTRAINT fk_product_sync_terminal
+            FOREIGN KEY (terminal_id) REFERENCES terminals(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table product_sync_tracking');
+    } else {
+      await ensureColumn('product_sync_tracking', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('product_sync_tracking', 'entity_type', "ENUM('product', 'modifier', 'modifier_set') NOT NULL DEFAULT 'product'");
+      await ensureColumn('product_sync_tracking', 'entity_id', 'INT NOT NULL DEFAULT 0');
+      await ensureNullable('product_sync_tracking', 'product_id', 'INT');
+      await ensureColumn('product_sync_tracking', 'terminal_id', 'INT NOT NULL');
+      await ensureColumn('product_sync_tracking', 'change_type', "ENUM('created', 'updated', 'deleted') NOT NULL DEFAULT 'updated'");
+      await ensureColumn('product_sync_tracking', 'sync_status', "ENUM('pending') NOT NULL DEFAULT 'pending'");
+
+      // Backfill legacy rows keyed by product_id.
+      await db.query(
+        `UPDATE product_sync_tracking
+            SET entity_type = 'product',
+                entity_id   = product_id
+          WHERE entity_id = 0 AND product_id IS NOT NULL`
+      );
+
+      // Migrate unique key from (business_id, product_id, terminal_id)
+      // to (business_id, entity_type, entity_id, terminal_id).
+      const [uqRows] = await db.execute(
+        `SELECT COUNT(*) AS cnt
+           FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME   = 'product_sync_tracking'
+            AND INDEX_NAME   = 'uq_sync_biz_entity_term'`
+      );
+      if (!uqRows[0] || Number(uqRows[0].cnt) === 0) {
+        await dropIndex('product_sync_tracking', 'uq_product_sync_prod_term');
+        await db.query(
+          `DELETE p1 FROM product_sync_tracking p1
+            INNER JOIN product_sync_tracking p2
+               ON p1.business_id = p2.business_id
+              AND p1.entity_type = p2.entity_type
+              AND p1.entity_id   = p2.entity_id
+              AND p1.terminal_id = p2.terminal_id
+              AND p1.id < p2.id`
+        );
+        await ensureUniqueIndex(
+          'product_sync_tracking',
+          'uq_sync_biz_entity_term',
+          'business_id, entity_type, entity_id, terminal_id'
+        );
+      }
+
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_biz_term', 'business_id, terminal_id, sync_status');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_entity', 'entity_type, entity_id');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_prod', 'product_id');
+      await ensureIndex('product_sync_tracking', 'idx_product_sync_terminal', 'terminal_id');
+
+      // Remove any orphaned tracking rows pointing to already-deleted terminals,
+      // then ensure ON DELETE CASCADE foreign key onto terminals(id).
+      try {
+        await db.execute(
+          `DELETE pst FROM product_sync_tracking pst
+            LEFT JOIN terminals t ON t.id = pst.terminal_id
+           WHERE t.id IS NULL`
+        );
+        const [fks] = await db.execute(
+          `SELECT CONSTRAINT_NAME
+             FROM information_schema.TABLE_CONSTRAINTS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'product_sync_tracking'
+              AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+              AND CONSTRAINT_NAME = 'fk_product_sync_terminal'`
+        );
+        if (fks.length === 0) {
+          await db.query(
+            `ALTER TABLE product_sync_tracking
+               ADD CONSTRAINT fk_product_sync_terminal
+               FOREIGN KEY (terminal_id) REFERENCES terminals(id) ON DELETE CASCADE`
+          );
+          console.log('🛠️  Added ON DELETE CASCADE FK product_sync_tracking.fk_product_sync_terminal');
+        }
+      } catch (fkErr) {
+        console.warn('⚠️  Could not add fk_product_sync_terminal:', fkErr.message);
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureProductSyncTrackingSchema failed:', error.message);
+  }
+}
+
+/**
+ * Split Payments Architecture:
+ *
+ * 1. Ensures `orders.split_payments JSON NULL` exists for convenient JSON reads and API responses.
+ * 2. Ensures `order_payments` table exists for structured, itemized split payments
+ *    and exact SQL aggregation (e.g. cash drawer, shift summaries, and payment reports).
+ */
+async function ensureSplitPaymentsSchema() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'split_payments', 'JSON NULL');
+    }
+
+    if (!(await tableExists('order_payments'))) {
+      await db.query(`
+        CREATE TABLE order_payments (
+          id               INT AUTO_INCREMENT PRIMARY KEY,
+          order_id         INT NOT NULL,
+          order_number     VARCHAR(50) NOT NULL,
+          business_id      VARCHAR(50) NOT NULL DEFAULT '100',
+          cash_shift_id    INT NULL,
+          terminal_id      INT NULL,
+          payment_method   VARCHAR(100) NOT NULL,
+          amount           DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          reference_number VARCHAR(100) NULL,
+          created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_order_payments_order (order_id),
+          KEY idx_order_payments_ord_num (order_number),
+          KEY idx_order_payments_shift (cash_shift_id),
+          KEY idx_order_payments_terminal (terminal_id),
+          KEY idx_order_payments_method (payment_method),
+          KEY idx_order_payments_business_created (business_id, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table order_payments');
+    } else {
+      await ensureColumn('order_payments', 'order_id', 'INT NOT NULL');
+      await ensureColumn('order_payments', 'order_number', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('order_payments', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
+      await ensureColumn('order_payments', 'cash_shift_id', 'INT NULL');
+      await ensureColumn('order_payments', 'terminal_id', 'INT NULL');
+      await ensureColumn('order_payments', 'payment_method', 'VARCHAR(100) NOT NULL');
+      await ensureColumn('order_payments', 'amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_payments', 'reference_number', 'VARCHAR(100) NULL');
+      await ensureColumn('order_payments', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP');
+
+      await ensureIndex('order_payments', 'idx_order_payments_order', 'order_id');
+      await ensureIndex('order_payments', 'idx_order_payments_ord_num', 'order_number');
+      await ensureIndex('order_payments', 'idx_order_payments_shift', 'cash_shift_id');
+      await ensureIndex('order_payments', 'idx_order_payments_terminal', 'terminal_id');
+      await ensureIndex('order_payments', 'idx_order_payments_method', 'payment_method');
+      await ensureIndex('order_payments', 'idx_order_payments_business_created', 'business_id, created_at');
+    }
+
+    // Ensure foreign key onto orders(id) with CASCADE delete
+    try {
+      await ensureForeignKey(
+        'order_payments',
+        'fk_order_payments_order',
+        '(order_id) REFERENCES orders(id) ON DELETE CASCADE'
+      );
+    } catch (fkErr) {
+      console.warn('⚠️  Could not add fk_order_payments_order:', fkErr.message);
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSplitPaymentsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Smart Ordering Assets & Configuration Schema.
+ *
+ * Ensures table `smart_order_images` exists for managing landing, banner, and logo assets,
+ * and seeds default headline & color settings in `settings` table.
+ */
+async function ensureSmartOrderAssetsSchema() {
+  try {
+    if (!(await tableExists('smart_order_images'))) {
+      await db.query(`
+        CREATE TABLE smart_order_images (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NULL,
+          image_type ENUM('landing', 'banner', 'logo') NOT NULL,
+          image_url VARCHAR(500) NOT NULL,
+          title VARCHAR(255) NULL,
+          is_active BOOLEAN DEFAULT TRUE,
+          display_order INT DEFAULT 0,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_soi_business (business_id),
+          KEY idx_soi_type_active (image_type, is_active),
+          KEY idx_soi_order (display_order)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table smart_order_images');
+    } else {
+      await ensureColumn('smart_order_images', 'business_id', 'VARCHAR(50) NULL');
+      await ensureColumn('smart_order_images', 'image_type', "ENUM('landing', 'banner', 'logo') NOT NULL");
+      await ensureColumn('smart_order_images', 'image_url', 'VARCHAR(500) NOT NULL');
+      await ensureColumn('smart_order_images', 'title', 'VARCHAR(255) NULL');
+      await ensureColumn('smart_order_images', 'is_active', 'BOOLEAN DEFAULT TRUE');
+      await ensureColumn('smart_order_images', 'display_order', 'INT DEFAULT 0');
+      await ensureColumn('smart_order_images', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP');
+      await ensureColumn('smart_order_images', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+      await ensureIndex('smart_order_images', 'idx_soi_business', 'business_id');
+      await ensureIndex('smart_order_images', 'idx_soi_type_active', 'image_type, is_active');
+      await ensureIndex('smart_order_images', 'idx_soi_order', 'display_order');
+    }
+
+    // Default Smart Ordering Headline settings in `settings` table
+    const defaultSmartOrderSettings = [
+      { key: 'smart_order_heading_1', value: 'Good Food,' },
+      { key: 'smart_order_color_1', value: '#111827' },
+      { key: 'smart_order_heading_2', value: 'Great Mood' },
+      { key: 'smart_order_color_2', value: '#16a34a' },
+    ];
+
+    for (const s of defaultSmartOrderSettings) {
+      await db.execute(
+        `INSERT INTO settings (setting_key, setting_value)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_key = setting_key`,
+        [s.key, s.value]
+      );
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSmartOrderAssetsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the 7 Super Admin module permissions in `users` table
+ * and the `pos_modules` table for Customer Admin module activations.
+ */
+async function ensureBusinessModulesSchema() {
+  try {
+    // 1. Business address and profile columns in users table
+    await ensureColumn('users', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('users', 'logo_path', 'TEXT NULL');
+
+    // 2. Super Admin permission columns in `users` table
+    await ensureColumn('users', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+    await ensureColumn('users', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'renewal_date', 'DATE NULL');
+
+    // Ensure Quick Sale is enabled (1) by default on existing businesses
+    await db.query(`UPDATE users SET module_quick_sale = 1 WHERE module_quick_sale IS NULL OR module_quick_sale = 0`);
+
+    // 2. Customer Admin module activations table: `pos_modules`
+    const exists = await tableExists('pos_modules');
+    if (!exists) {
+      await db.query(`
+        CREATE TABLE pos_modules (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          business_id CHAR(3) NOT NULL UNIQUE,
+          module_dine_in TINYINT(1) NOT NULL DEFAULT 0,
+          module_quick_sale TINYINT(1) NOT NULL DEFAULT 1,
+          module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
+          module_printers TINYINT(1) NOT NULL DEFAULT 0,
+          module_barcode TINYINT(1) NOT NULL DEFAULT 0,
+          module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
+          module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
+          module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_pos_modules_business (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table pos_modules');
+    } else {
+      await ensureColumn('pos_modules', 'business_id', 'CHAR(3) NOT NULL');
+      await ensureColumn('pos_modules', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+      await ensureColumn('pos_modules', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+      await ensureIndex('pos_modules', 'idx_pos_modules_business', 'business_id');
+    }
+
+    // 3. Initialize default pos_modules row for all existing businesses if missing
+    await db.query(`
+      INSERT IGNORE INTO pos_modules (
+        business_id,
+        module_dine_in,
+        module_quick_sale,
+        module_analytics_dashboard,
+        module_printers,
+        module_barcode,
+        module_email_configuration,
+        module_stock_management,
+        module_smart_ordering
+      )
+      SELECT business_id, 0, 1, 0, 0, 0, 0, 0, 0
+      FROM users
+      WHERE (role = 'Admin' OR company_name IS NOT NULL)
+        AND business_id IS NOT NULL
+        AND business_id != ''
+    `);
+
+    // Ensure Quick Sale remains 1 in pos_modules
+    await db.query(`UPDATE pos_modules SET module_quick_sale = 1 WHERE module_quick_sale != 1`);
+  } catch (error) {
+    console.error('⚠️  ensureBusinessModulesSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures mandatory business_id columns, indexes, and VIEW for complete multi-tenant isolation.
+ * 1. categories.business_id + idx_categories_biz
+ * 2. floors.business_id + idx_floors_biz
+ * 3. settings.business_id + idx_settings_biz (business_id, setting_key)
+ * 4. payment_methods.business_id + idx_payment_methods_biz
+ * 5. VIEW businesses over users
+ */
+async function ensureMandatoryBusinessIdSchema() {
+  try {
+    const [adminRows] = await db.query(
+      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
+    );
+    const fallbackBizId = (adminRows.length > 0 && adminRows[0].business_id)
+      ? String(adminRows[0].business_id).trim()
+      : '100';
+
+    // 1. categories table
+    const catAdded = await ensureColumn('categories', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (catAdded) {
+      await db.query(`UPDATE categories SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('categories', 'idx_categories_biz', 'business_id');
+
+    // 2. floors table
+    const floorAdded = await ensureColumn('floors', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (floorAdded) {
+      await db.query(`UPDATE floors SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('floors', 'idx_floors_biz', 'business_id');
+
+    // 3. settings table
+    const settingsAdded = await ensureColumn('settings', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (settingsAdded) {
+      await db.query(`UPDATE settings SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('settings', 'idx_settings_biz', 'business_id, setting_key');
+
+    // 4. payment_methods table
+    const pmAdded = await ensureColumn('payment_methods', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (pmAdded) {
+      await db.query(`UPDATE payment_methods SET business_id = ? WHERE business_id IS NULL OR business_id = ''`, [fallbackBizId]);
+    }
+    await ensureIndex('payment_methods', 'idx_payment_methods_biz', 'business_id');
+
+    // 5. customer_credit_transactions table
+    const cctAdded = await ensureColumn('customer_credit_transactions', 'business_id', `VARCHAR(50) NOT NULL DEFAULT '${fallbackBizId}'`);
+    if (cctAdded) {
+      await db.query(`
+        UPDATE customer_credit_transactions t 
+        JOIN customers c ON c.id = t.customer_id 
+        SET t.business_id = COALESCE(NULLIF(TRIM(c.business_id), ''), ?)
+        WHERE t.business_id IS NULL OR t.business_id = ''
+      `, [fallbackBizId]);
+    }
+    await ensureIndex('customer_credit_transactions', 'idx_cct_biz', 'business_id');
+
+    // 6. Ensure indexes on existing business_id columns across tables
+    await ensureIndex('users', 'idx_users_business', 'business_id');
+    await ensureIndex('orders', 'idx_orders_business_id', 'business_id');
+    await ensureIndex('coupons', 'idx_coupons_business_id', 'business_id');
+    await ensureIndex('terminals', 'idx_terminals_business_id', 'business_id');
+    await ensureIndex('cash_shifts', 'idx_cash_shifts_business_id', 'business_id');
+    await ensureIndex('cash_float_transactions', 'idx_cft_business_id', 'business_id');
+    await ensureIndex('order_refunds', 'idx_order_refunds_business_id', 'business_id');
+    await ensureIndex('kitchen_tickets', 'idx_kitchen_tickets_business_id', 'business_id');
+
+    // 7. Physical table `businesses` for tenant profile, licensing, and Super Admin module permissions
+    const [existingViews] = await db.query(
+      "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'businesses'"
+    );
+    if (existingViews && existingViews.length > 0) {
+      await db.query('DROP VIEW businesses');
+      console.log('🛠️  Dropped legacy VIEW businesses in favor of base table');
+    }
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS businesses (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id CHAR(3) NOT NULL UNIQUE,
+        company_name VARCHAR(255) NULL,
+        owner_name VARCHAR(255) NULL,
+        email VARCHAR(255) NULL,
+        phone VARCHAR(50) NULL,
+        industry VARCHAR(100) DEFAULT 'Hospitality',
+        address VARCHAR(255) NULL,
+        addr_line1 VARCHAR(255) NULL,
+        addr_line2 VARCHAR(255) NULL,
+        logo_path TEXT NULL,
+        status ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active',
+        customer_id VARCHAR(255) NULL,
+        expiration_date DATE NULL,
+        renewal_date DATE NULL,
+        renewal_status ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None',
+        module_dine_in TINYINT(1) NOT NULL DEFAULT 0,
+        module_quick_sale TINYINT(1) NOT NULL DEFAULT 1,
+        module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
+        module_printers TINYINT(1) NOT NULL DEFAULT 0,
+        module_barcode TINYINT(1) NOT NULL DEFAULT 0,
+        module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
+        module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
+        module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_businesses_biz (business_id),
+        INDEX idx_businesses_status (status),
+        INDEX idx_businesses_expiration (expiration_date)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // Ensure columns on businesses if table already existed
+    await ensureColumn('businesses', 'company_name', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'owner_name', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'email', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'phone', 'VARCHAR(50) NULL');
+    await ensureColumn('businesses', 'industry', 'VARCHAR(100) DEFAULT "Hospitality"');
+    await ensureColumn('businesses', 'address', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'addr_line1', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'addr_line2', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'logo_path', 'TEXT NULL');
+    await ensureColumn('businesses', 'status', "ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active'");
+    await ensureColumn('businesses', 'customer_id', 'VARCHAR(255) NULL');
+    await ensureColumn('businesses', 'expiration_date', 'DATE NULL');
+    await ensureColumn('businesses', 'renewal_date', 'DATE NULL');
+    await ensureColumn('businesses', 'renewal_status', "ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None'");
+    await ensureColumn('businesses', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
+    await ensureColumn('businesses', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+
+    // 8. Safely migrate existing business data from users table into businesses base table
+    await db.query(`
+      INSERT INTO businesses (
+        business_id, company_name, owner_name, email, phone, industry,
+        address, addr_line1, addr_line2, logo_path, status, customer_id,
+        expiration_date, renewal_date, renewal_status,
+        module_dine_in, module_quick_sale, module_analytics_dashboard,
+        module_printers, module_barcode, module_email_configuration,
+        module_stock_management, module_smart_ordering, created_at
+      )
+      SELECT 
+        u.business_id,
+        COALESCE(NULLIF(u.company_name, ''), u.username) AS company_name,
+        COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
+        u.email,
+        u.phone,
+        COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS industry,
+        u.address, u.addr_line1, u.addr_line2, u.logo_path,
+        COALESCE(u.status, 'Active') AS status,
+        u.customer_id,
+        u.expiration_date, u.renewal_date, COALESCE(u.renewal_status, 'None') AS renewal_status,
+        COALESCE(u.module_dine_in, 0),
+        1,
+        COALESCE(u.module_analytics_dashboard, 0),
+        COALESCE(u.module_printers, 0),
+        COALESCE(u.module_barcode, 0),
+        COALESCE(u.module_email_configuration, 0),
+        COALESCE(u.module_stock_management, 0),
+        COALESCE(u.module_smart_ordering, 0),
+        u.created_at
+      FROM users u
+      WHERE (u.role = 'Admin' OR u.company_name IS NOT NULL)
+        AND u.business_id IS NOT NULL AND u.business_id != ''
+      GROUP BY u.business_id
+      ON DUPLICATE KEY UPDATE
+        company_name = VALUES(company_name),
+        owner_name = VALUES(owner_name),
+        email = VALUES(email),
+        phone = VALUES(phone),
+        industry = VALUES(industry),
+        address = VALUES(address),
+        addr_line1 = VALUES(addr_line1),
+        addr_line2 = VALUES(addr_line2),
+        logo_path = VALUES(logo_path),
+        status = VALUES(status),
+        customer_id = VALUES(customer_id),
+        expiration_date = VALUES(expiration_date),
+        renewal_date = VALUES(renewal_date),
+        renewal_status = VALUES(renewal_status),
+        module_dine_in = VALUES(module_dine_in),
+        module_quick_sale = 1,
+        module_analytics_dashboard = VALUES(module_analytics_dashboard),
+        module_printers = VALUES(module_printers),
+        module_barcode = VALUES(module_barcode),
+        module_email_configuration = VALUES(module_email_configuration),
+        module_stock_management = VALUES(module_stock_management),
+        module_smart_ordering = VALUES(module_smart_ordering);
+    `);
+    console.log('🛠️  Ensured base table businesses, columns/indexes, and migrated data from users');
+  } catch (error) {
+    console.error('⚠️  ensureMandatoryBusinessIdSchema failed:', error.message);
+  }
+}
+
+async function ensureDynamicQrSchema() {
+  try {
+    const { ensureDynamicQrTable } = require('../services/dynamicQrService');
+    await ensureDynamicQrTable();
+    console.log('🛠️  Ensured dynamic_qr_tokens schema');
+  } catch (error) {
+    console.error('⚠️  ensureDynamicQrSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures the `settings` table contains `business_id` and `order_type` columns,
+ * and initializes default QR Order Type (0 = Dynamic QR) per business without
+ * touching existing settings records.
+ */
+async function ensureQrOrderTypeSchema() {
+  try {
+    await ensureColumn('settings', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '988'");
+    const orderTypeAdded = await ensureColumn('settings', 'order_type', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureIndex('settings', 'idx_settings_biz', 'business_id, setting_key');
+
+    if (orderTypeAdded) {
+      await db.execute(
+        `UPDATE settings
+            SET order_type = CASE WHEN TRIM(setting_value) = '1' THEN 1 ELSE 0 END
+          WHERE setting_key = 'qr_order_type'`
+      );
+    }
+
+    // Seed default Dynamic QR (0) for every business missing a qr_order_type row.
+    if (await tableExists('businesses')) {
+      await db.execute(
+        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+           FROM businesses
+          WHERE business_id IS NOT NULL AND business_id != ''`
+      );
+    }
+    if (await tableExists('users')) {
+      await db.execute(
+        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+           FROM users
+          WHERE business_id IS NOT NULL AND business_id != ''`
+      );
+    }
+
+    console.log('🛠️  Ensured settings.order_type schema & business defaults (0 = Dynamic QR)');
+  } catch (error) {
+    console.error('⚠️  ensureQrOrderTypeSchema failed:', error.message);
+  }
+}
+
+async function ensureMultiTaxSchema() {
+  try {
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS taxes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id VARCHAR(50) NOT NULL,
+        name VARCHAR(100) NOT NULL,
+        percentage DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_taxes_biz (business_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS tax_groups (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id VARCHAR(50) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        description VARCHAR(255) NULL DEFAULT NULL,
+        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_tax_groups_biz (business_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS tax_group_taxes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tax_group_id INT NOT NULL,
+        tax_id INT NOT NULL,
+        display_order INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_tax_group_tax (tax_group_id, tax_id),
+        INDEX idx_tgt_tax (tax_id),
+        CONSTRAINT fk_tgt_group FOREIGN KEY (tax_group_id) REFERENCES tax_groups(id) ON DELETE CASCADE,
+        CONSTRAINT fk_tgt_tax FOREIGN KEY (tax_id) REFERENCES taxes(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    if (await tableExists('products')) {
+      const [colRows] = await db.execute(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'products' AND COLUMN_NAME = 'tax_group_id'`
+      );
+      if (colRows.length > 0) {
+        try {
+          const [fkRows] = await db.execute(
+            `SELECT CONSTRAINT_NAME
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = 'products'
+               AND CONSTRAINT_NAME = 'fk_products_tax_group'`
+          );
+          if (fkRows.length > 0) {
+            await db.execute('ALTER TABLE products DROP FOREIGN KEY fk_products_tax_group');
+          }
+          const [idxRows] = await db.execute(
+            `SHOW INDEX FROM products WHERE Key_name = 'idx_products_tax_group'`
+          );
+          if (idxRows.length > 0) {
+            await db.execute('ALTER TABLE products DROP INDEX idx_products_tax_group');
+          }
+          await db.execute('ALTER TABLE products DROP COLUMN tax_group_id');
+        } catch (dropErr) {
+          console.warn('⚠️  Drop products.tax_group_id skipped:', dropErr.message);
+        }
+      }
+    }
+
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'tax_group_id', 'INT NULL DEFAULT NULL');
+      await ensureColumn('orders', 'tax_group_name', 'VARCHAR(120) NULL DEFAULT NULL');
+      await ensureColumn('orders', 'tax_breakdown', 'JSON NULL DEFAULT NULL');
+      await ensureColumn('orders', 'refunded_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    if (await tableExists('order_items')) {
+      for (const obsoleteCol of ['tax_group_id', 'tax_group_name']) {
+        try {
+          const [oiColRows] = await db.execute(
+            `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'order_items' AND COLUMN_NAME = ?`,
+            [obsoleteCol]
+          );
+          if (oiColRows.length > 0) {
+            await db.execute(`ALTER TABLE order_items DROP COLUMN ${obsoleteCol}`);
+          }
+        } catch (_) { }
+      }
+      await ensureColumn('order_items', 'tax_breakdown', 'JSON NULL DEFAULT NULL');
+      await ensureColumn('order_items', 'refunded_tax_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_items', 'refunded_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    if (await tableExists('order_refunds')) {
+      await ensureColumn('order_refunds', 'refund_tax_breakdown', 'JSON NULL DEFAULT NULL');
+    }
+
+    console.log('🛠️  Ensured Multi-Tax, Tax Groups & Order Tax Snapshot schema');
+  } catch (error) {
+    console.error('⚠️  ensureMultiTaxSchema failed:', error.message);
+  }
+}
+
+async function ensureCustomerPointsSchema() {
+  try {
+    // 1. Add exact three new columns to the existing settings table
+    await ensureColumn('settings', 'points_value', 'INT NOT NULL DEFAULT 100');
+    await ensureColumn('settings', 'points_min_order_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 10.00');
+    await ensureColumn('settings', 'points_redeem_amount', 'DECIMAL(10, 2) NOT NULL DEFAULT 1.00');
+
+    // 2. Ensure exact one points column on customers table
+    await ensureColumn('customers', 'points', 'INT NOT NULL DEFAULT 0');
+    await db.query('UPDATE customers SET points = 0 WHERE points IS NULL');
+
+    // 3. Seed & sync default points settings for every business_id cleanly
+    const [b1Rows] = await db.query(
+      "SELECT DISTINCT business_id FROM businesses WHERE business_id IS NOT NULL AND business_id != ''"
+    );
+    const [b2Rows] = await db.query(
+      "SELECT DISTINCT business_id FROM settings WHERE business_id IS NOT NULL AND business_id != ''"
+    );
+    const bizSet = new Set();
+    for (const r of b1Rows) bizSet.add(String(r.business_id).trim());
+    for (const r of b2Rows) bizSet.add(String(r.business_id).trim());
+
+    const { getBusinessPointsConfig, saveBusinessPointsConfig, DEFAULT_POINTS_VALUE, DEFAULT_POINTS_MIN_ORDER_AMOUNT, DEFAULT_POINTS_REDEEM_AMOUNT } = require('../utils/pointsHelper');
+
+    for (const bizId of bizSet) {
+      if (!bizId) continue;
+
+      const [existingKv] = await db.query(
+        `SELECT setting_key, setting_value
+           FROM settings
+          WHERE business_id = ?
+            AND setting_key IN ('points_value', 'points_min_order_amount', 'points_redeem_amount')`,
+        [bizId]
+      );
+
+      if (existingKv.length < 3) {
+        const current = await getBusinessPointsConfig(db, bizId);
+        await saveBusinessPointsConfig(db, bizId, {
+          points_value: current.points_value ?? DEFAULT_POINTS_VALUE,
+          points_min_order_amount: current.points_min_order_amount ?? DEFAULT_POINTS_MIN_ORDER_AMOUNT,
+          points_redeem_amount: current.points_redeem_amount ?? DEFAULT_POINTS_REDEEM_AMOUNT,
+        });
+      } else {
+        const current = await getBusinessPointsConfig(db, bizId);
+        await db.query(
+          `UPDATE settings
+              SET points_value = ?,
+                  points_min_order_amount = ?,
+                  points_redeem_amount = ?
+            WHERE business_id = ?`,
+          [
+            current.points_value,
+            current.points_min_order_amount.toFixed(2),
+            current.points_redeem_amount.toFixed(2),
+            bizId,
+          ]
+        );
+      }
+
+      // Ensure Points payment method exists for each business that has payment_methods
+      const [pmCountRows] = await db.query(
+        'SELECT COUNT(*) AS cnt FROM payment_methods WHERE business_id = ?',
+        [bizId]
+      );
+      if ((pmCountRows[0]?.cnt || 0) > 0) {
+        const [ptsPmRows] = await db.query(
+          `SELECT id FROM payment_methods
+            WHERE business_id = ? AND (LOWER(code) = 'points' OR LOWER(TRIM(name)) = 'points')
+            LIMIT 1`,
+          [bizId]
+        );
+        if (ptsPmRows.length === 0) {
+          await db.query(
+            `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent, business_id)
+             VALUES ('Points', 'points', 1, 7, 'POS', 0, ?)`,
+            [bizId]
+          );
+        }
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureCustomerPointsSchema failed:', error.message);
+  }
+}
+
+async function dropForeignKeysReferencingOrders(tableName) {
+  if (!(await tableExists(tableName))) return;
+  const [fkRows] = await db.execute(
+    `SELECT CONSTRAINT_NAME
+       FROM information_schema.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = ?
+        AND REFERENCED_TABLE_NAME = 'orders'`,
+    [tableName]
+  );
+  const seen = new Set();
+  for (const row of fkRows) {
+    const constraintName = row.CONSTRAINT_NAME;
+    if (!constraintName || seen.has(constraintName)) continue;
+    seen.add(constraintName);
+    await db.query(`ALTER TABLE \`${tableName}\` DROP FOREIGN KEY \`${constraintName}\``);
+    console.log(`🛠️  Dropped FK ${tableName}.${constraintName} -> orders(id)`);
+  }
+}
+
+function buildColumnDefinitionFromMeta(col) {
+  let def = `${col.COLUMN_TYPE} ${col.IS_NULLABLE === 'NO' ? 'NOT NULL' : 'NULL'}`;
+  if (col.COLUMN_DEFAULT !== null && col.COLUMN_DEFAULT !== undefined) {
+    const rawDef = String(col.COLUMN_DEFAULT);
+    const upperDef = rawDef.toUpperCase();
+    const isKeywordDefault =
+      upperDef === 'CURRENT_TIMESTAMP' ||
+      upperDef.startsWith('CURRENT_TIMESTAMP(') ||
+      upperDef === 'NULL';
+    if (isKeywordDefault) {
+      def += ` DEFAULT ${rawDef}`;
+    } else if (/^-?\d+(\.\d+)?$/.test(rawDef) && /int|decimal|float|double|tinyint|bit/i.test(col.COLUMN_TYPE)) {
+      def += ` DEFAULT ${rawDef}`;
+    } else {
+      const escaped = rawDef.replace(/'/g, "''");
+      def += ` DEFAULT '${escaped}'`;
+    }
+  }
+  if (col.EXTRA && /on update current_timestamp/i.test(col.EXTRA)) {
+    def += ` ${col.EXTRA}`;
+  }
+  return def;
+}
+
+/**
+ * Creates and synchronizes the `transactions` table with the exact same
+ * columns, data types, defaults, and indexes as `orders`, without modifying `orders`.
+ */
+async function ensureTransactionsSchema() {
+  try {
+    if (!(await tableExists('orders'))) return;
+
+    if (!(await tableExists('transactions'))) {
+      await db.query('CREATE TABLE IF NOT EXISTS transactions LIKE orders');
+      console.log('🛠️  Created table transactions LIKE orders');
+    } else {
+      // Keep `transactions` column-for-column identical to `orders` if columns evolved.
+      const [orderCols] = await db.execute(
+        `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders'
+            AND COALESCE(EXTRA, '') NOT LIKE '%GENERATED%'
+          ORDER BY ORDINAL_POSITION ASC`
+      );
+      const [txCols] = await db.execute(
+        `SELECT COLUMN_NAME
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'transactions'`
+      );
+      const txColSet = new Set(txCols.map((c) => c.COLUMN_NAME));
+      for (const col of orderCols) {
+        if (!txColSet.has(col.COLUMN_NAME)) {
+          await db.query(
+            `ALTER TABLE \`transactions\` ADD COLUMN \`${col.COLUMN_NAME}\` ${buildColumnDefinitionFromMeta(col)}`
+          );
+          console.log(`🛠️  Added mirrored column transactions.${col.COLUMN_NAME}`);
+        }
+      }
+    }
+
+    // Pre-completion child tables reference active orders in `transactions`
+    // before those rows transfer to `orders`; drop only their orders(id) FK constraints
+    // cleanly without touching the `orders` table itself.
+    for (const childTable of [
+      'order_items',
+      'kitchen_tickets',
+      'order_kitchen_items',
+      'kitchen_print_batches',
+    ]) {
+      await dropForeignKeysReferencingOrders(childTable);
+    }
+
+    // One-time safe migration of any pre-existing Pending / KitchenIn rows out of `orders`
+    // into `transactions`, deleting from `orders` only after confirming insertion.
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [openLegacyRows] = await conn.execute(
+        `SELECT o.id
+           FROM orders o
+          WHERE o.order_status IN ('Pending', 'KitchenIn')
+            AND NOT EXISTS (SELECT 1 FROM order_payments op WHERE op.order_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM order_refunds r WHERE r.order_id = o.id)
+            AND NOT EXISTS (SELECT 1 FROM sales_coupon_details s WHERE s.sale_id = o.id)
+          FOR UPDATE`
+      );
+      if (openLegacyRows.length > 0) {
+        const [sharedCols] = await conn.execute(
+          `SELECT c1.COLUMN_NAME
+             FROM information_schema.COLUMNS c1
+             INNER JOIN information_schema.COLUMNS c2
+               ON c2.TABLE_SCHEMA = c1.TABLE_SCHEMA
+              AND c2.TABLE_NAME = 'transactions'
+              AND c2.COLUMN_NAME = c1.COLUMN_NAME
+            WHERE c1.TABLE_SCHEMA = DATABASE()
+              AND c1.TABLE_NAME = 'orders'
+              AND COALESCE(c1.EXTRA, '') NOT LIKE '%GENERATED%'
+              AND COALESCE(c2.EXTRA, '') NOT LIKE '%GENERATED%'
+            ORDER BY c1.ORDINAL_POSITION ASC`
+        );
+        const colSql = sharedCols.map((c) => `\`${c.COLUMN_NAME}\``).join(', ');
+        const ids = openLegacyRows.map((r) => r.id);
+        const placeholders = ids.map(() => '?').join(', ');
+
+        await conn.execute(
+          `INSERT IGNORE INTO transactions (${colSql})
+           SELECT ${colSql} FROM orders WHERE id IN (${placeholders})`,
+          ids
+        );
+        await conn.execute(
+          `DELETE o FROM orders o
+           INNER JOIN transactions t ON t.id = o.id
+           WHERE o.id IN (${placeholders}) AND o.order_status IN ('Pending', 'KitchenIn')`,
+          ids
+        );
+        console.log(`🛠️  Migrated ${ids.length} active Pending/KitchenIn order(s) to transactions`);
+      }
+      await conn.commit();
+    } catch (migErr) {
+      try { await conn.rollback(); } catch (_) { }
+      console.error('⚠️  ensureTransactionsSchema active order migration warning:', migErr.message);
+    } finally {
+      conn.release();
+    }
+
+    // Align `transactions` AUTO_INCREMENT above max ID across both tables.
+    const [[maxRow]] = await db.execute(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(id) FROM orders), 0),
+         COALESCE((SELECT MAX(id) FROM transactions), 0)
+       ) + 1 AS next_id`
+    );
+    const nextAi = Math.max(1, parseInt(maxRow?.next_id, 10) || 1);
+    await db.query(`ALTER TABLE transactions AUTO_INCREMENT = ${nextAi}`);
+  } catch (error) {
+    console.error('⚠️  ensureTransactionsSchema failed:', error.message);
+  }
+}
+
+/**
+ * Centralized Modifiers, Modifier Sets & Immutable Order Modifier Snapshots:
+ * - modifiers: independent modifier master items (Reusable across sets)
+ * - modifier_sets: min/max rules + active status
+ * - modifier_set_products: many-to-many product <-> modifier_set links
+ * - modifier_set_modifiers: many-to-many modifier_set <-> modifier links
+ * - order_items + order_item_modifiers: immutable order-time snapshots
+ *   (order_item_modifiers intentionally holds no FK onto orders(id) so active
+ *   `transactions` and settled `orders` transfers remain atomic and lossless).
+ */
+async function ensureModifierSetsSchema() {
+  try {
+    if (!(await tableExists('modifiers'))) {
+      await db.query(`
+        CREATE TABLE modifiers (
+          id          INT AUTO_INCREMENT PRIMARY KEY,
+          business_id VARCHAR(50) NOT NULL,
+          name        VARCHAR(150) NOT NULL,
+          price       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          status      ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          is_deleted  TINYINT(1) NOT NULL DEFAULT 0,
+          created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_modifiers_biz_status (business_id, is_deleted, status),
+          KEY idx_modifiers_biz_name (business_id, name)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifiers');
+    } else {
+      await ensureColumn('modifiers', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('modifiers', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('modifiers', 'price', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('modifiers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureColumn('modifiers', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('modifiers', 'idx_modifiers_biz_status', 'business_id, is_deleted, status');
+      await ensureIndex('modifiers', 'idx_modifiers_biz_name', 'business_id, name');
+    }
+
+    if (!(await tableExists('modifier_sets'))) {
+      await db.query(`
+        CREATE TABLE modifier_sets (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   VARCHAR(50) NOT NULL,
+          name          VARCHAR(150) NOT NULL,
+          min_selection INT NOT NULL DEFAULT 0,
+          max_selection INT NOT NULL DEFAULT 1,
+          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          is_deleted    TINYINT(1) NOT NULL DEFAULT 0,
+          created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_mod_sets_biz_status (business_id, is_deleted, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_sets');
+    } else {
+      await ensureColumn('modifier_sets', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('modifier_sets', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('modifier_sets', 'min_selection', 'INT NOT NULL DEFAULT 0');
+      await ensureColumn('modifier_sets', 'max_selection', 'INT NOT NULL DEFAULT 1');
+      await ensureColumn('modifier_sets', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureColumn('modifier_sets', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('modifier_sets', 'idx_mod_sets_biz_status', 'business_id, is_deleted, status');
+    }
+
+    if (!(await tableExists('modifier_set_products'))) {
+      await db.query(`
+        CREATE TABLE modifier_set_products (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL,
+          modifier_set_id INT NOT NULL,
+          product_id      INT NOT NULL,
+          display_order   INT NOT NULL DEFAULT 0,
+          created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_msp_set_product (modifier_set_id, product_id),
+          KEY idx_msp_biz_product (business_id, product_id),
+          KEY idx_msp_biz_set (business_id, modifier_set_id),
+          CONSTRAINT fk_msp_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE CASCADE,
+          CONSTRAINT fk_msp_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_set_products');
+    } else {
+      await ensureColumn('modifier_set_products', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureUniqueIndex('modifier_set_products', 'uq_msp_set_product', 'modifier_set_id, product_id');
+      await ensureIndex('modifier_set_products', 'idx_msp_biz_product', 'business_id, product_id');
+      await ensureIndex('modifier_set_products', 'idx_msp_biz_set', 'business_id, modifier_set_id');
+    }
+
+    if (!(await tableExists('modifier_set_modifiers'))) {
+      await db.query(`
+        CREATE TABLE modifier_set_modifiers (
+          id              INT AUTO_INCREMENT PRIMARY KEY,
+          business_id     VARCHAR(50) NOT NULL,
+          modifier_set_id INT NOT NULL,
+          modifier_id     INT NOT NULL,
+          display_order   INT NOT NULL DEFAULT 0,
+          created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_msm_set_modifier (modifier_set_id, modifier_id),
+          KEY idx_msm_biz_set (business_id, modifier_set_id),
+          KEY idx_msm_modifier (modifier_id),
+          CONSTRAINT fk_msm_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE CASCADE,
+          CONSTRAINT fk_msm_modifier FOREIGN KEY (modifier_id) REFERENCES modifiers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table modifier_set_modifiers');
+    } else {
+      await ensureColumn('modifier_set_modifiers', 'display_order', 'INT NOT NULL DEFAULT 0');
+      await ensureUniqueIndex('modifier_set_modifiers', 'uq_msm_set_modifier', 'modifier_set_id, modifier_id');
+      await ensureIndex('modifier_set_modifiers', 'idx_msm_biz_set', 'business_id, modifier_set_id');
+      await ensureIndex('modifier_set_modifiers', 'idx_msm_modifier', 'modifier_id');
+    }
+
+    if (await tableExists('order_items')) {
+      await ensureColumnLength('order_items', 'product_name', 'TEXT NOT NULL', 5000);
+      await ensureColumn('order_items', 'product_type', "ENUM('normal', 'modifier', 'combo') NULL DEFAULT 'normal'");
+      await ensureColumn('order_items', 'base_price', 'DECIMAL(10,2) NULL DEFAULT NULL');
+      await ensureColumn('order_items', 'modifiers_total', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('order_items', 'combo_items_json', 'LONGTEXT NULL');
+    }
+
+    if (!(await tableExists('order_item_modifiers'))) {
+      await db.query(`
+        CREATE TABLE order_item_modifiers (
+          id                     INT AUTO_INCREMENT PRIMARY KEY,
+          order_id               INT NOT NULL,
+          order_item_id          INT NOT NULL,
+          business_id            VARCHAR(50) NOT NULL,
+          parent_product_id      INT NULL,
+          included_product_id    INT NULL,
+          included_product_name  VARCHAR(150) NULL,
+          included_product_price DECIMAL(10,2) NULL,
+          modifier_set_id        INT NULL,
+          modifier_set_name      VARCHAR(150) NULL,
+          modifier_id            INT NULL,
+          modifier_name          VARCHAR(150) NOT NULL,
+          unit_price             DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          quantity               INT NOT NULL DEFAULT 1,
+          total_quantity         INT NOT NULL DEFAULT 1,
+          total_price            DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          created_at             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_oim_order (order_id),
+          KEY idx_oim_order_item (order_item_id),
+          KEY idx_oim_biz_order (business_id, order_id),
+          CONSTRAINT fk_oim_order_item FOREIGN KEY (order_item_id) REFERENCES order_items(id) ON DELETE CASCADE,
+          CONSTRAINT fk_oim_modifier_set FOREIGN KEY (modifier_set_id) REFERENCES modifier_sets(id) ON DELETE SET NULL,
+          CONSTRAINT fk_oim_modifier FOREIGN KEY (modifier_id) REFERENCES modifiers(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('🛠️  Created table order_item_modifiers');
+    } else {
+      await ensureColumn('order_item_modifiers', 'parent_product_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_name', 'VARCHAR(150) NULL');
+      await ensureColumn('order_item_modifiers', 'included_product_price', 'DECIMAL(10,2) NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_set_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_set_name', 'VARCHAR(150) NULL');
+      await ensureColumn('order_item_modifiers', 'modifier_id', 'INT NULL');
+      await ensureColumn('order_item_modifiers', 'total_quantity', 'INT NOT NULL DEFAULT 1');
+      await ensureColumn('order_item_modifiers', 'total_price', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureIndex('order_item_modifiers', 'idx_oim_order', 'order_id');
+      await ensureIndex('order_item_modifiers', 'idx_oim_order_item', 'order_item_id');
+      await ensureIndex('order_item_modifiers', 'idx_oim_biz_order', 'business_id, order_id');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureModifierSetsSchema failed:', error.message);
   }
 }
 
@@ -363,4 +2832,35 @@ module.exports = {
   ensureLicenseSchema,
   ensureKitchenDeltaSchema,
   ensureKitchenTicketsSchema,
+  ensureCustomerSchema,
+  ensurePaymentMethodsSchema,
+  ensureFloorTableSchema,
+  ensureAnalyticsIndexes,
+  ensureReportJobsSchema,
+  ensureSuperAdminSchema,
+  ensureEmailSendersSchema,
+  ensureRefundSchema,
+  ensureCashFloatSchema,
+  ensureCouponSchema,
+  ensureStockManagementSchema,
+  ensureRoundOffSchema,
+  ensurePrintersSchema,
+  ensurePrinterGroupsSchema,
+  ensureProductSyncTrackingSchema,
+  ensureSplitPaymentsSchema,
+  ensureSmartOrderAssetsSchema,
+  ensureBusinessModulesSchema,
+  ensureMandatoryBusinessIdSchema,
+  ensureDynamicQrSchema,
+  ensureQrOrderTypeSchema,
+  ensureMultiTaxSchema,
+  ensureCustomerPointsSchema,
+  ensureProductServingScheduleSchema,
+  ensureTransactionsSchema,
+  ensureModifierSetsSchema,
 };
+
+
+
+
+

@@ -20,6 +20,36 @@
 
   var MODULES = [
     {
+      title: 'Tables & QR Codes',
+      body: 'Floor & table management. Generate, view and print Smart Ordering QR codes for tables.',
+      href: 'tables.html',
+      action: 'Open tables & QR',
+    },
+    {
+      title: 'Customers',
+      body: 'Registered smart ordering customers and password registration setting toggle.',
+      href: 'customers.html',
+      action: 'Open customers',
+    },
+    {
+      title: 'Business Details',
+      body: 'View business profile information and configure enabled POS modules based on Super Admin permissions.',
+      href: 'business-details.html',
+      action: 'Open business details',
+    },
+    {
+      title: 'Business Settings',
+      body: 'Configure Tax, Payment Methods, and Round-Off settings for POS and Smart Ordering.',
+      href: 'business-settings.html',
+      action: 'Open business settings',
+    },
+    {
+      title: 'Coupon Management',
+      body: 'Create and manage Discount, Promo Code, and Voucher offers with GST rules, validity dates, and redemption limits.',
+      href: 'coupons.html',
+      action: 'Open coupons',
+    },
+    {
       title: 'Category Management',
       body: 'Create and edit the categories products are filed under. The same '
         + 'categories the POS shows.',
@@ -28,8 +58,7 @@
     },
     {
       title: 'Product Inventory',
-      body: 'Add normal, combo and modifier products one at a time, or in bulk. '
-        + 'Available in the POS immediately.',
+      body: 'Add products and combo products one at a time, or in bulk. Available in the POS immediately.',
       href: 'products.html',
       action: 'Open inventory',
     },
@@ -61,17 +90,26 @@
   }
 
   function setStat(id, value) {
-    document.getElementById(id).textContent = value;
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
   }
 
   /**
    * Each count is fetched on its own and failures are swallowed per card.
-   *
-   * One endpoint being down should cost its own number, not the page: a
-   * dashboard that renders three figures and a dash is still useful, and an
-   * error screen instead of the module links is not.
    */
   function loadCounts() {
+    Api.get('/api/tables')
+      .then(function (payload) {
+        setStat('stat-tables', (payload.tables || []).length);
+      })
+      .catch(function () { setStat('stat-tables', '—'); });
+
+    Api.get('/api/customers/all?page=1&limit=1')
+      .then(function (payload) {
+        setStat('stat-customers', payload.pagination ? payload.pagination.total : '—');
+      })
+      .catch(function () { setStat('stat-customers', '—'); });
+
     // limit=1 — only the pagination total is wanted, not the rows.
     Api.get('/api/categories?page=1&limit=1')
       .then(function (payload) {
@@ -96,6 +134,12 @@
         setStat('stat-users', (payload.users || []).length);
       })
       .catch(function () { setStat('stat-users', '—'); });
+
+    Api.get('/api/coupons')
+      .then(function (payload) {
+        setStat('stat-coupons', (payload.coupons || []).length);
+      })
+      .catch(function () { setStat('stat-coupons', '—'); });
   }
 
   document.getElementById('welcome').textContent =

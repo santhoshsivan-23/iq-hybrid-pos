@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../constants/app_constants.dart';
+import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
+import '../models/product_model.dart';
 import 'auth_service.dart';
 import 'terminal_service.dart';
 
@@ -22,6 +26,15 @@ class OrderEvent {
 
   final String orderType;
 
+  /// The status that triggered this event (e.g. 'Completed', 'KitchenIn').
+  /// Used by [ReceiptAutoPrint] to detect when an order is fully paid.
+  final String orderStatus;
+
+  /// Whether the originating terminal has receipt printing enabled.
+  /// Forwarded from the backend `print_receipt` column so the Primary Terminal
+  /// can decide whether to print a customer receipt without an extra DB lookup.
+  final bool printReceipt;
+
   /// The dine-in table this order is for, when it has one.
   ///
   /// Carried alongside the name because that is what screens actually key on —
@@ -31,10 +44,12 @@ class OrderEvent {
 
   final String? tableName;
   final String? customerName;
+  final String? customerPhone;
   final String? username;
   final int itemCount;
   final double grandTotal;
   final DateTime receivedAt;
+  final String? orderSource;
 
   const OrderEvent({
     required this.orderId,
@@ -43,19 +58,32 @@ class OrderEvent {
     required this.terminalName,
     required this.terminalType,
     required this.orderType,
+    required this.orderStatus,
+    this.printReceipt = true,
     required this.tableId,
     required this.tableName,
     required this.customerName,
+    this.customerPhone,
     required this.username,
     required this.itemCount,
     required this.grandTotal,
     required this.receivedAt,
+    this.orderSource,
   });
 
   bool get isDineIn => orderType == 'DineIn';
 
+  /// Whether the order is fully completed (paid/closed).
+  bool get isCompleted => orderStatus == 'Completed';
+
   /// Whether a Sub terminal — a waiter's handheld — rang this order.
   bool get isFromSubTerminal => terminalType == 'Sub';
+
+  /// Whether this order was placed through Smart Ordering.
+  bool get isSmartOrdering =>
+      orderSource == 'Smart Ordering' ||
+      terminalType == 'SmartOrdering' ||
+      terminalName == 'Smart Ordering';
 
   /// "Table 4" for dine-in, the customer's name for a quick sale, and the
   /// order number when neither is known — always something to show.
@@ -66,6 +94,13 @@ class OrderEvent {
   }
 
   factory OrderEvent.fromJson(Map<String, dynamic> json) {
+    // parse print_receipt — backend sends bool or int 0/1
+    bool parsePR(dynamic v) {
+      if (v == null) return true;
+      if (v is bool) return v;
+      return v != 0;
+    }
+
     return OrderEvent(
       orderId: AppConstants.parseInt(json['order_id']),
       orderNumber: json['order_number']?.toString() ?? '',
@@ -75,15 +110,19 @@ class OrderEvent {
       terminalName: json['terminal_name']?.toString() ?? 'Unknown terminal',
       terminalType: json['terminal_type']?.toString(),
       orderType: json['order_type']?.toString() ?? 'QuickSale',
+      orderStatus: json['order_status']?.toString() ?? '',
+      printReceipt: parsePR(json['print_receipt']),
       tableId: json['table_id'] == null
           ? null
           : AppConstants.parseInt(json['table_id']),
       tableName: json['table_name']?.toString(),
       customerName: json['customer_name']?.toString(),
+      customerPhone: json['customer_phone']?.toString(),
       username: json['username']?.toString(),
       itemCount: AppConstants.parseInt(json['item_count']),
       grandTotal: AppConstants.parseDouble(json['grand_total']),
       receivedAt: DateTime.now(),
+      orderSource: json['order_source']?.toString(),
     );
   }
 }
@@ -102,6 +141,7 @@ class KitchenTicketEvent {
   final int? tableId;
   final String? tableName;
   final String? customerName;
+  final String? customerPhone;
 
   /// 'KitchenIn' | 'Ready' | 'Closed'
   final String kitchenTicketStatus;
@@ -115,6 +155,7 @@ class KitchenTicketEvent {
     required this.tableId,
     required this.tableName,
     required this.customerName,
+    this.customerPhone,
     required this.kitchenTicketStatus,
     required this.receivedAt,
   });
@@ -132,6 +173,7 @@ class KitchenTicketEvent {
                               : AppConstants.parseInt(json['table_id']),
       tableName:            json['table_name']?.toString(),
       customerName:         json['customer_name']?.toString(),
+      customerPhone:        json['customer_phone']?.toString(),
       kitchenTicketStatus:  json['kitchen_ticket_status']?.toString() ?? 'KitchenIn',
       receivedAt:           DateTime.now(),
     );
@@ -151,15 +193,29 @@ class SocketService {
 
   io.Socket? _socket;
 
+  // ── FloorPlanState subscriptions ─────────────────────
+  // Subscriptions that forward live table/order events into in-memory state.
+  // Stored here so they can be cancelled if the socket is rebuilt.
+  StreamSubscription<Map<String, dynamic>>? _tableUpdateSub;
+  StreamSubscription<OrderEvent>? _orderChangedFloorSub;
+  // ─────────────────────────────────────────────────────
+
   final _orderCreatedCtrl = StreamController<OrderEvent>.broadcast();
   final _orderChangedCtrl = StreamController<OrderEvent>.broadcast();
   final _connectionCtrl   = StreamController<bool>.broadcast();
 
-  // ── Kitchen-ticket streams ────────────────────────────────
+  // ── Kitchen-ticket & Table streams ───────────────────────
   // Additive — the existing order streams above are untouched.
   final _ticketCreatedCtrl = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketReadyCtrl   = StreamController<KitchenTicketEvent>.broadcast();
   final _ticketClosedCtrl  = StreamController<KitchenTicketEvent>.broadcast();
+  final _tableUpdatedCtrl  = StreamController<Map<String, dynamic>>.broadcast();
+
+  // Terminal-level config changes (e.g. print_receipt toggled by the operator).
+  final _terminalUpdatedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
+  // Cash Float / Cash Drawer events
+  final _cashFloatCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
@@ -179,6 +235,15 @@ class SocketService {
   /// Connection state, for the header's live/offline indicator.
   Stream<bool> get onConnectionChange => _connectionCtrl.stream;
 
+  /// Real-time table status updates (Reserved, Available, etc.)
+  Stream<Map<String, dynamic>> get onTableUpdated => _tableUpdatedCtrl.stream;
+
+  /// Terminal config changes — e.g. print_receipt toggled on another station.
+  Stream<Map<String, dynamic>> get onTerminalUpdated => _terminalUpdatedCtrl.stream;
+
+  /// Live Cash Float / Drawer shift events (opened, transaction, closed)
+  Stream<Map<String, dynamic>> get onCashFloatEvent => _cashFloatCtrl.stream;
+
   // ── Kitchen-ticket streams ────────────────────────────────
 
   /// A new kitchen ticket was created (fired immediately after an order is
@@ -191,12 +256,34 @@ class SocketService {
   /// Kitchen staff closed the ticket — remove it from all KDS/ODS boards.
   Stream<KitchenTicketEvent> get onTicketClosed => _ticketClosedCtrl.stream;
 
+  /// Test seam to skip opening a live Socket.IO network connection during widget tests.
+  @visibleForTesting
+  bool skipConnectionForTest = false;
+
+  @visibleForTesting
+  void emitOrderCreatedForTest(OrderEvent event) {
+    _orderCreatedCtrl.add(event);
+  }
+
+  @visibleForTesting
+  void emitOrderChangedForTest(OrderEvent event) {
+    _orderChangedCtrl.add(event);
+  }
+
   bool _connected = false;
   bool get isConnected => _connected;
 
   /// Opens the connection using the stored session. Safe to call more than
   /// once; a second call while already connected is a no-op.
   Future<void> connect() async {
+    if (skipConnectionForTest) {
+      await disconnect();
+      _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+        FloorPlanState.instance.handleLiveOrderEvent(event);
+      });
+      return;
+    }
+
     if (_socket != null && _socket!.connected) return;
 
     final token = await AuthService.instance.getToken();
@@ -211,10 +298,23 @@ class SocketService {
     final socket = io.io(
       AppConstants.baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          // Allow WebSocket with HTTP long-polling as a fallback.
+          // Polling is required when connecting through ngrok or any reverse
+          // proxy that strips or does not upgrade the Upgrade header — with
+          // only ['websocket'] the handshake fails silently and the client
+          // never reconnects.
+          .setTransports(['websocket', 'polling'])
+          .enableAutoConnect()
           .enableReconnection()
-          .setReconnectionDelay(2000)
-          .setReconnectionDelayMax(10000)
+          .setReconnectionDelay(500)
+          .setReconnectionDelayMax(2000)
+          // Skip the ngrok browser-warning page and the Cloudflare tunnel
+          // reminder that would otherwise intercept the initial HTTP request
+          // and return HTML instead of a Socket.IO handshake response.
+          .setExtraHeaders({
+            'ngrok-skip-browser-warning': 'true',
+            'bypass-tunnel-reminder': 'true',
+          })
           .setAuth({
             'token': token,
             if (terminal != null)
@@ -240,16 +340,22 @@ class SocketService {
           'type': current.terminalType,
         });
       }
+      // ignore: avoid_print
+      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl}');
     });
 
-    socket.onDisconnect((_) {
+    socket.onDisconnect((reason) {
       _connected = false;
       _connectionCtrl.add(false);
+      // ignore: avoid_print
+      print('[SocketService] 🔌 Disconnected — reason: $reason');
     });
 
-    socket.onConnectError((_) {
+    socket.onConnectError((err) {
       _connected = false;
       _connectionCtrl.add(false);
+      // ignore: avoid_print
+      print('[SocketService] ❌ Connect error: $err');
     });
 
     socket.on('order.created', (data) {
@@ -267,16 +373,34 @@ class SocketService {
       _orderCreatedCtrl.add(event);
     });
 
-    // Items added to a table's already-open order. The backend folds those into
-    // the existing row and emits `order.updated` instead of `order.created`, so
-    // a board that only listened for the latter never saw the second round.
+    // Items added to a table's already-open order or status updates (e.g. Kitchen In).
     socket.on('order.updated', (data) {
       final event = _parseOrder(data);
-      if (event != null) _orderChangedCtrl.add(event);
+      if (event == null) return;
+
+      _orderChangedCtrl.add(event);
+
+      // Forward external order update notifications so header alerts & notification bell fire.
+      final mine = TerminalService.instance.current?.id;
+      if (mine != null && event.terminalId == mine) return;
+
+      _orderCreatedCtrl.add(event);
+    });
+
+    socket.on('order.refunded', (data) {
+      final event = _parseOrder(data);
+      if (event != null) {
+        _orderChangedCtrl.add(event);
+      }
     });
 
     // ── Kitchen-ticket events (additive — order events above untouched) ───
     socket.on('kitchen_ticket_created', (data) {
+      final event = _parseTicket(data);
+      if (event != null) _ticketCreatedCtrl.add(event);
+    });
+
+    socket.on('kitchen_ticket_updated', (data) {
       final event = _parseTicket(data);
       if (event != null) _ticketCreatedCtrl.add(event);
     });
@@ -291,7 +415,123 @@ class SocketService {
       if (event != null) _ticketClosedCtrl.add(event);
     });
 
+    socket.on('table.updated', (data) {
+      if (data is Map) {
+        final payload = Map<String, dynamic>.from(data);
+        _tableUpdatedCtrl.add(payload);
+        // Forward directly into FloorPlanState so any terminal's table change
+        // is reflected on THIS device's Dine-In without a network call.
+        FloorPlanState.instance.handleLiveTableUpdate(payload);
+      }
+    });
+
+    socket.on('terminal.updated', (data) {
+      if (data is Map) {
+        _terminalUpdatedCtrl.add(Map<String, dynamic>.from(data));
+      }
+    });
+
+    // ── Cash Float / Cash Drawer events ──────────────────
+    socket.on('cash_float:opened', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'opened', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    socket.on('cash_float:transaction', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'transaction', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    socket.on('cash_float:closed', (data) {
+      if (data is Map) {
+        _cashFloatCtrl.add({'event': 'closed', 'data': Map<String, dynamic>.from(data)});
+      }
+    });
+
+    // ── Stock and inventory updates ───────────────────────
+    bool isOwnTerminalEcho(Map payload) {
+      final originRaw = payload['origin_terminal_id'];
+      final originId = originRaw is int
+          ? originRaw
+          : int.tryParse(originRaw?.toString() ?? '');
+      final mine = TerminalService.instance.current?.id;
+      return originId != null && mine != null && originId == mine;
+    }
+
+    socket.on('stock.updated', (data) async {
+      if (data is Map && data['updates'] is List) {
+        if (isOwnTerminalEcho(data)) return;
+        final updates = (data['updates'] as List)
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        await ProductCatalog.instance.applyStockUpdates(updates);
+      }
+    });
+
+    socket.on('product.created', (data) async {
+      if (data is Map) {
+        if (isOwnTerminalEcho(data)) return;
+        try {
+          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
+          await ProductCatalog.instance.saveProduct(prod);
+          return;
+        } catch (_) {}
+      }
+      unawaited(ProductCatalog.instance.syncPendingUpdates());
+    });
+
+    socket.on('product.updated', (data) async {
+      if (data is Map) {
+        if (isOwnTerminalEcho(data)) return;
+        try {
+          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
+          await ProductCatalog.instance.saveProduct(prod);
+        } catch (_) {
+          unawaited(ProductCatalog.instance.syncPendingUpdates());
+        }
+      }
+    });
+
+    socket.on('product.deleted', (data) async {
+      if (data is Map && data['product_id'] != null) {
+        if (isOwnTerminalEcho(data)) return;
+        final id = int.tryParse(data['product_id'].toString());
+        if (id != null) {
+          await ProductCatalog.instance.removeProduct(id);
+        }
+      }
+      unawaited(ProductCatalog.instance.syncPendingUpdates());
+    });
+
+    for (final evt in const [
+      'modifier.created',
+      'modifier.updated',
+      'modifier.deleted',
+      'modifier_set.created',
+      'modifier_set.updated',
+      'modifier_set.deleted',
+    ]) {
+      socket.on(evt, (data) {
+        if (data is Map && isOwnTerminalEcho(data)) return;
+        unawaited(ProductCatalog.instance.syncPendingUpdates());
+      });
+    }
+
     _socket = socket;
+
+    // ── FloorPlanState subscriptions ──────────────────
+    // Subscribe AFTER _socket is set so dispose() during a quick teardown
+    // does not leave dangling subscriptions.
+    await _tableUpdateSub?.cancel();
+    await _orderChangedFloorSub?.cancel();
+
+    // order.created / order.updated → update table status on all terminals.
+    _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
+      FloorPlanState.instance.handleLiveOrderEvent(event);
+    });
   }
 
   /// Decodes a broadcast payload, or null when it is not the map we expect.
@@ -307,6 +547,13 @@ class SocketService {
   }
 
   Future<void> disconnect() async {
+    // Cancel FloorPlanState subscriptions first — the stream controllers
+    // stay open because they outlive any one socket instance.
+    await _tableUpdateSub?.cancel();
+    await _orderChangedFloorSub?.cancel();
+    _tableUpdateSub = null;
+    _orderChangedFloorSub = null;
+
     final socket = _socket;
     if (socket == null) return;
 

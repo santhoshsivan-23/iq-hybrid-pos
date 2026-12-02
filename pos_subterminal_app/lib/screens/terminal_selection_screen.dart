@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../services/settings_service.dart';
+import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
@@ -60,7 +64,80 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       _pendingId = terminal.id;
     });
 
+    final cashStatus =
+        await PosService.instance.checkCashRegisterStatus(terminalId: terminal.id);
+    if (!mounted) return;
+
+    if (cashStatus['requestSucceeded'] != true) {
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cashStatus['message']?.toString() ??
+                'Unable to verify Cash Register status. Check your connection.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: AppConstants.red,
+        ),
+      );
+      return;
+    }
+
+    if (cashStatus['isOpen'] != true) {
+      await PosService.instance.clearTerminal();
+      if (!mounted) return;
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                const Icon(Icons.lock_outline_rounded, color: Color(0xFFD97706)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Cash Register Closed',
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding.',
+              style: GoogleFonts.inter(fontSize: 13.5, height: 1.45),
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.green,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                child: Text('Understood', style: GoogleFonts.inter(fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
+
     await PosService.instance.selectTerminal(terminal);
+    unawaited(SettingsService.instance.syncSettings());
+    unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
+    unawaited(ProductCatalog.instance.syncPendingUpdates());
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/home');
   }

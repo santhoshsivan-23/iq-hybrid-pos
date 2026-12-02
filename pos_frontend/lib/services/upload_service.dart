@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import '../constants/app_constants.dart';
+import 'auth_service.dart';
 
 /// Result of picking and uploading a product image.
 class UploadResult {
@@ -140,15 +141,20 @@ class UploadService {
     }
 
     try {
+      final bizId = await AuthService.instance.getBusinessId();
+      final authHeaders = await AuthService.instance.getAuthHeaders();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/upload');
       final request = http.MultipartRequest('POST', uri)
-        ..headers.addAll(AppConstants.apiHeaders)
+        ..headers.addAll(authHeaders)
         ..files.add(http.MultipartFile.fromBytes(
           'image',
           bytes,
           filename: filename,
           contentType: mediaType,
         ));
+      if (bizId != null && bizId.isNotEmpty) {
+        request.fields['business_id'] = bizId;
+      }
 
       final streamed = await client.send(request).timeout(const Duration(seconds: 30));
       final response = await http.Response.fromStream(streamed);
@@ -164,12 +170,13 @@ class UploadService {
       }
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true || body['imageUrl'] == null) {
+      if (body['success'] != true || (body['imageUrl'] == null && body['path'] == null)) {
         return UploadResult.failure(body['message'] as String? ?? 'Upload failed.');
       }
 
+      final url = (body['imageUrl'] as String?) ?? (body['path'] as String);
       return UploadResult.success(
-        url: body['imageUrl'] as String,
+        url: url,
         filename: body['filename'] as String?,
         originalName: filename,
       );

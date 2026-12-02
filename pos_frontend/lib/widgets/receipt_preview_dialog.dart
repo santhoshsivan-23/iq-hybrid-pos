@@ -9,13 +9,29 @@ import '../models/receipt_model.dart';
 import '../printing/esc_pos.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../services/product_service.dart';
+import '../services/terminal_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/currency.dart';
+import '../utils/refund_calculator.dart';
 
 // `formatCurrency` now lives in utils/currency.dart so the cart can share it;
 // re-exported here because callers already import it from this file.
 export '../utils/currency.dart' show formatCurrency;
 
 enum _PrintState { printing, ok, noPrinter, error }
+
+class ReceiptLoadPayload {
+  final ReceiptOrder order;
+  final List<ReceiptItem> items;
+  final String? businessName;
+
+  const ReceiptLoadPayload({
+    required this.order,
+    required this.items,
+    this.businessName,
+  });
+}
 
 /// Shows the receipt preview and fires the print job, mirroring
 /// `components/orders/ReceiptPreview.jsx`.
@@ -24,42 +40,50 @@ enum _PrintState { printing, ok, noPrinter, error }
 /// the default printer, exactly like the JavaScript caller; the actual print
 /// job re-resolves them per enabled printer inside [PrinterService.printReceipt].
 ///
-/// On a Sub terminal this shows nothing and prints nothing. Every path that
-/// reaches a printer goes through this function, so enforcing the rule here
-/// covers the screens that assemble a receipt from their own cart state as
-/// well as those that go through [ReceiptService].
-Future<void> showReceiptPreview({
+/// On a Sub terminal this shows nothing and prints nothing unless [forceShowPreview]
+/// or [loadReceipt] is provided.
+Future<bool?> showReceiptPreview({
   required BuildContext context,
-  required ReceiptOrder order,
-  required List<ReceiptItem> items,
+  ReceiptOrder? order,
+  List<ReceiptItem>? items,
   String? businessName,
+  Future<ReceiptLoadPayload> Function()? loadReceipt,
+  bool forceShowPreview = false,
 }) {
-  if (!PrintGate.allowed) {
-    PrintGate.explain(context);
-    return Future<void>.value();
+  if (!forceShowPreview && loadReceipt == null) {
+    if (!PrintGate.allowed) {
+      return Future<bool?>.value(null);
+    }
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return Future<bool?>.value(null);
+    }
   }
 
-  return showDialog<void>(
+  return showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => ReceiptPreviewDialog(
       order: order,
       items: items,
       businessName: businessName,
+      loadReceipt: loadReceipt,
     ),
   );
 }
 
 class ReceiptPreviewDialog extends StatefulWidget {
-  final ReceiptOrder order;
-  final List<ReceiptItem> items;
+  final ReceiptOrder? order;
+  final List<ReceiptItem>? items;
   final String? businessName;
+  final Future<ReceiptLoadPayload> Function()? loadReceipt;
 
   const ReceiptPreviewDialog({
     super.key,
-    required this.order,
-    required this.items,
+    this.order,
+    this.items,
     this.businessName,
+    this.loadReceipt,
   });
 
   @override
@@ -71,55 +95,175 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
   String? _statusPrinterName;
   String? _statusMessage;
 
+  bool _isLoadingReceipt = false;
+  String? _receiptError;
+  bool _isSyncRequired = false;
+  List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
+  bool _hasModifierChanges = false;
+  bool _isUpdatingSync = false;
+  ReceiptOrder? _order;
+  List<ReceiptItem>? _items;
+  String? _resolvedBusinessName;
+
   PrinterSettings? _defaultPrinter;
   Uint8List? _logoBytes;
 
   @override
   void initState() {
     super.initState();
-    _run();
+    _syncFromWidget();
+  }
+
+  @override
+  void didUpdateWidget(covariant ReceiptPreviewDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.order != widget.order ||
+        oldWidget.items != widget.items ||
+        oldWidget.businessName != widget.businessName ||
+        oldWidget.loadReceipt != widget.loadReceipt) {
+      _syncFromWidget();
+    }
+  }
+
+  void _syncFromWidget() {
+    if (widget.loadReceipt != null) {
+      _isLoadingReceipt = true;
+      _receiptError = null;
+      _loadReceiptData();
+    } else {
+      _isLoadingReceipt = false;
+      _receiptError = null;
+      _order = widget.order;
+      _items = widget.items;
+      _resolvedBusinessName = widget.businessName;
+      _run();
+    }
+  }
+
+  Future<void> _loadReceiptData() async {
+    try {
+      final payload = await widget.loadReceipt!();
+      if (!mounted) return;
+      setState(() {
+        _isLoadingReceipt = false;
+        _isSyncRequired = false;
+        _order = payload.order;
+        _items = payload.items;
+        _resolvedBusinessName = payload.businessName ?? widget.businessName;
+      });
+      _run();
+    } on ProductSyncRequiredException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingReceipt = false;
+        _isSyncRequired = true;
+        _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
+        _hasModifierChanges = e.hasModifierUpdates;
+        _receiptError = e.message;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingReceipt = false;
+        _isSyncRequired = false;
+        _receiptError = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      });
+    }
+  }
+
+  Future<void> _handleSyncFromReceiptError() async {
+    if (_isUpdatingSync) return;
+    setState(() {
+      _isUpdatingSync = true;
+      _receiptError = null;
+      _isLoadingReceipt = true;
+    });
+    final ok = await ProductCatalog.instance.syncUpdatedProducts(
+      _pendingProductIds,
+      modifierIds: _pendingModifierIds,
+      modifierSetIds: _pendingModifierSetIds,
+      syncModifiersToo: _hasModifierChanges,
+    );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop(false);
+    } else {
+      setState(() {
+        _isUpdatingSync = false;
+        _isLoadingReceipt = false;
+        _isSyncRequired = true;
+        _receiptError = ProductCatalog.instance.lastError ??
+            'Failed to synchronize updates. Please try again.';
+      });
+    }
   }
 
   Future<void> _run() async {
-    // Load the default printer's branding for the on-screen preview.
-    final defaultPrinter = await PrinterService.instance.getDefaultPrinterInfo();
-    final logoBytes =
-        await PrinterService.instance.readLogoBytes(defaultPrinter?.storeLogoPath);
-
-    if (!mounted) return;
-    setState(() {
-      _defaultPrinter = defaultPrinter;
-      _logoBytes = logoBytes;
-    });
-
-    final receipt = ReceiptData(
-      businessName: _businessName,
-      order: widget.order,
-      items: widget.items,
-      paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
-    );
-
-    final result = await PrinterService.instance.printReceipt(receipt);
-    if (!mounted) return;
-
-    setState(() {
-      if (result.success) {
-        _state = _PrintState.ok;
-        _statusPrinterName = result.printerName;
-      } else if (result.error != null &&
-          result.error!.startsWith('No active printers')) {
-        _state = _PrintState.noPrinter;
-      } else {
-        _state = _PrintState.error;
-        _statusMessage = result.error;
+    if (!PrintGate.allowed ||
+        !TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      if (mounted) {
+        setState(() {
+          _state = _PrintState.noPrinter;
+          _statusMessage = 'The printer is no longer connected.';
+        });
       }
-    });
+      return;
+    }
+
+    try {
+      // Load the default printer's branding for the on-screen preview.
+      final defaultPrinter = await PrinterService.instance.getDefaultPrinterInfo();
+      final logoBytes =
+          await PrinterService.instance.readLogoBytes(defaultPrinter?.storeLogoPath);
+
+      if (!mounted) return;
+      setState(() {
+        _defaultPrinter = defaultPrinter;
+        _logoBytes = logoBytes;
+      });
+
+      final currentOrder = _order;
+      final currentItems = _items;
+      if (currentOrder == null || currentItems == null) return;
+
+      final receipt = ReceiptData(
+        businessName: _businessName,
+        order: currentOrder,
+        items: currentItems,
+        paperSize: defaultPrinter?.paperSize ?? PaperSize.mm80,
+      );
+
+      final result = await PrinterService.instance.printReceipt(receipt);
+      if (!mounted) return;
+
+      setState(() {
+        if (result.success) {
+          _state = _PrintState.ok;
+          _statusPrinterName = result.printerName;
+        } else {
+          // If printer is disconnected or no longer available, display clear message
+          _state = _PrintState.error;
+          _statusMessage = 'The printer is no longer connected.';
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _state = _PrintState.error;
+          _statusMessage = 'The printer is no longer connected.';
+        });
+      }
+    }
   }
 
   String? get _businessName {
     final fromPrinter = _defaultPrinter?.businessName;
     if (fromPrinter != null && fromPrinter.isNotEmpty) return fromPrinter;
-    return widget.businessName;
+    return _resolvedBusinessName ?? widget.businessName;
   }
 
   String get _statusText {
@@ -129,9 +273,8 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       case _PrintState.ok:
         return 'Printed to ${_statusPrinterName ?? ''}.';
       case _PrintState.noPrinter:
-        return 'No printer configured yet — set one up under Printers.';
       case _PrintState.error:
-        return _statusMessage ?? 'Printing failed.';
+        return _statusMessage ?? 'The printer is no longer connected.';
     }
   }
 
@@ -140,6 +283,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       case _PrintState.ok:
         return AppConstants.posGreen;
       case _PrintState.error:
+      case _PrintState.noPrinter:
         return AppConstants.posRed;
       default:
         return AppConstants.posTextMedium;
@@ -148,8 +292,9 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final order = widget.order;
-    final dateObj = order.createdAt ?? DateTime.now();
+    final order = _order;
+    final items = _items ?? const <ReceiptItem>[];
+    final dateObj = order?.createdAt ?? DateTime.now();
     final formattedDate = formatReceiptDate(dateObj);
     final formattedTime = formatReceiptTime(dateObj);
 
@@ -161,14 +306,18 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       _defaultPrinter?.phoneNumber,
     ].where((l) => l != null && l.isNotEmpty).cast<String>().toList();
 
-    final taxVal = order.taxAmount ?? 0;
-    final discVal = order.discount ?? 0;
+    final taxVal = order?.taxAmount ?? 0;
+    final discVal = order?.discount ?? 0;
+    final displayItems = order != null ? ReceiptData.partitionItemsForDisplay(items) : const <ReceiptItem>[];
 
     return Dialog(
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 340),
+        constraints: const BoxConstraints(
+          maxWidth: 340,
+          minHeight: 460,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -191,7 +340,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      if (_state == _PrintState.printing)
+                      if (_state == _PrintState.printing && !_isLoadingReceipt && _receiptError == null)
                         const Padding(
                           padding: EdgeInsets.only(right: 6),
                           child: SizedBox(
@@ -204,10 +353,19 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                         ),
                       Flexible(
                         child: Text(
-                          _statusText,
+                          _isLoadingReceipt
+                              ? 'Preparing receipt…'
+                              : (_receiptError != null
+                                  ? 'Receipt error'
+                                  : _statusText),
                           textAlign: TextAlign.center,
                           style: GoogleFonts.inter(
-                              fontSize: 11, color: _statusColor),
+                              fontSize: 11,
+                              color: _isLoadingReceipt
+                                  ? AppConstants.posTextMedium
+                                  : (_receiptError != null
+                                      ? AppConstants.posRed
+                                      : _statusColor)),
                         ),
                       ),
                     ],
@@ -216,9 +374,87 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
               ),
             ),
 
-            // ── Receipt body — mirrors the printed layout ──
-            Flexible(
-              child: SingleChildScrollView(
+            if (_isLoadingReceipt)
+              Flexible(
+                child: SizedBox(
+                  height: 380,
+                  child: Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.8,
+                            color: AppConstants.posGreen,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Preparing receipt...',
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else if (_receiptError != null)
+              Flexible(
+                child: SizedBox(
+                  height: 320,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: AppConstants.posRedLight,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.error_outline_rounded,
+                              color: AppConstants.posRed,
+                              size: 26,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            'Unable to Load Receipt',
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _receiptError!,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              color: AppConstants.posRed,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else if (order != null)
+              // ── Receipt body — mirrors the printed layout ──
+              Flexible(
+                child: SingleChildScrollView(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 child: DefaultTextStyle(
@@ -288,7 +524,45 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                               fontWeight: FontWeight.w700,
                               color: Colors.black)),
 
-                      _sep(),
+                      if (order.orderType == 'DineIn') ...[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Pax: ${order.pax != null && order.pax! > 0 ? order.pax! : 1}',
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.black87,
+                              ),
+                            ),
+                            Text(
+                              (order.tableName?.trim() ?? '').isEmpty
+                                  ? 'Table: -'
+                                  : ((order.tableName?.trim() ?? '').toLowerCase().startsWith('table')
+                                      ? (order.tableName?.trim() ?? '')
+                                      : 'Table: ${order.tableName?.trim() ?? ''}'),
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ],
+                        ),
+                        _sep(),
+                      ] else if (order.orderType == 'QuickSale' || order.orderType == 'Quick Sale') ...[
+                        Text(
+                          'Quick Sale',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black87,
+                          ),
+                        ),
+                        _sep(),
+                      ],
 
                       Text('Order Receipt',
                           textAlign: TextAlign.center,
@@ -309,7 +583,7 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                         ],
                       ),
                       const SizedBox(height: 4),
-                      for (final item in widget.items) ...[
+                      for (final item in displayItems) ...[
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -319,45 +593,232 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                                   style: GoogleFonts.robotoMono(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.black87)),
+                                      color: item.isRefunded
+                                          ? const Color(0xFFB45309)
+                                          : Colors.black87)),
                             ),
                             Expanded(
-                              child: Text(item.name,
+                              child: Text(
+                                  item.isRefunded
+                                      ? '${item.name} (Refunded)'
+                                      : item.name,
                                   style: GoogleFonts.robotoMono(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.black)),
+                                      color: item.isRefunded
+                                          ? const Color(0xFFB45309)
+                                          : Colors.black)),
                             ),
                             Text(formatCurrency(item.lineTotal),
                                 style: GoogleFonts.robotoMono(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
-                                    color: Colors.black)),
+                                    color: item.isRefunded
+                                        ? const Color(0xFFB45309)
+                                        : Colors.black)),
                           ],
                         ),
-                        for (final ci in item.comboItems)
+                        for (final ci in item.comboItems) ...[
                           _subLine(ci.name),
+                          for (final cm in ci.modifiers) _nestedSubLine(cm.name),
+                        ],
                         for (final m in item.selectedModifiers)
                           _subLine(m.name),
                       ],
 
                       _sep(),
 
-                      _totalRow('Subtotal', formatCurrency(order.subtotal)),
+                      if (!order.hasCoupon) ...[
+                        _totalRow('Subtotal', formatCurrency(order.subtotal)),
 
-                      if (taxVal > 0)
+                        if (taxVal > 0)
+                          if (order.hasDetailedTaxBreakdown)
+                            for (final t in order.taxBreakdown)
+                              _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
+                          else
+                            _totalRow(
+                              order.taxPercentage != null && order.taxPercentage != 0
+                                  ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
+                                  : 'Tax',
+                              '+ ${formatCurrency(taxVal)}',
+                            ),
+
+                        if (discVal > 0)
+                          _totalRow('Discount', '− ${formatCurrency(discVal)}'),
+                      ] else ..._buildCouponTotalsRows(order, taxVal, discVal),
+
+                      if (order.hasRoundOff) ...[
                         _totalRow(
-                          order.taxPercentage != null && order.taxPercentage != 0
-                              ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
-                              : 'Tax',
-                          '+ ${formatCurrency(taxVal)}',
+                          'Total',
+                          formatCurrency(order.effectiveOriginalAmount),
                         ),
+                        _totalRow(
+                          'Round-Off (${order.effectiveRoundOffType})',
+                          (order.roundOffAmount ?? 0) > 0
+                              ? '+ ${formatCurrency(order.roundOffAmount)}'
+                              : '− ${formatCurrency((order.roundOffAmount ?? 0).abs())}',
+                          color: (order.roundOffAmount ?? 0) > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(order.effectivePayableAmount),
+                          bold: true,
+                        ),
+                      ] else ...[
+                        _totalRow('Total', formatCurrency(order.total),
+                            bold: true),
+                      ],
 
-                      if (discVal > 0)
-                        _totalRow('Discount', '− ${formatCurrency(discVal)}'),
-
-                      _totalRow('Total', formatCurrency(order.total),
-                          bold: true),
+                      if (order.paymentMethod != null &&
+                          order.paymentMethod!.trim().isNotEmpty) ...[
+                        if (order.isSplitPayment &&
+                            order.splitPayments != null &&
+                            order.splitPayments!.isNotEmpty) ...[
+                          _totalRow('Payment', 'Split'),
+                          for (final split in order.splitPayments!)
+                            _totalRow(
+                              '  ${split['payment_method']?.toString().trim() ?? split['method']?.toString().trim() ?? 'Other'}',
+                              formatCurrency(AppConstants.parseDouble(split['amount'])),
+                            ),
+                        ] else
+                          _totalRow('Payment', order.paymentMethod!.trim()),
+                      ],
+                      if (order.pointsRedeemed > 0)
+                        _totalRow('Points Redeemed', '${order.pointsRedeemed} pts'),
+                      if (order.pointsEarned > 0)
+                        _totalRow(
+                          'Points Earned',
+                          '+${order.pointsEarned} pts',
+                          bold: true,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      if (order.totalRefundedAmount > 0) ...[
+                        _totalRow(
+                          'Refunded Amount',
+                          '− ${formatCurrency(order.totalRefundedAmount)}',
+                          color: const Color(0xFFB45309),
+                        ),
+                        _totalRow(
+                          'Net Amount',
+                          formatCurrency(order.netAmount),
+                          bold: true,
+                        ),
+                        if (order.hasProportionalRefundDetails) ...[
+                          _sep(),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Remaining After Refund',
+                              style: GoogleFonts.robotoMono(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          _totalRow(
+                            'Rem. Subtotal',
+                            formatCurrency(order.remainingSummary.subtotal),
+                          ),
+                          if ((order.discount ?? 0) > 0)
+                            _totalRow(
+                              'Rem. Discount',
+                              '− ${formatCurrency(order.remainingSummary.discountAmount)}',
+                            ),
+                          ...() {
+                            final remSplit = RefundCalculator.splitCouponAmountProportional(
+                              order.remainingSummary.couponAmount,
+                              order.beforeGstCouponDiscount,
+                              order.afterGstCouponDiscount,
+                              order.couponDeductionMode ?? 'after_gst',
+                            );
+                            return [
+                              if (remSplit.beforeGst > 0)
+                                _totalRow(
+                                  'Rem. Coupon',
+                                  '− ${formatCurrency(remSplit.beforeGst)}',
+                                  color: AppConstants.posGreenDark,
+                                ),
+                              if ((order.taxAmount ?? 0) > 0)
+                                if (order.hasDetailedTaxBreakdown)
+                                  for (final t in order.effectiveRemainingTaxBreakdown)
+                                    _totalRow(
+                                      'Rem. ${t.displayLabel}',
+                                      '+ ${formatCurrency(t.taxAmount)}',
+                                    )
+                                else
+                                  _totalRow(
+                                    'Rem. Tax',
+                                    '+ ${formatCurrency(order.remainingSummary.taxAmount)}',
+                                  ),
+                              if (remSplit.afterGst > 0)
+                                _totalRow(
+                                  'Rem. Coupon',
+                                  '− ${formatCurrency(remSplit.afterGst)}',
+                                  color: AppConstants.posGreenDark,
+                                ),
+                            ];
+                          }(),
+                          if (order.remainingSummary.hasRoundOff ||
+                              (order.hasRoundOff && order.remainingSummary.payableAmount > 0)) ...[
+                            _totalRow(
+                              'Rem. Total',
+                              formatCurrency(order.remainingSummary.originalAmount),
+                            ),
+                            _totalRow(
+                              'Rem. Round-Off (${order.effectiveRoundOffType})',
+                              order.remainingSummary.roundOffAmount == 0
+                                  ? formatCurrency(0)
+                                  : '${order.remainingSummary.roundOffAmount > 0 ? '+ ' : '− '}${formatCurrency(order.remainingSummary.roundOffAmount.abs())}',
+                              color: order.remainingSummary.roundOffAmount > 0
+                                  ? AppConstants.posGreenDark
+                                  : (order.remainingSummary.roundOffAmount < 0 ? AppConstants.posRed : null),
+                            ),
+                            _totalRow(
+                              'Rem. Payable Amount',
+                              formatCurrency(order.remainingSummary.payableAmount),
+                              bold: true,
+                              color: AppConstants.posGreenDark,
+                            ),
+                          ] else
+                            _totalRow(
+                              'Rem. Final Total',
+                              formatCurrency(order.remainingSummary.finalTotal),
+                            bold: true,
+                          ),
+                        ],
+                      ],
+                      if (order.refundDestinationTotals.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Refund Details',
+                            style: GoogleFonts.robotoMono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ),
+                        for (final d in order.refundDestinationTotals)
+                          if (AppConstants.parseDouble(d['amount']) > 0)
+                            _totalRow(
+                              '  ${d['refund_method']} Refund',
+                              formatCurrency(AppConstants.parseDouble(d['amount'])),
+                            ),
+                        if (order.totalRefundedAmount > 0 || order.total != null)
+                          _totalRow(
+                            '  Total Refunded',
+                            formatCurrency(order.totalRefundedAmount > 0
+                                ? order.totalRefundedAmount
+                                : order.total!),
+                            bold: true,
+                          ),
+                      ],
 
                       _sep(),
 
@@ -378,26 +839,70 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
               ),
             ),
 
-            // ── Done button ──
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: AppConstants.posBorder)),
-              ),
-              child: ElevatedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  minimumSize: const Size.fromHeight(42),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
+            // ── Actions ──
+            if (_receiptError != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                decoration: const BoxDecoration(
+                  border: Border(top: BorderSide(color: AppConstants.posBorder)),
                 ),
-                child: Text('Done',
-                    style: GoogleFonts.inter(
-                        color: Colors.white, fontWeight: FontWeight.w700)),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isUpdatingSync ? null : () => Navigator.of(context).pop(false),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppConstants.posTextMedium,
+                          minimumSize: const Size.fromHeight(42),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                        ),
+                        child: Text('Close',
+                            style: GoogleFonts.inter(
+                                color: Colors.white, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                    if (_isSyncRequired) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: _isUpdatingSync ? null : _handleSyncFromReceiptError,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppConstants.posGreen,
+                            minimumSize: const Size.fromHeight(42),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                          ),
+                          child: Text('Update Product',
+                              style: GoogleFonts.inter(
+                                  color: Colors.white, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else if (!_isLoadingReceipt && order != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                decoration: const BoxDecoration(
+                  border: Border(top: BorderSide(color: AppConstants.posBorder)),
+                ),
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.posGreen,
+                    minimumSize: const Size.fromHeight(42),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  child: Text('Done',
+                      style: GoogleFonts.inter(
+                          color: Colors.white, fontWeight: FontWeight.w700)),
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -427,19 +932,77 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                 color: Colors.black87)),
       );
 
-  Widget _totalRow(String label, String value, {bool bold = false}) => Row(
+  Widget _nestedSubLine(String name) => Padding(
+        padding: const EdgeInsets.only(left: 54),
+        child: Text('• $name',
+            style: GoogleFonts.robotoMono(
+                fontSize: 10.0,
+                fontWeight: FontWeight.w500,
+                color: Colors.black54)),
+      );
+
+  List<Widget> _buildCouponTotalsRows(
+      ReceiptOrder order, double taxVal, double discVal) {
+    final subVal = order.subtotal ?? 0.0;
+    final beforeCoupons = order.beforeGstExpandedCoupons;
+    final afterCoupons = order.afterGstExpandedCoupons;
+    final beforeGstTotal = order.beforeGstCouponDiscount;
+    final taxLabel = (order.taxPercentage != null && order.taxPercentage != 0)
+        ? 'Tax (${jsNumberToString(order.taxPercentage!)}%)'
+        : 'Tax';
+
+    Widget buildCouponEntryRow(ReceiptCouponEntry entry) {
+      final cname = entry.couponName.trim().isNotEmpty
+          ? entry.couponName.trim()
+          : 'Coupon Discount';
+      return _totalRow(
+        cname,
+        '− ${formatCurrency(entry.actualDiscountAmount)}',
+        color: AppConstants.posGreenDark,
+      );
+    }
+
+    final taxableSubtotal =
+        (subVal - discVal - beforeGstTotal).clamp(0.0, double.infinity);
+    final totalInclGst = taxableSubtotal + taxVal;
+
+    return [
+      if (order.subtotal != null)
+        _totalRow('Subtotal', formatCurrency(subVal)),
+      if (discVal > 0) _totalRow('Discount', '− ${formatCurrency(discVal)}'),
+      for (final c in beforeCoupons) buildCouponEntryRow(c),
+      if ((discVal > 0 || beforeCoupons.isNotEmpty) && order.subtotal != null)
+        _totalRow('Taxable Subtotal', formatCurrency(taxableSubtotal)),
+      if (taxVal > 0)
+        if (order.hasDetailedTaxBreakdown)
+          for (final t in order.taxBreakdown)
+            _totalRow(t.displayLabel, '+ ${formatCurrency(t.taxAmount)}')
+        else
+          _totalRow(taxLabel, '+ ${formatCurrency(taxVal)}'),
+      if (afterCoupons.isNotEmpty) ...[
+        if (order.subtotal != null)
+          _totalRow('Total Incl. GST', formatCurrency(totalInclGst)),
+        for (final c in afterCoupons) buildCouponEntryRow(c),
+      ],
+    ];
+  }
+
+  Widget _totalRow(String label, String value, {bool bold = false, Color? color}) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: GoogleFonts.robotoMono(
-                  fontSize: 11.5,
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
-                  color: bold ? Colors.black : Colors.black87)),
+          Expanded(
+            child: Text(label,
+                style: GoogleFonts.robotoMono(
+                    fontSize: 11.5,
+                    fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                    color: color ?? (bold ? Colors.black : Colors.black87))),
+          ),
+          const SizedBox(width: 8),
           Text(value,
               style: GoogleFonts.robotoMono(
                   fontSize: 11.5,
                   fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
-                  color: bold ? Colors.black : Colors.black87)),
+                  color: color ?? (bold ? Colors.black : Colors.black87))),
         ],
       );
 }

@@ -5,6 +5,7 @@ const db = require('../config/db');
 // ─────────────────────────────────────────
 async function addCategory(req, res) {
   try {
+    const businessId = req.businessId;
     const { name, description, status } = req.body;
 
     if (!name || String(name).trim() === '') {
@@ -17,27 +18,27 @@ async function addCategory(req, res) {
     const trimmedName = String(name).trim();
     const categoryStatus = status === 'Inactive' ? 'Inactive' : 'Active';
 
-    // Check duplicate name
+    // Check duplicate name within this business
     const [existing] = await db.execute(
-      'SELECT id FROM categories WHERE LOWER(name) = LOWER(?)',
-      [trimmedName]
+      'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND business_id = ?',
+      [trimmedName, businessId]
     );
 
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
-        message: 'Category name already exists.',
+        message: 'Category name already exists for this business.',
       });
     }
 
     const [result] = await db.execute(
-      'INSERT INTO categories (name, description, status) VALUES (?, ?, ?)',
-      [trimmedName, description ? String(description).trim() : null, categoryStatus]
+      'INSERT INTO categories (name, description, status, business_id) VALUES (?, ?, ?, ?)',
+      [trimmedName, description ? String(description).trim() : null, categoryStatus, businessId]
     );
 
     const [newCat] = await db.execute(
-      'SELECT * FROM categories WHERE id = ?',
-      [result.insertId]
+      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
+      [result.insertId, businessId]
     );
 
     return res.status(201).json({
@@ -55,35 +56,48 @@ async function addCategory(req, res) {
 }
 
 // ─────────────────────────────────────────
-// GET /api/categories - Get Categories (Paginated 40/page, Latest First)
+// GET /api/categories - Get Categories
 // ─────────────────────────────────────────
 async function getCategories(req, res) {
   try {
-    const { page = 1, limit = 40, search = '', all = 'false' } = req.query;
+    const businessId = req.businessId;
+    const { page = 1, limit = 20, search = '', all = 'false', status = '' } = req.query;
 
-    // If all=true, return all active/total categories for dropdown pickers
+    // If all=true, return all active/total categories for dropdown pickers for this business
     if (all === 'true') {
-      const [allRows] = await db.execute(
-        'SELECT * FROM categories ORDER BY name ASC'
-      );
+      let allSql = 'SELECT * FROM categories WHERE business_id = ?';
+      const allParams = [businessId];
+      if (status) {
+        allSql += ' AND status = ?';
+        allParams.push(status);
+      }
+      allSql += ' ORDER BY name ASC';
+      const [allRows] = await db.execute(allSql, allParams);
       return res.status(200).json({
         success: true,
+        business_id: businessId,
         categories: allRows,
       });
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 40);
+    const limitNum = Math.max(1, parseInt(limit, 10) || 20);
     const offset = (pageNum - 1) * limitNum;
 
-    let countSql = 'SELECT COUNT(*) as total FROM categories';
-    let dataSql = 'SELECT * FROM categories';
-    const queryParams = [];
+    let countSql = 'SELECT COUNT(*) as total FROM categories WHERE business_id = ?';
+    let dataSql = 'SELECT * FROM categories WHERE business_id = ?';
+    const queryParams = [businessId];
+
+    if (status) {
+      countSql += ' AND status = ?';
+      dataSql += ' AND status = ?';
+      queryParams.push(status);
+    }
 
     if (search && String(search).trim() !== '') {
       const term = `%${String(search).trim()}%`;
-      countSql += ' WHERE name LIKE ? OR description LIKE ?';
-      dataSql += ' WHERE name LIKE ? OR description LIKE ?';
+      countSql += ' AND (name LIKE ? OR description LIKE ?)';
+      dataSql += ' AND (name LIKE ? OR description LIKE ?)';
       queryParams.push(term, term);
     }
 
@@ -93,11 +107,11 @@ async function getCategories(req, res) {
     const total = countResult[0].total;
 
     const [rows] = await db.execute(dataSql, queryParams);
-
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     return res.status(200).json({
       success: true,
+      business_id: businessId,
       categories: rows,
       pagination: {
         total,
@@ -120,8 +134,12 @@ async function getCategories(req, res) {
 // ─────────────────────────────────────────
 async function getCategoryById(req, res) {
   try {
+    const businessId = req.businessId;
     const { id } = req.params;
-    const [rows] = await db.execute('SELECT * FROM categories WHERE id = ?', [id]);
+    const [rows] = await db.execute(
+      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
 
     if (rows.length === 0) {
       return res.status(404).json({
@@ -148,6 +166,7 @@ async function getCategoryById(req, res) {
 // ─────────────────────────────────────────
 async function updateCategory(req, res) {
   try {
+    const businessId = req.businessId;
     const { id } = req.params;
     const { name, description, status } = req.body;
 
@@ -161,34 +180,40 @@ async function updateCategory(req, res) {
     const trimmedName = String(name).trim();
     const categoryStatus = status === 'Inactive' ? 'Inactive' : 'Active';
 
-    // Check if category exists
-    const [existing] = await db.execute('SELECT id FROM categories WHERE id = ?', [id]);
+    // Check if category exists for this business
+    const [existing] = await db.execute(
+      'SELECT id FROM categories WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
-        message: 'Category not found.',
+        message: 'Category not found for this business.',
       });
     }
 
-    // Check duplicate name on other category
+    // Check duplicate name within this business
     const [duplicate] = await db.execute(
-      'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND id != ?',
-      [trimmedName, id]
+      'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ?',
+      [trimmedName, id, businessId]
     );
 
     if (duplicate.length > 0) {
       return res.status(409).json({
         success: false,
-        message: 'Category name already exists.',
+        message: 'Category name already exists for this business.',
       });
     }
 
     await db.execute(
-      'UPDATE categories SET name = ?, description = ?, status = ? WHERE id = ?',
-      [trimmedName, description ? String(description).trim() : null, categoryStatus, id]
+      'UPDATE categories SET name = ?, description = ?, status = ? WHERE id = ? AND business_id = ?',
+      [trimmedName, description ? String(description).trim() : null, categoryStatus, id, businessId]
     );
 
-    const [updated] = await db.execute('SELECT * FROM categories WHERE id = ?', [id]);
+    const [updated] = await db.execute(
+      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
 
     return res.status(200).json({
       success: true,
@@ -209,17 +234,21 @@ async function updateCategory(req, res) {
 // ─────────────────────────────────────────
 async function deleteCategory(req, res) {
   try {
+    const businessId = req.businessId;
     const { id } = req.params;
 
-    const [existing] = await db.execute('SELECT id FROM categories WHERE id = ?', [id]);
+    const [existing] = await db.execute(
+      'SELECT id FROM categories WHERE id = ? AND business_id = ?',
+      [id, businessId]
+    );
     if (existing.length === 0) {
       return res.status(404).json({
         success: false,
-        message: 'Category not found.',
+        message: 'Category not found for this business.',
       });
     }
 
-    await db.execute('DELETE FROM categories WHERE id = ?', [id]);
+    await db.execute('DELETE FROM categories WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({
       success: true,

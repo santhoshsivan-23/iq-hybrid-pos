@@ -20,12 +20,21 @@
 
   if (!Portal.initPage('categories')) return;
 
+  var categoriesState = {
+    page: 1,
+    limit: 20,
+    search: '',
+    total: 0,
+    totalPages: 1,
+  };
+
   var categories = [];
-  var searchTerm = '';
   var editingId = null;
 
   var host = document.getElementById('table-host');
+  var paginationHost = document.getElementById('pagination-host');
   var alertBox = document.getElementById('modal-alert');
+  var searchDebounce = null;
 
   // ── Rendering ─────────────────────────────────────────
 
@@ -35,37 +44,36 @@
       '"><span class="dot"></span>' + (active ? 'Active' : 'Inactive') + '</span>';
   }
 
-  function visible() {
-    if (!searchTerm) return categories;
-    var term = searchTerm.toLowerCase();
-    return categories.filter(function (c) {
-      return String(c.name || '').toLowerCase().indexOf(term) >= 0 ||
-        String(c.description || '').toLowerCase().indexOf(term) >= 0;
-    });
-  }
 
-  function renderStats() {
-    var active = categories.filter(function (c) { return c.status !== 'Inactive'; }).length;
-    document.getElementById('stat-total').textContent = categories.length;
-    document.getElementById('stat-active').textContent = active;
-    document.getElementById('stat-inactive').textContent = categories.length - active;
+  function renderStats(stats) {
+    if (stats) {
+      document.getElementById('stat-total').textContent = stats.total || 0;
+      document.getElementById('stat-active').textContent = stats.active || 0;
+      document.getElementById('stat-inactive').textContent = stats.inactive || 0;
+    } else {
+      // Fallback: count from current page
+      var active = categories.filter(function (c) { return c.status !== 'Inactive'; }).length;
+      document.getElementById('stat-total').textContent = categoriesState.total || categories.length;
+      document.getElementById('stat-active').textContent = active;
+      document.getElementById('stat-inactive').textContent = categories.length - active;
+    }
   }
 
   function renderTable() {
-    var rows = visible();
-
-    if (categories.length === 0) {
+    if (categoriesState.total === 0 && !categoriesState.search) {
       host.innerHTML =
         '<div class="state"><h4>No categories yet</h4>' +
         '<p>Categories group the menu in the POS. Add the first one to start ' +
         'filing products under it.</p></div>';
+      paginationHost.innerHTML = '';
       return;
     }
 
-    if (rows.length === 0) {
+    if (categories.length === 0) {
       host.innerHTML =
         '<div class="state"><h4>No matches</h4>' +
         '<p>Nothing matches that search.</p></div>';
+      paginationHost.innerHTML = '';
       return;
     }
 
@@ -74,10 +82,10 @@
         '<th>Name</th><th>Description</th><th>Status</th>' +
         '<th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
-      rows.map(function (c) {
+      categories.map(function (c) {
         return '<tr>' +
           '<td><div class="cell-strong">' + escapeHtml(c.name) + '</div></td>' +
-          '<td>' + (c.description ? escapeHtml(c.description) : '—') + '</td>' +
+          '<td>' + (c.description ? escapeHtml(c.description) : '\u2014') + '</td>' +
           '<td>' + statusBadge(c.status) + '</td>' +
           '<td class="actions-col"><div class="row-actions">' +
             '<button class="btn-link edit" data-act="edit" data-id="' + c.id + '">Edit</button>' +
@@ -86,19 +94,71 @@
         '</tr>';
       }).join('') +
       '</tbody></table></div>';
+
+    renderPagination();
+  }
+
+  function renderPagination() {
+    var total = categoriesState.total;
+    var page = categoriesState.page;
+    var limit = categoriesState.limit;
+    var totalPages = categoriesState.totalPages;
+
+    if (totalPages <= 1) { paginationHost.innerHTML = ''; return; }
+
+    var from = (page - 1) * limit + 1;
+    var to = Math.min(page * limit, total);
+
+    var btns = '<button class="pagination-btn" data-page="' + (page - 1) + '"' +
+      (page <= 1 ? ' disabled' : '') + '>&#8592; Prev</button>';
+
+    pageWindow(page, totalPages).forEach(function (p, idx, arr) {
+      if (idx > 0 && p - arr[idx - 1] > 1) btns += '<span class="pagination-ellipsis">…</span>';
+      btns += '<button class="pagination-btn' + (p === page ? ' active' : '') + '" data-page="' + p + '">' + p + '</button>';
+    });
+
+    btns += '<button class="pagination-btn" data-page="' + (page + 1) + '"' +
+      (page >= totalPages ? ' disabled' : '') + '>Next &#8594;</button>';
+
+    paginationHost.innerHTML =
+      '<div class="pagination-wrap">' +
+        '<span class="pagination-info">Showing ' + from + '\u2013' + to + ' of ' + total + ' categories</span>' +
+        '<div class="pagination-controls">' + btns + '</div>' +
+      '</div>';
+
+    paginationHost.querySelectorAll('[data-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        var p = parseInt(btn.getAttribute('data-page'), 10);
+        if (p < 1 || p > totalPages) return;
+        categoriesState.page = p;
+        load();
+      });
+    });
+  }
+
+  function pageWindow(current, total) {
+    var pages = [];
+    for (var p = 1; p <= total; p++) {
+      if (p === 1 || p === total || (p >= current - 2 && p <= current + 2)) pages.push(p);
+    }
+    return pages;
   }
 
   // ── Data ──────────────────────────────────────────────
 
   function load() {
-    host.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading categories…</p></div>';
-
-    // all=true returns every category rather than a page, which is what the
-    // POS dropdowns read too — the list is small and the page filters locally.
-    return Api.get('/api/categories?all=true')
+    host.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading categories\u2026</p></div>';
+    paginationHost.innerHTML = '';
+    var url = '/api/categories?page=' + categoriesState.page + '&limit=' + categoriesState.limit;
+    if (categoriesState.search) url += '&search=' + encodeURIComponent(categoriesState.search);
+    return Api.get(url)
       .then(function (payload) {
         categories = payload.categories || [];
-        renderStats();
+        var pagination = payload.pagination || {};
+        categoriesState.total = pagination.total || 0;
+        categoriesState.totalPages = pagination.totalPages || 1;
+        renderStats(null);
         renderTable();
       })
       .catch(function (error) {
@@ -238,8 +298,13 @@
   Portal.bindModalDismiss('category-modal', closeModal);
 
   document.getElementById('search').addEventListener('input', function (event) {
-    searchTerm = event.target.value.trim();
-    renderTable();
+    clearTimeout(searchDebounce);
+    var term = event.target.value.trim();
+    searchDebounce = setTimeout(function () {
+      categoriesState.search = term;
+      categoriesState.page = 1;
+      load();
+    }, 300);
   });
 
   load();

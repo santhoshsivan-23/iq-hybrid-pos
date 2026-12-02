@@ -9,11 +9,13 @@ import 'package:google_fonts/google_fonts.dart';
 class CompactDateRangePickerPopup extends StatefulWidget {
   final DateTime initialStartDate;
   final DateTime initialEndDate;
+  final bool singleDateOnly;
 
   const CompactDateRangePickerPopup({
     super.key,
     required this.initialStartDate,
     required this.initialEndDate,
+    this.singleDateOnly = false,
   });
 
   @override
@@ -67,6 +69,12 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
   void _onDateTapped(DateTime date) {
     setState(() {
       _activePreset = '';
+      if (widget.singleDateOnly) {
+        _tempStart = date;
+        _tempEnd = date;
+        _isSelectingStart = true;
+        return;
+      }
       if (_isSelectingStart || date.isBefore(_tempStart)) {
         _tempStart = date;
         _tempEnd = date;
@@ -75,6 +83,19 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
         _tempEnd = date;
         _isSelectingStart = true;
       }
+    });
+  }
+
+  void _applySingleOffset(String presetLabel, int daysAgo) {
+    final now = DateTime.now();
+    final target = DateTime(now.year, now.month, now.day)
+        .subtract(Duration(days: daysAgo));
+    setState(() {
+      _activePreset = presetLabel;
+      _tempStart = target;
+      _tempEnd = target;
+      _displayedMonth = DateTime(target.year, target.month, 1);
+      _isSelectingStart = true;
     });
   }
 
@@ -112,14 +133,14 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
     final firstWeekday = DateTime(_displayedMonth.year, _displayedMonth.month, 1).weekday % 7; // 0 for Sunday
 
     return Container(
-      width: 400,
+      width: 440,
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.12),
+            color: Colors.black.withValues(alpha: 0.12),
             blurRadius: 24,
             offset: const Offset(0, 8),
           ),
@@ -133,28 +154,35 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFECFDF5),
-                      borderRadius: BorderRadius.circular(10),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.date_range_rounded, color: Color(0xFF10B981), size: 18),
                     ),
-                    child: const Icon(Icons.date_range_rounded, color: Color(0xFF10B981), size: 18),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Select Date Range',
-                    style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF0F172A),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        widget.singleDateOnly ? 'Select Date' : 'Select Date Range',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(0xFF0F172A),
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               IconButton(
                 onPressed: () => Navigator.pop(context, null),
                 icon: const Icon(Icons.close_rounded, size: 20, color: Color(0xFF64748B)),
@@ -170,17 +198,31 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
           // Quick Preset Pills
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                _presetPill('7 Days', () => _applyQuickPreset('7 Days', 7)),
-                const SizedBox(width: 8),
-                _presetPill('14 Days', () => _applyQuickPreset('14 Days', 14)),
-                const SizedBox(width: 8),
-                _presetPill('30 Days', () => _applyQuickPreset('30 Days', 30)),
-                const SizedBox(width: 8),
-                _presetPill('This Month', _applyThisMonth),
-              ],
-            ),
+            child: widget.singleDateOnly
+                ? Row(
+                    children: [
+                      _presetPill('Today', () => _applySingleOffset('Today', 0)),
+                      const SizedBox(width: 8),
+                      _presetPill('Yesterday', () => _applySingleOffset('Yesterday', 1)),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      _presetPill('7 Days', () => _applyQuickPreset('7 Days', 7)),
+                      const SizedBox(width: 8),
+                      _presetPill('14 Days', () => _applyQuickPreset('14 Days', 14)),
+                      const SizedBox(width: 8),
+                      _presetPill('30 Days', () => _applyQuickPreset('30 Days', 30)),
+                      const SizedBox(width: 8),
+                      _presetPill('This Month', _applyThisMonth),
+                      const SizedBox(width: 8),
+                      _presetPill('3 Months', () => _applyQuickPreset('3 Months', 90)),
+                      const SizedBox(width: 8),
+                      _presetPill('6 Months', () => _applyQuickPreset('6 Months', 180)),
+                      const SizedBox(width: 8),
+                      _presetPill('1 Year', () => _applyQuickPreset('1 Year', 365)),
+                    ],
+                  ),
           ),
           const SizedBox(height: 18),
           // Month Navigator (â—€ July 2026 â–¶)
@@ -305,30 +347,38 @@ class _CompactDateRangePickerPopupState extends State<CompactDateRangePickerPopu
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'SELECTED RANGE',
-                    style: GoogleFonts.inter(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF94A3B8),
-                      letterSpacing: 0.5,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.singleDateOnly ? 'SELECTED DATE' : 'SELECTED RANGE',
+                      style: GoogleFonts.inter(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF94A3B8),
+                        letterSpacing: 0.5,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${_formatDateShort(_tempStart)} - ${_formatDateShort(_tempEnd)}',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF0F172A),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.singleDateOnly
+                          ? _formatDateShort(_tempStart)
+                          : '${_formatDateShort(_tempStart)} - ${_formatDateShort(_tempEnd)}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFF0F172A),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 10),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context, null),

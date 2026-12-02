@@ -1,4 +1,6 @@
+import 'package:flutter/material.dart';
 import '../constants/app_constants.dart';
+
 
 // ══════════════════════════════════════════════════════
 //  DASHBOARD MODELS
@@ -223,3 +225,107 @@ class PaginationMeta {
   /// 1-based index of the last row on this page.
   int get lastRow => total == 0 ? 0 : (((page - 1) * limit) + limit).clamp(0, total);
 }
+
+/// Category sales share point for the donut chart.
+class CategorySalesShare {
+  final int categoryId;
+  final String categoryName;
+  final double salesAmount;
+  final int unitsSold;
+  final int ordersCount;
+  final double percentage;
+  final Color color;
+
+  const CategorySalesShare({
+    this.categoryId = 0,
+    required this.categoryName,
+    this.salesAmount = 0.0,
+    this.unitsSold = 0,
+    this.ordersCount = 0,
+    this.percentage = 0.0,
+    this.color = const Color(0xFF10B981),
+  });
+
+  factory CategorySalesShare.fromJson(Map<String, dynamic> json, {int index = 0}) {
+    const defaultColors = [
+      Color(0xFF10B981), // Emerald
+      Color(0xFF3B82F6), // Blue
+      Color(0xFF8B5CF6), // Purple
+      Color(0xFFF59E0B), // Amber
+      Color(0xFF06B6D4), // Cyan
+      Color(0xFFEC4899), // Pink
+      Color(0xFF6366F1), // Indigo
+      Color(0xFF14B8A6), // Teal
+      Color(0xFFF97316), // Orange
+    ];
+    final fallbackColor = defaultColors[index % defaultColors.length];
+    final hex = json['color'] as String?;
+    Color parsedColor = fallbackColor;
+    if (hex != null && hex.isNotEmpty) {
+      final cleaned = hex.replaceAll('#', '').trim();
+      if (cleaned.length == 6) {
+        final val = int.tryParse('FF$cleaned', radix: 16);
+        if (val != null) {
+          parsedColor = Color(val);
+        }
+      }
+    }
+
+    return CategorySalesShare(
+      categoryId: AppConstants.parseInt(json['category_id']),
+      categoryName: json['category_name'] as String? ?? 'General',
+      salesAmount: AppConstants.parseDouble(json['sales_amount']),
+      unitsSold: AppConstants.parseInt(json['units_sold']),
+      ordersCount: AppConstants.parseInt(json['orders_count']),
+      percentage: AppConstants.parseDouble(json['percentage']),
+      color: parsedColor,
+    );
+  }
+}
+
+/// Category sales payload containing daily totals and all categories.
+class CategorySalesData {
+  final String date;
+  final double totalSales;
+  final List<CategorySalesShare> categories;
+
+  const CategorySalesData({
+    this.date = '',
+    this.totalSales = 0.0,
+    this.categories = const [],
+  });
+
+  factory CategorySalesData.fromJson(Map<String, dynamic> json) {
+    final rawList = json['categories'] as List<dynamic>? ?? const [];
+    final list = <CategorySalesShare>[];
+    for (int i = 0; i < rawList.length; i++) {
+      if (rawList[i] is Map) {
+        list.add(CategorySalesShare.fromJson(
+          Map<String, dynamic>.from(rawList[i] as Map),
+          index: i,
+        ));
+      }
+    }
+    return CategorySalesData(
+      date: json['date'] as String? ?? '',
+      totalSales: AppConstants.parseDouble(json['total_sales']),
+      categories: list,
+    );
+  }
+
+  bool get isEmpty => categories.isEmpty || totalSales == 0;
+
+  /// Returns a new [CategorySalesData] containing only the top [limit]
+  /// best-selling categories sorted in descending order based on sales amount.
+  CategorySalesData toTopCategories([int limit = 5]) {
+    if (categories.isEmpty) return this;
+    final sorted = List<CategorySalesShare>.from(categories)
+      ..sort((a, b) => b.salesAmount.compareTo(a.salesAmount));
+    return CategorySalesData(
+      date: date,
+      totalSales: totalSales,
+      categories: sorted.take(limit).toList(),
+    );
+  }
+}
+

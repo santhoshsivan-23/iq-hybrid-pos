@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:flutter_frontend/models/product_model.dart';
 import 'package:flutter_frontend/screens/inventory_screen.dart';
-import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/widgets/custom_on_screen_keyboard.dart';
 
 void main() {
@@ -163,7 +161,7 @@ void main() {
       expect(find.text('BURGER'), findsOneWidget);
     });
 
-    testWidgets('Modifier Product inputs activate custom keyboard dynamically', (tester) async {
+    testWidgets('Add New popup shows 4 options and Add Modifier / Add Modifier Set open drawers with custom keyboard & numeric keypad', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1400, 900));
 
       await tester.pumpWidget(
@@ -177,25 +175,52 @@ void main() {
       await tester.tap(find.text('Add Product'));
       await tester.pumpAndSettle();
 
-      // Select Product with Modifiers
-      await tester.tap(find.text('Product with Modifiers'));
+      // Verify old Modified Product option is gone and 4 options are shown
+      expect(find.text('Product with Modifiers'), findsNothing);
+      expect(find.text('Normal Product'), findsOneWidget);
+      expect(find.text('Combo Product'), findsOneWidget);
+      expect(find.text('Add Modifier'), findsOneWidget);
+      expect(find.text('Add Modifier Set'), findsOneWidget);
+
+      // Select Add Modifier -> opens right-side Modifier drawer
+      await tester.tap(find.text('Add Modifier'));
+      await tester.pumpAndSettle();
+      expect(find.text('Modifier Name *'), findsOneWidget);
+      expect(find.text('Modifier Price (₹) *'), findsOneWidget);
+
+      // Tap Modifier Name -> opens text CustomOnScreenKeyboard on the left
+      await tester.tap(find.byKey(const ValueKey('modifier_name_field')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomOnScreenKeyboard), findsOneWidget);
+      expect(find.text('Q'), findsOneWidget);
+
+      // Tap Modifier Price -> switches to numeric layout on CustomOnScreenKeyboard
+      await tester.tap(find.byKey(const ValueKey('modifier_price_field')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomOnScreenKeyboard), findsOneWidget);
+      expect(find.text('50'), findsOneWidget);
+
+      // Close drawer
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Add Product with Modifiers'), findsOneWidget);
-      expect(find.text('Modifier Name'), findsOneWidget);
-      expect(find.text('Modifier Price (\$) / Value'), findsOneWidget);
+      // Re-open Add Product popup and select Add Modifier Set
+      await tester.tap(find.text('Add Product'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Modifier Set'));
+      await tester.pumpAndSettle();
+      expect(find.text('Modifier Set Name *'), findsOneWidget);
 
-      // Tap Modifier Name input field
-      final modNameField = find.widgetWithText(TextFormField, 'Name (e.g. Extra Cheese)');
-      if (modNameField.evaluate().isNotEmpty) {
-        await tester.ensureVisible(modNameField.first);
-        await tester.pumpAndSettle();
-        await tester.tap(modNameField.first);
-        await tester.pumpAndSettle();
+      // Modifier Set Name opens QWERTY keyboard
+      await tester.tap(find.byKey(const ValueKey('modifier_set_name_field')));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomOnScreenKeyboard), findsOneWidget);
+      expect(find.text('Q'), findsOneWidget);
 
-        expect(find.byType(CustomOnScreenKeyboard), findsOneWidget);
-        expect(find.text('Modifier 1 Name'), findsWidgets);
-      }
+      // Minimum Selection opens numeric layout
+      await tester.tap(find.byKey(const ValueKey('modifier_set_min_field')));
+      await tester.pumpAndSettle();
+      expect(find.text('50'), findsOneWidget);
     });
 
     testWidgets('Combo Product Search Dropdown with dynamic search, no auto-display, and add/remove', (tester) async {

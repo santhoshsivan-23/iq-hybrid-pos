@@ -9,6 +9,7 @@ import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/login_screen.dart';
 import 'package:flutter_frontend/screens/terminal_selection_screen.dart';
 import 'package:flutter_frontend/services/print_gate.dart';
+import 'package:flutter_frontend/services/receipt_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 
 void main() {
@@ -66,6 +67,15 @@ void main() {
       status: 'Active',
     );
 
+    const inactive = TerminalModel(
+      id: 3,
+      businessId: '101',
+      terminalName: 'Old Counter',
+      terminalCode: 'POS-OLD',
+      terminalType: 'Primary',
+      status: 'Inactive',
+    );
+
     test('printing is refused when no terminal has been chosen', () {
       expect(PrintGate.allowed, isFalse);
       expect(PrintGate.reason, contains('No terminal is selected'));
@@ -76,11 +86,16 @@ void main() {
       expect(PrintGate.allowed, isTrue);
     });
 
-    test('a Sub terminal may not, and says which one it is', () async {
+    test('a Sub terminal may not print directly and explains reason', () async {
       await TerminalService.instance.selectTerminal(sub);
       expect(PrintGate.allowed, isFalse);
-      expect(PrintGate.reason, contains('Waiter Tablet A'));
-      expect(PrintGate.reason, contains('Primary terminal'));
+      expect(PrintGate.reason, contains('Sub terminal'));
+    });
+
+    test('an inactive terminal may not print', () async {
+      await TerminalService.instance.selectTerminal(inactive);
+      expect(PrintGate.allowed, isFalse);
+      expect(PrintGate.reason, contains('Old Counter'));
     });
 
     test('signing out of a terminal takes printing rights with it', () async {
@@ -93,7 +108,7 @@ void main() {
   });
 
   group('TerminalModel', () {
-    test('classifies types and print rights', () {
+    test('classifies types and print rights for Primary and Sub terminals', () {
       final primary = TerminalModel.fromJson(const {
         'id': 1,
         'business_id': '101',
@@ -104,8 +119,35 @@ void main() {
       });
 
       expect(primary.isPrimary, isTrue);
+      expect(primary.isSub, isFalse);
       expect(primary.canPrint, isTrue);
       expect(primary.isActive, isTrue);
+
+      final sub = TerminalModel.fromJson(const {
+        'id': 2,
+        'business_id': '101',
+        'terminal_name': 'Waiter Station',
+        'terminal_code': 'SUB-01',
+        'terminal_type': 'Sub',
+        'status': 'Active',
+      });
+
+      expect(sub.isPrimary, isFalse);
+      expect(sub.isSub, isTrue);
+      expect(sub.canPrint, isFalse);
+      expect(sub.isActive, isTrue);
+
+      final inactive = TerminalModel.fromJson(const {
+        'id': 3,
+        'business_id': '101',
+        'terminal_name': 'Disabled Station',
+        'terminal_code': 'SUB-02',
+        'terminal_type': 'Sub',
+        'status': 'Inactive',
+      });
+
+      expect(inactive.isActive, isFalse);
+      expect(inactive.canPrint, isFalse);
     });
 
     test('survives a round trip through storage', () async {
@@ -166,6 +208,37 @@ void main() {
 
       expect(owner.companyName, 'Spice Garden');
       expect(owner.isAdmin, isTrue);
+    });
+  });
+
+  group('Printing Rules on Primary vs Sub Terminal', () {
+    const primary = TerminalModel(
+      id: 1,
+      businessId: '101',
+      terminalName: 'Front Counter',
+      terminalCode: 'POS-01',
+      terminalType: 'Primary',
+      status: 'Active',
+    );
+
+    const sub = TerminalModel(
+      id: 2,
+      businessId: '101',
+      terminalName: 'Waiter Tablet A',
+      terminalCode: 'MOB-01',
+      terminalType: 'Sub',
+      status: 'Active',
+    );
+
+    test('ReceiptService.canPrintHere is true for Primary and false for Sub terminals', () async {
+      await TerminalService.instance.selectTerminal(primary);
+      expect(ReceiptService.canPrintHere, isTrue);
+
+      await TerminalService.instance.selectTerminal(sub);
+      expect(ReceiptService.canPrintHere, isFalse);
+
+      await TerminalService.instance.clearTerminal();
+      expect(ReceiptService.canPrintHere, isFalse);
     });
   });
 }

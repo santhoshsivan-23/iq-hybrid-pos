@@ -338,16 +338,17 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
         // are tinted rather than raised — no white tiles on a white surface.
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: isSelected ? AppConstants.posGreen : const Color(0xFFF8FAFC),
+          color: isSelected ? AppConstants.posGreenLight : const Color(0xFFF8FAFC),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: isSelected ? AppConstants.posGreen : AppConstants.posBorderMedium,
+            width: isSelected ? 1.5 : 1.0,
           ),
           boxShadow: isSelected
               ? [
                   BoxShadow(
-                    color: AppConstants.posGreen.withValues(alpha: 0.26),
-                    blurRadius: 8,
+                    color: AppConstants.posGreen.withValues(alpha: 0.14),
+                    blurRadius: 6,
                     offset: const Offset(0, 2),
                   ),
                 ]
@@ -359,15 +360,16 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
               width: 34,
               height: 34,
               decoration: BoxDecoration(
-                color: isSelected
-                    ? Colors.white.withValues(alpha: 0.22)
-                    : AppConstants.posGreenLight,
+                color: isSelected ? Colors.white : AppConstants.posGreenLight,
                 borderRadius: BorderRadius.circular(10),
+                border: isSelected
+                    ? Border.all(color: AppConstants.posGreenBorder, width: 1.0)
+                    : null,
               ),
               child: Icon(
                 isAll ? Icons.apps_rounded : Icons.local_offer_rounded,
                 size: 18,
-                color: isSelected ? Colors.white : AppConstants.posGreenDark,
+                color: AppConstants.posGreenDark,
               ),
             ),
             const SizedBox(width: 9),
@@ -384,8 +386,8 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
                     style: GoogleFonts.inter(
                       fontSize: 13,
                       height: 1.25,
-                      fontWeight: FontWeight.w700,
-                      color: isSelected ? Colors.white : AppConstants.posTextDark,
+                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                      color: AppConstants.posTextDark,
                     ),
                   ),
                   if (count != null) ...[
@@ -399,7 +401,7 @@ class _CategoryCardsRowState extends State<CategoryCardsRow> {
                         height: 1.25,
                         fontWeight: FontWeight.w500,
                         color: isSelected
-                            ? Colors.white.withValues(alpha: 0.85)
+                            ? AppConstants.posGreenDark
                             : AppConstants.posTextLight,
                       ),
                     ),

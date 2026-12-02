@@ -4,16 +4,18 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../data/product_repository.dart';
 import '../models/barcode_scanner_model.dart';
 import '../models/product_model.dart';
+import '../services/auth_service.dart';
 import '../services/barcode_label_print_service.dart';
 import '../services/barcode_pdf_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/product_lookup_service.dart';
-import '../services/product_service.dart';
 import '../utils/currency.dart';
 import '../widgets/barcode_product_picker.dart';
 import '../widgets/barcode_view.dart';
+import '../widgets/product_image.dart';
 
 // ══════════════════════════════════════════════════════
 //  BARCODE SCANNER SCREEN
@@ -65,9 +67,11 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   // ── Product search (right column) ──
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _manualCtrl = TextEditingController();
-  List<ProductModel> _allProducts = [];
+  List<ProductModel> _searchResults = [];
   String _searchQuery = '';
-  bool _loadingProducts = true;
+  bool _isSearching = false;
+  Timer? _searchDebounce;
+  int _searchSeq = 0;
 
   @override
   void initState() {
@@ -80,11 +84,12 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     // screen explaining what it is for is one an operator can answer. Refresh
     // is chained inside it, so the list is read once the answer is in.
     _scanner.ensureScannerPermissions().then((_) => _scanner.refreshDevices());
-    _loadProducts();
+    // Zero Product API calls here: search queries directly from local SQLite.
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _scanSub?.cancel();
     _scanner.removeListener(_onScannerChanged);
     _scanner.stopWatchingDevices();
@@ -97,17 +102,66 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _loadProducts() async {
-    // A high limit rather than paging: the search box filters in memory so a
-    // result appears on the keystroke, which is the point of testing here.
-    final res = await ProductService.instance.getProducts(limit: 500);
-    if (!mounted) return;
+  Future<String> _resolveBusinessId() async {
+    try {
+      final user = await AuthService.instance.getStoredUser();
+      return user?.businessId.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void _onSearchChanged(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _searchQuery = '';
+        _searchResults = [];
+        _isSearching = false;
+      });
+      return;
+    }
+
     setState(() {
-      _allProducts = res['success'] == true
-          ? res['products'] as List<ProductModel>
-          : [];
-      _loadingProducts = false;
+      _searchQuery = value;
+      _isSearching = true;
     });
+
+    _executeSearch(trimmed);
+  }
+
+  Future<void> _executeSearch(String query) async {
+    final seq = ++_searchSeq;
+    final results = await _searchProductsInSqlite(query);
+    if (!mounted || seq != _searchSeq) return;
+    setState(() {
+      _searchResults = results;
+      _isSearching = false;
+    });
+  }
+
+  Future<List<ProductModel>> _searchProductsInSqlite(String query) async {
+    try {
+      final businessId = await _resolveBusinessId();
+      return await ProductRepository.instance.searchCachedProducts(
+        businessId,
+        query,
+      );
+    } catch (e) {
+      debugPrint('Error searching SQLite product cache: $e');
+      return [];
+    }
+  }
+
+  Future<List<ProductModel>> _loadCachedProductsForPicker() async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final catalog = await ProductRepository.instance.loadFromCache(businessId);
+      return catalog.products;
+    } catch (e) {
+      debugPrint('Error loading cached products for picker: $e');
+      return [];
+    }
   }
 
   // ── SCAN HANDLING ───────────────────────────────────
@@ -182,10 +236,13 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     );
     if (!mounted) return;
 
+    final cachedProducts = await _loadCachedProductsForPicker();
+    if (!mounted) return;
+
     final selection = await showBarcodeProductPicker(
       context: context,
       mode: BarcodePickerMode.print,
-      products: _allProducts,
+      products: cachedProducts,
       printers: printers,
       initialPrinter: initial,
     );
@@ -214,10 +271,13 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   Future<void> _openExportPicker() async {
+    final cachedProducts = await _loadCachedProductsForPicker();
+    if (!mounted) return;
+
     final selection = await showBarcodeProductPicker(
       context: context,
       mode: BarcodePickerMode.export,
-      products: _allProducts,
+      products: cachedProducts,
     );
     if (selection == null || !mounted) return;
 
@@ -251,17 +311,6 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         duration: Duration(seconds: isError ? 5 : 4),
       ),
     );
-  }
-
-  List<ProductModel> get _searchResults {
-    final query = _searchQuery.trim().toLowerCase();
-    if (query.isEmpty) return const [];
-    return _allProducts
-        .where((p) =>
-            p.name.toLowerCase().contains(query) ||
-            (p.sku?.toLowerCase().contains(query) ?? false))
-        .take(40)
-        .toList();
   }
 
   // ── LAYOUT ──────────────────────────────────────────
@@ -701,72 +750,268 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          product.name,
-          style: GoogleFonts.inter(
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
-            color: AppConstants.posTextDark,
+        // ── 1. Top Section: Product Image + Name + Subtitle + Status Badges ──
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppConstants.posBackground,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppConstants.posBorderMedium),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              // Product Image
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppConstants.posBorderMedium),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.02),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: ProductImage(
+                  product: product,
+                  borderRadius: BorderRadius.circular(12),
+                  fallback: Center(
+                    child: Text(
+                      product.name.isNotEmpty
+                          ? product.name.substring(0, 1).toUpperCase()
+                          : 'P',
+                      style: GoogleFonts.inter(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextLight,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              // Name, Subtitle, Badges
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (product.subtitle != null &&
+                        product.subtitle!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        product.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: AppConstants.posTextMedium,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        // Availability pill
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: product.isInStock
+                                ? AppConstants.posGreenLight
+                                : AppConstants.posRedLight,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: product.isInStock
+                                      ? AppConstants.posGreen
+                                      : AppConstants.posRed,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                product.isInStock ? 'In Stock' : 'Out of Stock',
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: product.isInStock
+                                      ? AppConstants.posGreenDark
+                                      : AppConstants.posRed,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        // Category pill
+                        if (product.categoryName != null &&
+                            product.categoryName!.trim().isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(6),
+                              border:
+                                  Border.all(color: AppConstants.posBorderMedium),
+                            ),
+                            child: Text(
+                              product.categoryName!,
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
-        if (product.subtitle != null && product.subtitle!.trim().isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            product.subtitle!,
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              color: AppConstants.posTextMedium,
-            ),
-          ),
-        ],
         const SizedBox(height: 16),
-        // SKU and Barcode are the same string, shown as two rows on purpose:
-        // this screen exists to prove the scan resolved correctly, and seeing
-        // the scanned value sitting in the SKU row is the proof.
-        _Field(
-          label: 'SKU',
-          value: product.sku?.trim().isNotEmpty == true ? product.sku! : '—',
-        ),
-        _Field(label: 'Price', value: formatCurrency(product.price)),
-        _Field(
-          label: 'Stock',
-          value: product.isInStock ? 'In Stock' : 'Out of Stock',
-          valueColor:
-              product.isInStock ? AppConstants.posGreen : AppConstants.posRed,
-        ),
-        if (product.categoryName != null)
-          _Field(label: 'Category', value: product.categoryName!),
 
-        // The same symbol the search row shows, so the two panes can be
-        // compared by eye — and so this one can be scanned straight back to
-        // confirm the round trip.
+        // ── 2. Key Details Section (Neat 2-Column Key/Value Grid) ──
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppConstants.posBorderMedium),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: _Field(
+                      label: 'Price',
+                      value: formatCurrency(product.price),
+                      valueColor: AppConstants.posGreenDark,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _Field(
+                      label: 'Stock',
+                      value: product.isInStock ? 'In Stock' : 'Out of Stock',
+                      valueColor: product.isInStock
+                          ? AppConstants.posGreen
+                          : AppConstants.posRed,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 16, color: AppConstants.posBorder),
+              Row(
+                children: [
+                  Expanded(
+                    child: _Field(
+                      label: 'SKU',
+                      value: product.sku?.trim().isNotEmpty == true
+                          ? product.sku!
+                          : '—',
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _Field(
+                      label: 'Category',
+                      value: product.categoryName ?? '—',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // ── 3. Barcode Card ──
         if (product.scanCode != null) ...[
-          Text(
-            'BARCODE',
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: AppConstants.posTextLight,
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppConstants.posBorderMedium),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.qr_code_2_rounded,
+                        size: 16, color: AppConstants.posTextLight),
+                    const SizedBox(width: 6),
+                    Text(
+                      'BARCODE',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.6,
+                        color: AppConstants.posTextLight,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Center(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: BarcodeView(value: product.scanCode!),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: BarcodeView(value: product.scanCode!),
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
 
+        // ── 4. Scanner Attribution ──
         if (_lastScan != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            'Read by ${_lastScan!.scannerName}'
-            '${_lastScan!.connectionType != null ? ' • ${_lastScan!.connectionType!.label}' : ''}',
-            style: GoogleFonts.inter(
-              fontSize: 11.5,
-              color: AppConstants.posTextLight,
-            ),
+          Row(
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  size: 14, color: AppConstants.posGreen),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Read by ${_lastScan!.scannerName}'
+                  '${_lastScan!.connectionType != null ? ' • ${_lastScan!.connectionType!.label}' : ''}',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    color: AppConstants.posTextLight,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ],
@@ -864,7 +1109,19 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
           const SizedBox(height: 14),
           TextField(
             controller: _searchCtrl,
-            onChanged: (v) => setState(() => _searchQuery = v),
+            onChanged: _onSearchChanged,
+            onSubmitted: (v) async {
+              _searchDebounce?.cancel();
+              final trimmed = v.trim();
+              if (trimmed.isEmpty) return;
+              setState(() => _isSearching = true);
+              final results = await _searchProductsInSqlite(trimmed);
+              if (!mounted) return;
+              setState(() {
+                _searchResults = results;
+                _isSearching = false;
+              });
+            },
             style: GoogleFonts.inter(fontSize: 13.5, color: AppConstants.posTextDark, fontWeight: FontWeight.w500),
             decoration: InputDecoration(
               isDense: true,
@@ -872,7 +1129,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
               fillColor: Colors.white,
               prefixIcon: const Icon(Icons.search_rounded,
                   size: 19, color: AppConstants.posTextLight),
-              hintText: 'Search product / SKU…',
+              hintText: 'Search product / SKU / barcode…',
               hintStyle: GoogleFonts.inter(
                 fontSize: 13,
                 color: AppConstants.posTextLight,
@@ -894,7 +1151,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          if (_loadingProducts)
+          if (_isSearching)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 28),
               child: Center(
@@ -902,7 +1159,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
               ),
             )
           else if (_searchQuery.trim().isEmpty)
-            _EmptyNote(text: 'Search by product name or SKU.')
+            _EmptyNote(text: 'Search by product name, SKU, or barcode.')
           else if (results.isEmpty)
             _EmptyNote(text: 'No product matches "${_searchQuery.trim()}".')
           else
@@ -1075,31 +1332,30 @@ class _Field extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: AppConstants.posTextLight,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+            color: AppConstants.posTextLight,
           ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: GoogleFonts.inter(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: valueColor ?? AppConstants.posTextDark,
-            ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.inter(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+            color: valueColor ?? AppConstants.posTextDark,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

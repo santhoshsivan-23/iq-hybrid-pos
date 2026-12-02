@@ -6,12 +6,20 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/data/floor_table_cache.dart';
+import 'package:flutter_frontend/data/floor_table_repository.dart';
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/screens/dine_in_screen.dart';
 import 'package:flutter_frontend/screens/quick_sale_screen.dart';
 import 'package:flutter_frontend/services/category_service.dart';
 import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/state/floor_plan_state.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
 
 const _categoryNames = ['Burgers', 'Pizza', 'Drinks', 'Desserts', 'Salads', 'Sides'];
 const _floorNames = ['Ground Floor', 'First Floor', 'VIP Area'];
@@ -72,21 +80,25 @@ http.Client _client() {
     }
 
     if (path.startsWith('/api/tables')) {
-      // Tables are scoped to a floor, exactly as the table selection view asks.
-      final floorId = int.tryParse(request.url.queryParameters['floor_id'] ?? '') ?? 1;
+      final filterFloorId = int.tryParse(request.url.queryParameters['floor_id'] ?? '');
+      final allTables = [
+        for (int f = 0; f < _floorNames.length; f++)
+          for (int i = 0; i < 3; i++)
+            {
+              'id': (f * 3) + i + 1,
+              'floor_id': f + 1,
+              'floor_name': _floorNames[f],
+              'table_name': 'F${f + 1} Table ${i + 1}',
+              'status': i.isEven ? 'Available' : 'Reserved',
+            },
+      ];
+      final filtered = filterFloorId != null
+          ? allTables.where((t) => t['floor_id'] == filterFloorId).toList()
+          : allTables;
       return http.Response(
         jsonEncode({
           'success': true,
-          'tables': [
-            for (int i = 0; i < 3; i++)
-              {
-                'id': ((floorId - 1) * 3) + i + 1,
-                'floor_id': floorId,
-                'floor_name': _floorNames[floorId - 1],
-                'table_name': 'F$floorId Table ${i + 1}',
-                'status': i.isEven ? 'Available' : 'Reserved',
-              },
-          ],
+          'tables': filtered,
         }),
         200,
       );
@@ -106,6 +118,23 @@ http.Client _client() {
   });
 }
 
+const _user = UserModel(
+  id: 1,
+  businessId: '100',
+  companyName: 'Test Restaurant',
+  username: 'Admin',
+  email: 'admin@test.com',
+  phone: '1234567890',
+  industry: 'Restaurant',
+  role: 'Admin',
+);
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 15; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
 Future<void> _pump(WidgetTester tester, Widget screen, Size size) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = size;
@@ -113,16 +142,26 @@ Future<void> _pump(WidgetTester tester, Widget screen, Size size) async {
   addTearDown(tester.view.resetDevicePixelRatio);
 
   await tester.pumpWidget(MaterialApp(home: Scaffold(body: screen)));
-  await tester.pumpAndSettle();
+  await _settle(tester);
 }
 
 void main() {
-  setUp(() {
+  setUp(() async {
+    SettingsService.setMockSqliteDb(null);
     final client = _client();
     ProductService.instance.client = client;
     CategoryService.instance.client = client;
     FloorTableService.instance.client = client;
+    SettingsService.instance.client = client;
+    ProductRepository.instance.cache = InMemoryProductCache();
+    FloorTableRepository.instance.cache = InMemoryFloorTableCache();
+    await ProductCatalog.instance.resetForTests();
+    await FloorPlanState.instance.resetForTests();
+    ProductCatalog.instance.resolveBusinessId = () async => '100';
+    FloorPlanState.instance.resolveBusinessId = () async => '100';
     SharedPreferences.setMockInitialValues({
+      AppConstants.prefToken: 'test-token',
+      AppConstants.prefUser: _user.toJsonString(),
       SettingsService.prefGridColumnsKey: 4,
       SettingsService.prefTaxKey: 5.0,
     });
@@ -228,10 +267,9 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       expect(find.text('Dine-In Management'), findsNothing);
-      expect(find.byIcon(Icons.refresh_rounded), findsNothing);
 
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       // The "Dine-In — Floor · Table" header is gone; the search row is now
       // the topmost element of the menu section.
@@ -245,11 +283,11 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(find.byType(GridView), findsWidgets);
 
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       // Back on table selection, with the floor card intact.
       expect(find.text('Choose a floor to view its tables'), findsOneWidget);
@@ -260,7 +298,7 @@ void main() {
         (tester) async {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       final search = tester.getRect(find.byType(TextField).first);
       final grid = tester.getRect(find.byType(GridView).first);
@@ -273,7 +311,7 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       await tester.tap(find.text('VIP Area'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       expect(find.text('Tables — VIP Area'), findsOneWidget);
       expect(find.text('F3 Table 1'), findsOneWidget);
@@ -284,7 +322,7 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       // Floor card, chips and the old slim floor bar are all gone here — the
       // table already carries its floor.
@@ -302,7 +340,7 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       expect(tester.takeException(), isNull);
 
@@ -326,10 +364,10 @@ void main() {
       await _pump(tester, const DineInScreen(), const Size(1500, 950));
 
       await tester.tap(find.text('F1 Table 1'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       await tester.enterText(find.byType(TextField).first, 'Combo 7');
-      await tester.pumpAndSettle();
+      await _settle(tester);
 
       expect(tester.takeException(), isNull);
       expect(

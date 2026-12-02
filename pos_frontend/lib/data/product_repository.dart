@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../models/category_model.dart';
+import '../models/modifier_model.dart';
 import '../models/product_model.dart';
 import '../services/category_service.dart';
+import '../services/image_sync_service.dart';
 import '../services/product_service.dart';
 import 'product_cache.dart';
 import 'product_cache_unsupported.dart'
@@ -40,6 +42,8 @@ class SyncResult {
   final String? message;
   final List<ProductModel> products;
   final List<CategoryModel> categories;
+  final List<ModifierModel> modifiers;
+  final List<ModifierSetModel> modifierSets;
   final DateTime? syncedAt;
 
   const SyncResult._({
@@ -47,6 +51,8 @@ class SyncResult {
     this.message,
     this.products = const [],
     this.categories = const [],
+    this.modifiers = const [],
+    this.modifierSets = const [],
     this.syncedAt,
   });
 
@@ -54,10 +60,14 @@ class SyncResult {
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
+    List<ModifierModel> modifiers = const [],
+    List<ModifierSetModel> modifierSets = const [],
   }) : this._(
          success: true,
          products: products,
          categories: categories,
+         modifiers: modifiers,
+         modifierSets: modifierSets,
          syncedAt: syncedAt,
        );
 
@@ -84,15 +94,12 @@ class ProductRepository {
   /// 200 pages is 100,000 products — far past anything this POS is sold into.
   static const int _maxPages = 200;
 
-  /// Whether the server can answer "what changed since ...".
-  ///
-  /// False: `GET /api/products` takes no `updated_since`, so a Refresh pulls
-  /// the whole catalogue. The delta path below is written and ready — flipping
-  /// this once the endpoint supports the parameter is the entire change, and
-  /// no screen or ViewModel is touched by it.
+  /// Always false: every product refresh performs a complete synchronization
+  /// (full API fetch + clear old local images & SQLite cache + write latest)
+  /// so added, updated, and deleted products stay 100% consistent.
   static const bool deltaSyncEnabled = false;
 
-  /// How long any one cache operation may take before it is abandoned.
+  /// How long any one SQLite cache operation may take before it is abandoned.
   ///
   /// The cache is an optimisation, and an optimisation is never allowed to be
   /// the reason a till will not open. If local storage cannot answer inside
@@ -100,10 +107,10 @@ class ProductRepository {
   /// plugin never replies — the POS carries on as though the cache were empty
   /// and goes to the server, which is exactly what it did before this existed.
   ///
-  /// Generous rather than tight: writing 5,000 rows is real work on a slow
-  /// tablet, and cutting a healthy write short would leave the catalogue
-  /// re-downloading on every launch.
-  static const Duration _cacheBudget = Duration(seconds: 10);
+  /// Note: image downloads are NOT bounded by this short SQLite budget, because
+  /// downloading dozens or hundreds of product images over mobile/Wi-Fi uses
+  /// its own per-image timeout inside [ImageSyncService].
+  static const Duration _cacheBudget = Duration(seconds: 20);
 
   // ── Local ───────────────────────────────────────────────────
 
@@ -112,14 +119,18 @@ class ProductRepository {
   /// This is what a cold start shows first: the catalogue that was on disk when
   /// the app last closed, on screen before any request has been made.
   ///
-  /// Any other business's rows are dropped on the way past. That is where
-  /// "signed in as someone else" is enforced — not by trusting the read filter
-  /// alone, but by the previous restaurant's menu no longer being on the
-  /// device. Signing back in as the same business skips all of it and reads.
+  /// Any other business's rows (and cached images) are dropped on the way past.
+  /// Signing back in as the same business skips all of it and reads.
   Future<CachedCatalog> loadFromCache(String businessId) async {
     final read = await _guard(() async {
+      await ImageSyncService.instance.initialize();
       await cache.open();
-      await cache.retainOnly(businessId);
+      if (businessId.trim().isNotEmpty) {
+        final droppedOtherBusiness = await cache.retainOnly(businessId);
+        if (droppedOtherBusiness) {
+          await ImageSyncService.instance.clearAllImages();
+        }
+      }
       return cache.read(businessId);
     }, 'read');
     return read ?? const CachedCatalog.empty();
@@ -138,26 +149,82 @@ class ProductRepository {
   Future<ProductModel?> findCachedByScanCode(String businessId, String code) =>
       _guard<ProductModel?>(() => cache.findByScanCode(businessId, code), 'scan lookup');
 
+  /// Searches products stored locally in SQLite cache by query matching name, SKU, or barcode.
+  ///
+  /// No network or API calls, ever.
+  Future<List<ProductModel>> searchCachedProducts(
+    String businessId,
+    String query, {
+    int limit = 50,
+  }) async {
+    final results = await _guard<List<ProductModel>>(
+      () => cache.searchProducts(businessId, query, limit: limit),
+      'search products',
+    );
+    return results ?? const [];
+  }
+
   /// Whether the catalogue will survive a restart on this device.
   bool get isCachePersistent => cache.isPersistent;
 
-  /// Forgets every business's stored catalogue — see [ProductCache.clear].
-  Future<void> clearCache() => _guard(cache.clear, 'clear');
+  /// Forgets every business's stored catalogue and deletes all cached local
+  /// product images.
+  Future<void> clearCache() async {
+    await _guard(cache.clear, 'clear');
+    try {
+      await ImageSyncService.instance.clearAllImages();
+    } catch (error) {
+      debugPrint('Image cache clear failed: $error');
+    }
+  }
 
   // ── Local writes ────────────────────────────────────────────
   //
   // The write-through path. An Inventory edit already has the row the server
-  // confirmed, so the cache is corrected from it directly — re-downloading
-  // 5,000 products to learn about one price change would be absurd.
+  // confirmed, so the cache is corrected from it directly while keeping local
+  // product image storage consistent (deleting old images when updated/removed).
 
-  Future<void> saveProduct(String businessId, ProductModel product) =>
-      _guard(() => cache.upsertProducts(businessId, [product]), 'save product');
+  Future<ProductModel> saveProduct(
+    String businessId,
+    ProductModel product, {
+    String? previousLocalPath,
+    String? previousImageUrl,
+    bool syncImage = true,
+  }) async {
+    var enriched = product;
+    if (syncImage) {
+      try {
+        enriched = await ImageSyncService.instance.syncSingleProductImage(
+          product,
+          previousLocalPath: previousLocalPath,
+          previousImageUrl: previousImageUrl,
+        );
+      } catch (error) {
+        debugPrint('Single product image sync failed: $error');
+      }
+    }
+    await _guard(() => cache.upsertProducts(businessId, [enriched]), 'save product');
+    return enriched;
+  }
 
   Future<void> saveProducts(String businessId, List<ProductModel> products) =>
       _guard(() => cache.upsertProducts(businessId, products), 'save products');
 
-  Future<void> deleteProduct(String businessId, int id) =>
-      _guard(() => cache.removeProducts(businessId, [id]), 'delete product');
+  Future<void> deleteProduct(
+    String businessId,
+    int id, {
+    String? localImagePath,
+  }) async {
+    await _guard(() => cache.removeProducts(businessId, [id]), 'delete product');
+    try {
+      await ImageSyncService.instance.deleteLocalImage(
+        id,
+        extraPath: localImagePath,
+      );
+    } catch (error) {
+      debugPrint('Delete product local image failed: $error');
+    }
+  }
 
   Future<void> saveCategory(String businessId, CategoryModel category) => _guard(
     () => cache.upsertCategories(businessId, [category]),
@@ -182,6 +249,23 @@ class ProductRepository {
     }
   }, 'delete category');
 
+  Future<void> saveModifier(String businessId, ModifierModel modifier) =>
+      _guard(() => cache.upsertModifiers(businessId, [modifier]), 'save modifier');
+
+  Future<void> removeModifier(String businessId, int id) =>
+      _guard(() => cache.removeModifiers(businessId, [id]), 'delete modifier');
+
+  Future<void> saveModifierSet(String businessId, ModifierSetModel modifierSet) =>
+      _guard(
+        () => cache.upsertModifierSets(businessId, [modifierSet]),
+        'save modifier set',
+      );
+
+  Future<void> removeModifierSet(String businessId, int id) => _guard(
+    () => cache.removeModifierSets(businessId, [id]),
+    'delete modifier set',
+  );
+
   /// Runs one cache operation under [_cacheBudget], returning null if it could
   /// not be completed.
   ///
@@ -201,18 +285,24 @@ class ProductRepository {
 
   // ── Server ──────────────────────────────────────────────────
 
-  /// Pulls the catalogue from the server and writes it to the cache.
+  /// Pulls the complete latest catalogue from the server, replaces all cached
+  /// product images in local storage, and replaces the SQLite catalogue.
   ///
-  /// [since] is the moment the local copy was last known good. It is only acted
-  /// on when [deltaSyncEnabled] is true; until then every sync is a full one.
+  /// Every refresh performs a complete synchronization (never an incremental
+  /// update) so newly added, updated, and deleted products — along with their
+  /// local images — stay completely consistent with the Admin Panel.
   ///
-  /// The cache is written only after *both* halves come back clean. A refresh
-  /// that got the categories and then lost the connection must not leave a till
-  /// holding new categories against yesterday's products.
+  /// Existing SQLite rows and images are cleared and replaced ONLY after the
+  /// server responds cleanly with both categories and products, so an offline
+  /// or failed refresh never wipes a working till.
   Future<SyncResult> sync({required String businessId, DateTime? since}) async {
-    final categoryResult = await CategoryService.instance.getCategories(
+    final categoryFuture = CategoryService.instance.getCategories(
       all: true,
     );
+    final modifierBundleFuture =
+        ProductService.instance.getModifierSyncBundle(businessId: businessId);
+
+    final categoryResult = await categoryFuture;
     if (categoryResult['success'] != true) {
       return SyncResult.failure(
         categoryResult['message']?.toString() ?? 'Could not load categories.',
@@ -222,51 +312,197 @@ class ProductRepository {
         (categoryResult['categories'] as List<CategoryModel>?) ??
         const <CategoryModel>[];
 
-    final useDelta = deltaSyncEnabled && since != null;
-    final download = await _downloadProducts(
-      updatedSince: useDelta ? since : null,
-    );
+    // Always fetch the complete product list from the API (no updated_since).
+    final download = await _downloadProducts(businessId: businessId);
     if (download.error != null) return SyncResult.failure(download.error!);
+
+    final modifierBundle = await modifierBundleFuture;
+    final modifiers = modifierBundle?.modifiers ?? const <ModifierModel>[];
+    final modifierSets = modifierBundle?.modifierSets ?? const <ModifierSetModel>[];
+
+    // Deduplicate by product id (preserving latest entry) so malformed
+    // pagination can never create duplicate SQLite rows or duplicate images.
+    final uniqueById = <int, ProductModel>{};
+    for (final product in download.products) {
+      uniqueById[product.id] = product;
+    }
+    final uniqueProducts = uniqueById.values.toList(growable: false);
 
     final syncedAt = DateTime.now();
 
-    if (useDelta) {
-      // Only the rows the server reported as changed are written; everything
-      // else on disk is left alone. The catalogue that comes back is the merged
-      // one, so the ViewModel is handed the same shape either way.
-      final merged = await _guard(() async {
-        await cache.upsertProducts(
-          businessId,
-          download.products,
-          syncedAt: syncedAt,
-        );
-        return cache.read(businessId);
-      }, 'delta write');
+    // Complete image synchronization:
+    List<ProductModel> enriched;
+    try {
+      enriched = await ImageSyncService.instance.replaceAllImages(uniqueProducts);
+    } catch (error) {
+      debugPrint('Product image sync failed: $error');
+      enriched = uniqueProducts;
+    }
 
-      return SyncResult.success(
-        // A delta the cache could not merge is not a failed refresh — the
-        // changed products are still in hand, and the till shows them. What is
-        // lost is the copy on disk, which the next full sync rebuilds.
-        products: merged?.products ?? download.products,
+    // Complete SQLite synchronization:
+    final wrote = await _guard(() async {
+      await cache.replaceCatalog(
+        businessId: businessId,
+        products: enriched,
         categories: categories,
+        modifiers: modifiers,
+        modifierSets: modifierSets,
+        syncedAt: syncedAt,
+      );
+      return true;
+    }, 'write');
+
+    // Confirm synchronization to the backend ONLY after both API downloads AND SQLite succeed.
+    if (wrote == true) {
+      await ProductService.instance.acknowledgeSync(businessId: businessId);
+    }
+
+    return SyncResult.success(
+      products: enriched,
+      categories: categories,
+      modifiers: modifiers,
+      modifierSets: modifierSets,
+      syncedAt: syncedAt,
+    );
+  }
+
+  /// Incremental delta synchronization for an already-seeded terminal.
+  ///
+  /// Fetches ONLY newly added, modified, and deleted products pending for this
+  /// terminal (`GET /api/products/sync-delta?terminal_id=<id>`), downloads or
+  /// removes ONLY the corresponding changed/deleted product images in Android
+  /// storage, applies only the upserts/deletes to SQLite, and acknowledges ONLY
+  /// the synced product IDs for this terminal once SQLite succeeds.
+  ///
+  /// Automatically falls back to full [sync] if the local SQLite cache is empty
+  /// or if the backend endpoint is unavailable (404).
+  Future<SyncResult> syncDelta({required String businessId}) async {
+    final existing = await loadFromCache(businessId);
+    if (existing.isEmpty) {
+      return sync(businessId: businessId);
+    }
+
+    final delta = await ProductService.instance.fetchSyncDelta(businessId: businessId);
+    if (delta.unsupported) {
+      return sync(businessId: businessId);
+    }
+    if (!delta.success) {
+      return SyncResult.failure(
+        delta.error ?? 'Could not synchronize product updates.',
+      );
+    }
+
+    final syncedAt = DateTime.now();
+
+    // Nothing changed for this terminal — zero SQLite writes, zero image downloads.
+    if (!delta.hasChanges) {
+      return SyncResult.success(
+        products: existing.products,
+        categories: existing.categories,
+        modifiers: existing.modifiers,
+        modifierSets: existing.modifierSets,
         syncedAt: syncedAt,
       );
     }
 
-    await _guard(
-      () => cache.replaceCatalog(
-        businessId: businessId,
-        products: download.products,
-        categories: categories,
-        syncedAt: syncedAt,
-      ),
-      'write',
+    // Deduplicate upserted products by id.
+    final uniqueUpsertsById = <int, ProductModel>{};
+    for (final product in delta.upsertedProducts) {
+      uniqueUpsertsById[product.id] = product;
+    }
+    final uniqueUpserts = uniqueUpsertsById.values.toList(growable: false);
+
+    final existingById = {for (final p in existing.products) p.id: p};
+
+    // Sync ONLY images for added/updated/deleted products (unchanged product
+    // images are never re-downloaded or touched).
+    List<ProductModel> enrichedUpserts;
+    try {
+      enrichedUpserts = await ImageSyncService.instance.syncDeltaImages(
+        upsertedProducts: uniqueUpserts,
+        deletedProductIds: delta.deletedProductIds,
+        existingById: existingById,
+      );
+    } catch (error) {
+      debugPrint('Delta product image sync failed: $error');
+      enrichedUpserts = uniqueUpserts;
+    }
+
+    // Apply ONLY upserts and deletes into local SQLite, then read back the
+    // consistent catalogue.
+    final merged = await _guard<CachedCatalog>(() async {
+      if (enrichedUpserts.isNotEmpty) {
+        await cache.upsertProducts(
+          businessId,
+          enrichedUpserts,
+          syncedAt: syncedAt,
+        );
+      }
+      if (delta.deletedProductIds.isNotEmpty) {
+        await cache.removeProducts(businessId, delta.deletedProductIds);
+      }
+      if (delta.categories.isNotEmpty) {
+        await cache.upsertCategories(businessId, delta.categories);
+      }
+      if (delta.upsertedModifiers.isNotEmpty) {
+        await cache.upsertModifiers(businessId, delta.upsertedModifiers);
+      }
+      if (delta.deletedModifierIds.isNotEmpty) {
+        await cache.removeModifiers(businessId, delta.deletedModifierIds);
+      }
+      if (delta.upsertedModifierSets.isNotEmpty) {
+        await cache.upsertModifierSets(businessId, delta.upsertedModifierSets);
+      }
+      if (delta.deletedModifierSetIds.isNotEmpty) {
+        await cache.removeModifierSets(businessId, delta.deletedModifierSetIds);
+      }
+      return cache.read(businessId);
+    }, 'delta write');
+
+    if (merged == null) {
+      return const SyncResult.failure(
+        'Could not update local product database. Please try again.',
+      );
+    }
+
+    // Confirm ONLY the synced entity IDs (at or before server snapshot time)
+    // for THIS terminal once SQLite update has succeeded.
+    await ProductService.instance.acknowledgeSync(
+      productIds: delta.syncedProductIds,
+      modifierIds: delta.syncedModifierIds,
+      modifierSetIds: delta.syncedModifierSetIds,
+      syncedBefore: delta.serverTime,
+      businessId: businessId,
     );
 
     return SyncResult.success(
-      products: download.products,
-      categories: categories,
+      products: merged.products,
+      categories: merged.categories.isNotEmpty
+          ? merged.categories
+          : (delta.categories.isNotEmpty ? delta.categories : existing.categories),
+      modifiers: merged.modifiers,
+      modifierSets: merged.modifierSets,
       syncedAt: syncedAt,
+    );
+  }
+
+  /// Direct update of stock quantities in local cache without a full network sync.
+  Future<void> updateStockDirect(
+    String businessId,
+    int productId,
+    int? stock,
+    String stockStatus, {
+    bool? trackStock,
+  }) async {
+    await _guard(
+      () => cache.updateStockDirect(
+        businessId,
+        productId,
+        stock,
+        stockStatus,
+        trackStock: trackStock,
+      ),
+      'updateStockDirect',
     );
   }
 
@@ -276,7 +512,7 @@ class ProductRepository {
   /// which quietly meant a 5,000-product shop had 4,900 items that could not be
   /// found in Quick Sale at all. Paging to the end is what makes the local
   /// catalogue the complete one.
-  Future<_Download> _downloadProducts({DateTime? updatedSince}) async {
+  Future<_Download> _downloadProducts({String? businessId, DateTime? updatedSince}) async {
     final products = <ProductModel>[];
 
     for (var page = 1; page <= _maxPages; page++) {
@@ -284,6 +520,7 @@ class ProductRepository {
         page: page,
         limit: _pageSize,
         updatedSince: updatedSince,
+        businessId: businessId,
       );
 
       if (result['success'] != true) {

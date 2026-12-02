@@ -8,6 +8,13 @@
  */
 
 const db = require('../config/db');
+const { emitToBusiness } = require('../socket');
+const { cleanupDeletedTerminal } = require('../utils/productSyncTracker');
+
+function resolveBusinessId(req) {
+  const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
+  return b ? String(b).trim() : null;
+}
 
 const TERMINAL_TYPES = ['Primary', 'Sub'];
 const STATUSES = ['Active', 'Inactive'];
@@ -64,7 +71,10 @@ function duplicateMessage(error) {
 // ─────────────────────────────────────────
 async function getTerminals(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { status, type } = req.query;
 
     const clauses = ['t.business_id = ?'];
@@ -81,7 +91,7 @@ async function getTerminals(req, res) {
 
     const [terminals] = await db.execute(
       `SELECT t.id, t.business_id, t.terminal_name, t.terminal_code,
-              t.terminal_type, t.status, t.created_by, t.created_at, t.updated_at,
+              t.terminal_type, t.status, t.print_receipt, t.created_by, t.created_at, t.updated_at,
               u.username AS created_by_username
          FROM terminals t
          LEFT JOIN users u ON u.id = t.created_by
@@ -102,8 +112,12 @@ async function getTerminals(req, res) {
 // ─────────────────────────────────────────
 async function addTerminal(req, res) {
   try {
-    const { business_id, id: userId } = req.user;
-    const { terminal_name, terminal_code, terminal_type, status } = req.body;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const userId = req.user?.id || null;
+    const { terminal_name, terminal_code, terminal_type, status, print_receipt } = req.body;
 
     const validationError = validateTerminalInput(req.body);
     if (validationError) {
@@ -113,6 +127,7 @@ async function addTerminal(req, res) {
     const name = String(terminal_name).trim();
     const code = normalizeCode(terminal_code);
     const terminalStatus = status || 'Active';
+    const printReceipt = print_receipt === false || print_receipt === 0 ? 0 : 1;
 
     const [duplicateCode] = await db.execute(
       'SELECT id FROM terminals WHERE business_id = ? AND terminal_code = ?',
@@ -142,9 +157,9 @@ async function addTerminal(req, res) {
 
     const [result] = await db.execute(
       `INSERT INTO terminals
-         (business_id, terminal_name, terminal_code, terminal_type, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [business_id, name, code, terminal_type, terminalStatus, userId]
+         (business_id, terminal_name, terminal_code, terminal_type, status, print_receipt, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [business_id, name, code, terminal_type, terminalStatus, printReceipt, userId]
     );
 
     const [created] = await db.execute('SELECT * FROM terminals WHERE id = ?', [
@@ -170,9 +185,12 @@ async function addTerminal(req, res) {
 // ─────────────────────────────────────────
 async function updateTerminal(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
-    const { terminal_name, terminal_code, terminal_type, status } = req.body;
+    const { terminal_name, terminal_code, terminal_type, status, print_receipt } = req.body;
 
     const validationError = validateTerminalInput(req.body);
     if (validationError) {
@@ -190,6 +208,9 @@ async function updateTerminal(req, res) {
     const name = String(terminal_name).trim();
     const code = normalizeCode(terminal_code);
     const terminalStatus = status || existing[0].status;
+    const printReceipt = print_receipt === false || print_receipt === 0 ? 0
+      : print_receipt === true || print_receipt === 1 ? 1
+        : existing[0].print_receipt;
 
     const [duplicateCode] = await db.execute(
       'SELECT id FROM terminals WHERE business_id = ? AND terminal_code = ? AND id != ?',
@@ -218,9 +239,9 @@ async function updateTerminal(req, res) {
 
     await db.execute(
       `UPDATE terminals
-          SET terminal_name = ?, terminal_code = ?, terminal_type = ?, status = ?
+          SET terminal_name = ?, terminal_code = ?, terminal_type = ?, status = ?, print_receipt = ?
         WHERE id = ? AND business_id = ?`,
-      [name, code, terminal_type, terminalStatus, id, business_id]
+      [name, code, terminal_type, terminalStatus, printReceipt, id, business_id]
     );
 
     const [updated] = await db.execute('SELECT * FROM terminals WHERE id = ?', [id]);
@@ -244,7 +265,10 @@ async function updateTerminal(req, res) {
 // ─────────────────────────────────────────
 async function updateTerminalStatus(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
     const { status } = req.body;
 
@@ -282,33 +306,122 @@ async function updateTerminalStatus(req, res) {
 }
 
 // ─────────────────────────────────────────
-// DELETE /api/terminals/:id
+// PATCH /api/terminals/:id/print-receipt
 // ─────────────────────────────────────────
-async function deleteTerminal(req, res) {
+/**
+ * Toggles the `print_receipt` flag for a terminal. Only a Primary Terminal
+ * operator can call this — enforced by `requireAdmin` at the route level.
+ *
+ * Emits `terminal.updated` so every connected POS device updates its cached
+ * terminal list without needing a manual page refresh.
+ */
+async function updateTerminalPrintReceipt(req, res) {
   try {
-    const { business_id } = req.user;
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
     const { id } = req.params;
+    const { print_receipt } = req.body;
+
+    if (typeof print_receipt === 'undefined' || (print_receipt !== true && print_receipt !== false && print_receipt !== 0 && print_receipt !== 1)) {
+      return res.status(400).json({
+        success: false,
+        message: 'print_receipt must be true or false.',
+      });
+    }
+
+    const printReceiptVal = print_receipt === true || print_receipt === 1 ? 1 : 0;
 
     const [existing] = await db.execute(
-      'SELECT id FROM terminals WHERE id = ? AND business_id = ?',
+      'SELECT id, business_id, terminal_name, terminal_type FROM terminals WHERE id = ? AND business_id = ?',
       [id, business_id]
     );
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Terminal not found.' });
     }
 
-    await db.execute('DELETE FROM terminals WHERE id = ? AND business_id = ?', [
+    await db.execute(
+      'UPDATE terminals SET print_receipt = ? WHERE id = ? AND business_id = ?',
+      [printReceiptVal, id, business_id]
+    );
+
+    const [updated] = await db.execute('SELECT * FROM terminals WHERE id = ?', [id]);
+    const terminal = updated[0];
+
+    // Broadcast so connected POS devices pick up the change without a refresh.
+    try {
+      emitToBusiness(business_id, 'terminal.updated', {
+        id: terminal.id,
+        terminal_name: terminal.terminal_name,
+        terminal_type: terminal.terminal_type,
+        print_receipt: terminal.print_receipt === 1,
+        business_id: terminal.business_id,
+      });
+    } catch (emitErr) {
+      console.warn('terminal.updated broadcast failed (non-fatal):', emitErr.message);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Receipt printing ${printReceiptVal ? 'enabled' : 'disabled'} for ${terminal.terminal_name}.`,
+      terminal,
+    });
+  } catch (error) {
+    console.error('updateTerminalPrintReceipt error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ─────────────────────────────────────────
+// DELETE /api/terminals/:id
+// ─────────────────────────────────────────
+async function deleteTerminal(req, res) {
+  let conn;
+  try {
+    const business_id = resolveBusinessId(req);
+    if (!business_id) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+    const { id } = req.params;
+
+      conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [existing] = await conn.execute(
+      'SELECT id FROM terminals WHERE id = ? AND business_id = ? FOR UPDATE',
+      [id, business_id]
+    );
+    if (existing.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Terminal not found.' });
+    }
+
+      // Remove all pending product synchronization records for this terminal
+      // inside the same transaction as deleting the terminal.
+      await cleanupDeletedTerminal(id, business_id, conn);
+
+    await conn.execute('DELETE FROM terminals WHERE id = ? AND business_id = ?', [
       id,
       business_id,
     ]);
+
+    await conn.commit();
 
     return res.status(200).json({
       success: true,
       message: 'Terminal deleted successfully.',
     });
   } catch (error) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) { }
+    }
     console.error('deleteTerminal error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
   }
 }
 
@@ -317,5 +430,6 @@ module.exports = {
   addTerminal,
   updateTerminal,
   updateTerminalStatus,
+  updateTerminalPrintReceipt,
   deleteTerminal,
 };

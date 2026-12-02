@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reports · Admin Panel</title>
+  <link rel="stylesheet" href="css/portal.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside id="sidebar-root"></aside>
+
+    <main class="main">
+      <div class="page-head">
+        <div>
+          <h2>Business Reports</h2>
+          <p>Generate, analyze, and export sales, product, category, and hourly performance reports.</p>
+        </div>
+      </div>
+
+      <!-- Report Navigation Tabs -->
+      <div class="rep-nav-strip" id="report-nav-strip" role="tablist" aria-label="Reports">
+        <button type="button" class="rep-nav-pill active" data-report-tab="today">Today's Report</button>
+        <button type="button" class="rep-nav-pill" data-report-tab="products">Product Report</button>
+        <button type="button" class="rep-nav-pill" data-report-tab="category">Category Report</button>
+        <button type="button" class="rep-nav-pill" data-report-tab="hourly">Hourly Report</button>
+        <button type="button" class="rep-nav-pill" data-report-tab="product-modifiers">Product with Modifier Report</button>
+      </div>
+
+      <!-- Filter & Report Selection Bar -->
+      <div class="sales-filter-card" style="margin-bottom: 20px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+          <div class="sales-filter-title" style="margin: 0;">
+            <span>📊</span>
+            <span>Select Report &amp; Date Filter</span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-secondary" id="btn-print-receipt" style="display: none; align-items: center; gap: 6px; font-weight: 700;">
+              <span>🖨️</span> Print Receipt
+            </button>
+            <button type="button" class="btn btn-primary" id="btn-download-pdf" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700; background: #10b981; border-color: #10b981;">
+              <span>📥</span> Download PDF
+            </button>
+          </div>
+        </div>
+
+        <div class="sales-filter-row" style="align-items: flex-end;">
+          <div class="sales-filter-group" style="min-width: 240px;">
+            <label for="report-type-select">Report Type</label>
+            <select id="report-type-select" style="font-weight: 700; color: #1e293b;">
+              <option value="today">Today's Report</option>
+              <option value="products">Product Report</option>
+              <option value="category">Category Report</option>
+              <option value="hourly">Hourly Report</option>
+              <option value="product-modifiers">Product with Modifier Report</option>
+            </select>
+          </div>
+
+          <div class="sales-filter-group" id="group-quick-range" style="min-width: 140px;">
+            <label for="date-preset-select">Quick Range</label>
+            <select id="date-preset-select">
+              <option value="today">Today</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="last7">Last 7 Days</option>
+              <option value="thisMonth">This Month</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+
+          <div class="sales-filter-group" id="group-start-date" style="min-width: 145px;">
+            <label for="filter-start-date">Start Date</label>
+            <input type="date" id="filter-start-date" />
+          </div>
+
+          <div class="sales-filter-group" id="group-end-date" style="min-width: 145px;">
+            <label for="filter-end-date">End Date</label>
+            <input type="date" id="filter-end-date" />
+          </div>
+
+          <div class="sales-filter-group" id="group-single-date" style="min-width: 175px; display: none;">
+            <label for="filter-single-date">Report Date</label>
+            <input type="date" id="filter-single-date" />
+          </div>
+
+          <div class="sales-filter-actions">
+            <button type="button" class="btn btn-primary" id="btn-apply-report">View Report</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Report View-Only Screen Container -->
+      <div id="report-content-container">
+        <!-- Rendered dynamically by reports.js -->
+        <div class="state">
+          <span class="emoji">⏳</span>
+          <p>Loading report data…</p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Local vendor scripts for offline PDF generation -->
+  <script src="js/vendor/jspdf.umd.min.js"></script>
+  <script src="js/vendor/jspdf.plugin.autotable.min.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/reports.js"></script>
+</body>
+</html>

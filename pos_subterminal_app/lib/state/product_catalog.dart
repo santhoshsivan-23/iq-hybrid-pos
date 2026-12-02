@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -6,41 +7,15 @@ import '../data/product_cache.dart';
 import '../data/product_repository.dart';
 import '../models/models.dart';
 import '../services/auth_service.dart';
+import '../services/image_sync_service.dart';
+import '../services/pos_service.dart';
+import '../utils/serving_schedule_helper.dart';
 
-// ══════════════════════════════════════════════════════
-//  PRODUCT CATALOGUE  —  the shared product state
-//
-//                    Quick Sale ──┐
-//                                 ├──▶ ProductCatalog ──▶ ProductRepository
-//                    Dining ──────┘         │                     │
-//                                           │              Local Product DB
-//                                    notifyListeners
-//
-//  One catalogue for the whole handset, loaded once. Every order composer —
-//  whichever table opened it, and every quick sale — reads from this and none
-//  of them talks to the product API. That is what makes a waiter working eight
-//  tables in a row cost one download instead of eight.
-//
-//  The split with the database underneath is deliberate. The database is where
-//  the catalogue *lives* — it survives the app closing, and a handset that
-//  loses signal between courses still has a menu. This is what the app is
-//  *using*, and the notification that it changed.
-// ══════════════════════════════════════════════════════
-
-/// The pseudo-category meaning "no category filter". A filter value, not a
-/// category anyone created — hence an id of null rather than a magic number.
 const int? kAllCategories = null;
 
 enum ProductCatalogStatus {
-  /// Nothing has asked for it yet.
   idle,
-
-  /// A first load is in flight — the cache read, or the download that follows
-  /// when the cache turns out to be empty.
   loading,
-
-  /// There are products to show. Not the same as "fresh": a catalogue read off
-  /// disk at start-up is ready before the server has been spoken to at all.
   ready,
 }
 
@@ -48,124 +23,147 @@ class ProductCatalog extends ChangeNotifier {
   ProductCatalog._();
   static final ProductCatalog instance = ProductCatalog._();
 
-  /// Overridable for tests.
   @visibleForTesting
   ProductRepository repository = ProductRepository.instance;
 
-  /// How the catalogue learns which restaurant it belongs to.
-  ///
-  /// Overridable so a test can name a business without standing up a signed-in
-  /// session. An empty string is a valid key — it is what a handset that has
-  /// not signed in yet caches under, and it keeps that state from colliding
-  /// with any real business.
   @visibleForTesting
   Future<String> Function() resolveBusinessId = () async {
     try {
       final user = await AuthService.instance.getStoredUser();
       return user?.businessId.trim() ?? '';
     } catch (_) {
-      // Unreadable storage is not a reason to refuse to load a menu. The empty
-      // key is its own bucket, so nothing cached under it can be mistaken for a
-      // real business's catalogue.
       return '';
     }
   };
 
-  // ── State ───────────────────────────────────────────────────
+  @visibleForTesting
+  DateTime Function() clock = () => DateTime.now();
 
-  /// The business whose catalogue is currently loaded.
   String _businessId = '';
-
   List<ProductModel> _products = const [];
+  List<ProductModel> _menu = const [];
   List<CategoryModel> _categories = const [];
+  List<ModifierModel> _modifiers = const [];
+  List<ModifierSetModel> _modifierSets = const [];
+  Map<int, ModifierModel> _modifiersById = const {};
+  Map<int, List<ResolvedModifierSet>> _modifierSetsByProductId = const {};
+  bool _hasModifierCatalogData = false;
   Map<int, ProductModel> _byId = const {};
-
-  /// Lowercased search text per entry of [_products], in the same order.
   List<String> _haystacks = const [];
+  bool _hasScheduledProducts = false;
+
+  String? _menuEvalKey;
+  List<ProductModel> _evaluatedMenu = const [];
+  List<String> _evaluatedHaystacks = const [];
 
   ProductCatalogStatus _status = ProductCatalogStatus.idle;
   bool _isRefreshing = false;
   String? _lastError;
   DateTime? _lastSyncedAt;
 
-  /// The in-flight first load, so two screens opening at once share one.
   Future<void>? _initialLoad;
-
-  /// A stored catalogue being erased in the background. See [clear].
+  bool _insideInitialLoad = false;
   Future<void>? _pendingWipe;
 
-  // ── Reads ───────────────────────────────────────────────────
-
-  /// Everything cached. The API is asked for Active products only, so this is
-  /// already the sellable menu — an Inactive item never reaches the handset.
   List<ProductModel> get products => _products;
-
+  List<ProductModel> get menuProducts => _resolveAvailableMenu().menu;
   List<CategoryModel> get categories => _categories;
-
+  List<ModifierModel> get modifiers => _modifiers;
+  List<ModifierSetModel> get modifierSets => _modifierSets;
   ProductCatalogStatus get status => _status;
 
-  /// Whether there is nothing to draw yet.
-  ///
-  /// The only state that earns a spinner. A refresh over an existing catalogue
-  /// is not one — the products stay on screen while it runs.
   bool get isInitialLoading =>
       _status != ProductCatalogStatus.ready && _products.isEmpty;
 
-  /// Whether a sync is running. Drives the Refresh button's disabled and
-  /// spinning state.
   bool get isRefreshing => _isRefreshing;
-
-  /// Why the last sync failed, if it did. Cleared by the next success.
   String? get lastError => _lastError;
-
-  /// When the server was last read successfully — restored from the cache on a
-  /// cold start. Null means never, on this device.
   DateTime? get lastSyncedAt => _lastSyncedAt;
 
   ProductModel? productById(int id) => _byId[id];
-
-  /// The business whose catalogue is loaded. Empty before the first load.
+  ProductModel? findById(int id) => _byId[id];
   String get businessId => _businessId;
 
-  // ── Loading ─────────────────────────────────────────────────
+  /// Active ordered Modifier Sets + their active Modifiers for [product].
+  List<ResolvedModifierSet> getModifierSetsForProduct(ProductModel product) {
+    if (_hasModifierCatalogData) {
+      return _modifierSetsByProductId[product.id] ?? const [];
+    }
+    final fromMap = _modifierSetsByProductId[product.id];
+    if (fromMap != null && fromMap.isNotEmpty) {
+      return fromMap;
+    }
+    if (product.modifierSets.isEmpty) return const [];
+    return product.modifierSets
+        .where((s) => s.isActive)
+        .map((s) {
+          final activeMods =
+              s.inlineModifiers.where((m) => m.isActive).toList();
+          return ResolvedModifierSet(modifierSet: s, modifiers: activeMods);
+        })
+        .where((r) => r.modifiers.isNotEmpty)
+        .toList(growable: false);
+  }
 
-  /// Makes sure there is a catalogue, without insisting it is a fresh one.
-  ///
-  /// Called every time an order composer opens. What it does on the second and
-  /// later calls is the point of this whole file: nothing.
-  ///
-  ///     already loaded ──▶ return, no request
-  ///     cache has rows ──▶ publish them, no request
-  ///     cache is empty ──▶ download, store, publish
+  bool hasCustomizationsForProduct(ProductModel product) {
+    if (product.isCombo) return true;
+    if (getModifierSetsForProduct(product).isNotEmpty) return true;
+    return product.isModifier && product.modifiers.isNotEmpty;
+  }
+
   Future<void> ensureLoaded() {
     if (_status == ProductCatalogStatus.ready) return Future.value();
     return _initialLoad ??= _load();
   }
 
   Future<void> _load() async {
+    _insideInitialLoad = true;
     _status = ProductCatalogStatus.loading;
     notifyListeners();
 
     try {
-      // A sign-out may still be erasing the previous business's catalogue.
-      // Wait it out rather than racing it.
       await _pendingWipe;
-
       _businessId = await resolveBusinessId();
 
-      // Same business as last time → what is on disk is theirs, and this reads
-      // it. A different one → `loadFromCache` has already dropped the previous
-      // restaurant's rows on the way past, so this comes back empty and the
-      // sync below fetches the new business's menu instead.
       final cached = await repository.loadFromCache(_businessId);
-
       if (cached.isNotEmpty) {
-        // The restart case: on screen from disk, with no request made and none
-        // waited for. Refreshing from here is the waiter's decision, not a cost
-        // the app imposes on every launch.
+        final reconciled = <ProductModel>[];
+        final toUpdateInDb = <ProductModel>[];
+
+        for (final product in cached.products) {
+          var effectivePath = product.localImagePath;
+          final remoteUrl = product.imageUrl ?? product.resolvedImageUrl;
+
+          if (effectivePath == null ||
+              effectivePath.isEmpty ||
+              !File(effectivePath).existsSync()) {
+            final diskPath =
+                ImageSyncService.getCachedLocalPath(product.id, remoteUrl);
+            if (diskPath != null &&
+                diskPath.isNotEmpty &&
+                File(diskPath).existsSync()) {
+              effectivePath = diskPath;
+              final fixed = product.copyWith(localImagePath: effectivePath);
+              reconciled.add(fixed);
+              toUpdateInDb.add(fixed);
+              continue;
+            }
+          }
+          reconciled.add(
+            effectivePath != product.localImagePath
+                ? product.copyWith(localImagePath: effectivePath)
+                : product,
+          );
+        }
+
+        if (toUpdateInDb.isNotEmpty) {
+          unawaited(repository.saveProducts(_businessId, toUpdateInDb));
+        }
+
         _publish(
-          products: cached.products,
+          products: reconciled,
           categories: cached.categories,
+          modifiers: cached.modifiers,
+          modifierSets: cached.modifierSets,
           syncedAt: cached.syncedAt,
         );
         _status = ProductCatalogStatus.ready;
@@ -173,52 +171,248 @@ class ProductCatalog extends ChangeNotifier {
         return;
       }
 
-      // Nothing stored — first run on this handset, or straight after a
-      // sign-out.
       await _sync();
     } finally {
+      _insideInitialLoad = false;
       _initialLoad = null;
     }
   }
 
-  /// Forces a server read: the Refresh button.
-  ///
-  /// Returns whether it worked, so the caller can say so. Returns false
-  /// immediately if a sync is already running — two taps must not become two
-  /// downloads of 5,000 products over a restaurant's wifi.
-  Future<bool> refresh() async {
+  Future<bool> refresh({bool forceFull = false}) async {
     if (_isRefreshing) return false;
-    return _sync();
+    return _sync(forceFull: forceFull);
   }
 
-  Future<bool> _sync() async {
+  Future<bool> syncPendingUpdates() => refresh(forceFull: false);
+
+  Future<bool> syncUpdatedProduct(int productId) =>
+      syncUpdatedProducts([productId]);
+
+  /// Synchronizes specific updated products OR incremental modifier/modifier-set
+  /// deltas without re-fetching unrelated items.
+  Future<bool> syncUpdatedProducts(
+    List<int>? productIds, {
+    List<int>? modifierIds,
+    List<int>? modifierSetIds,
+    bool syncModifiersToo = false,
+  }) async {
+    _businessId = await resolveBusinessId();
+    final bizId = _businessId;
+
+    final hasModifierOrSetUpdates = syncModifiersToo ||
+        (modifierIds != null && modifierIds.isNotEmpty) ||
+        (modifierSetIds != null && modifierSetIds.isNotEmpty);
+
+    if (!hasModifierOrSetUpdates &&
+        productIds != null &&
+        productIds.isNotEmpty) {
+      try {
+        final updatedProducts = <ProductModel>[];
+        for (final id in productIds) {
+          final prod =
+              await PosService.instance.getProduct(id, businessId: bizId);
+          if (prod != null && prod.isActive) {
+            updatedProducts.add(prod);
+          }
+        }
+
+        if (updatedProducts.isNotEmpty) {
+          final existingById = {for (final p in _products) p.id: p};
+          List<ProductModel> enriched = updatedProducts;
+          try {
+            enriched = await ImageSyncService.instance.syncDeltaImages(
+              upsertedProducts: updatedProducts,
+              deletedProductIds: const [],
+              existingById: existingById,
+            );
+          } catch (e) {
+            debugPrint('Image sync error for updated products: $e');
+          }
+
+          await repository.saveProducts(bizId, enriched);
+
+          final cached = await repository.loadFromCache(bizId);
+          final baseProducts = cached.isNotEmpty ? cached.products : _products;
+          final baseCategories =
+              cached.isNotEmpty ? cached.categories : _categories;
+          final baseModifiers =
+              cached.isNotEmpty ? cached.modifiers : _modifiers;
+          final baseModifierSets =
+              cached.isNotEmpty ? cached.modifierSets : _modifierSets;
+
+          final reconciled = _reconcileModifierSetsFromProducts(
+            products: enriched,
+            baseModifiers: baseModifiers,
+            baseModifierSets: baseModifierSets,
+            unlinkMissingForProducts: true,
+          );
+          for (final m in reconciled.touchedModifiers) {
+            await repository.saveModifier(bizId, m);
+          }
+          for (final ms in reconciled.touchedSets) {
+            await repository.saveModifierSet(bizId, ms);
+          }
+
+          if (baseProducts.isNotEmpty) {
+            _publish(
+              products: baseProducts,
+              categories: baseCategories,
+              modifiers: reconciled.modifiers,
+              modifierSets: reconciled.modifierSets,
+              syncedAt: DateTime.now(),
+            );
+          }
+
+          await PosService.instance.acknowledgeSync(
+            productIds: productIds,
+            businessId: bizId,
+          );
+          notifyListeners();
+          return true;
+        }
+      } catch (e) {
+        debugPrint('syncUpdatedProducts failed: $e');
+      }
+    }
+
+    return syncPendingUpdates();
+  }
+
+  ({
+    List<ModifierModel> modifiers,
+    List<ModifierSetModel> modifierSets,
+    List<ModifierModel> touchedModifiers,
+    List<ModifierSetModel> touchedSets,
+  }) _reconcileModifierSetsFromProducts({
+    required List<ProductModel> products,
+    required List<ModifierModel> baseModifiers,
+    required List<ModifierSetModel> baseModifierSets,
+    bool unlinkMissingForProducts = false,
+  }) {
+    final modsById = <int, ModifierModel>{for (final m in baseModifiers) m.id: m};
+    final setsById = <int, ModifierSetModel>{
+      for (final s in baseModifierSets) s.id: s,
+    };
+    final touchedMods = <int, ModifierModel>{};
+    final touchedSets = <int, ModifierSetModel>{};
+
+    for (final product in products) {
+      final incomingSetIds = <int>{};
+      for (final incomingSet in product.modifierSets) {
+        if (incomingSet.id <= 0) continue;
+        incomingSetIds.add(incomingSet.id);
+
+        for (final inlineMod in incomingSet.inlineModifiers) {
+          if (inlineMod.id > 0) {
+            modsById[inlineMod.id] = inlineMod;
+            touchedMods[inlineMod.id] = inlineMod;
+          }
+        }
+
+        final prev = setsById[incomingSet.id];
+        final mergedProductIds = <int>{
+          ...?prev?.productIds,
+          ...incomingSet.productIds,
+          if (product.id > 0) product.id,
+        }.toList(growable: false);
+
+        final mergedModifierIds = incomingSet.modifierIds.isNotEmpty
+            ? incomingSet.modifierIds
+            : (incomingSet.inlineModifiers.isNotEmpty
+                ? incomingSet.inlineModifiers
+                    .where((m) => m.id > 0)
+                    .map((m) => m.id)
+                    .toList(growable: false)
+                : (prev?.modifierIds ?? const <int>[]));
+
+        final mergedInlineMods = incomingSet.inlineModifiers.isNotEmpty
+            ? incomingSet.inlineModifiers
+            : (prev?.inlineModifiers ?? const <ModifierModel>[]);
+
+        final updatedSet = ModifierSetModel(
+          id: incomingSet.id,
+          businessId: incomingSet.businessId ?? prev?.businessId,
+          name: incomingSet.name.isNotEmpty
+              ? incomingSet.name
+              : (prev?.name ?? ''),
+          minSelection: incomingSet.minSelection,
+          maxSelection: incomingSet.maxSelection,
+          status: incomingSet.status,
+          displayOrder: incomingSet.displayOrder,
+          productIds: List<int>.unmodifiable(mergedProductIds),
+          modifierIds: List<int>.unmodifiable(mergedModifierIds),
+          inlineModifiers: List<ModifierModel>.unmodifiable(mergedInlineMods),
+          updatedAt: incomingSet.updatedAt ?? prev?.updatedAt,
+        );
+        setsById[updatedSet.id] = updatedSet;
+        touchedSets[updatedSet.id] = updatedSet;
+      }
+
+      if (unlinkMissingForProducts && product.id > 0) {
+        for (final existing in setsById.values.toList(growable: false)) {
+          if (!existing.productIds.contains(product.id) ||
+              incomingSetIds.contains(existing.id)) {
+            continue;
+          }
+          final nextProductIds = existing.productIds
+              .where((id) => id != product.id)
+              .toList(growable: false);
+          final unlinked = ModifierSetModel(
+            id: existing.id,
+            businessId: existing.businessId,
+            name: existing.name,
+            minSelection: existing.minSelection,
+            maxSelection: existing.maxSelection,
+            status: existing.status,
+            displayOrder: existing.displayOrder,
+            productIds: List<int>.unmodifiable(nextProductIds),
+            modifierIds: existing.modifierIds,
+            inlineModifiers: existing.inlineModifiers,
+            updatedAt: existing.updatedAt,
+          );
+          setsById[unlinked.id] = unlinked;
+          touchedSets[unlinked.id] = unlinked;
+        }
+      }
+    }
+
+    return (
+      modifiers: modsById.values.toList(growable: false),
+      modifierSets: setsById.values.toList(growable: false),
+      touchedModifiers: touchedMods.values.toList(growable: false),
+      touchedSets: touchedSets.values.toList(growable: false),
+    );
+  }
+
+  Future<bool> _sync({bool forceFull = false}) async {
     _isRefreshing = true;
     _lastError = null;
     notifyListeners();
 
     try {
-      // Resolved every time rather than trusted from the last load: Refresh can
-      // be tapped on a handset that has since been signed into by someone else,
-      // and the catalogue it fetches must be stored under whoever is signed in
-      // *now*.
+      if (_initialLoad != null && !_insideInitialLoad) {
+        await _initialLoad;
+      }
+
       _businessId = await resolveBusinessId();
 
-      final result = await repository.sync(
-        businessId: _businessId,
-        since: _lastSyncedAt,
-      );
+      final hasTerminal = (PosService.instance.terminal?.id ?? 0) > 0;
+      final cached = _products.isNotEmpty
+          ? null
+          : await repository.loadFromCache(_businessId);
+      final hasStoredProducts =
+          _products.isNotEmpty || (cached?.isNotEmpty == true);
+      final useIncremental = !forceFull && hasTerminal && hasStoredProducts;
+
+      final result = useIncremental
+          ? await repository.syncDelta(businessId: _businessId)
+          : await repository.sync(
+              businessId: _businessId,
+              since: _lastSyncedAt,
+            );
 
       if (!result.success) {
-        // Everything already loaded stays exactly where it is. A handset that
-        // blanked its menu because the wifi dropped would be useless at the
-        // precise moment that is hardest to fix — mid-service, on the floor.
         _lastError = result.message ?? 'Unable to refresh products.';
-
-        // Ready even when there is nothing to show. The attempt is over, and a
-        // screen left on its spinner would be waiting for something that is
-        // never coming — the failed *first* load on a handset with an empty
-        // cache is exactly that case. An empty grid carrying [lastError] is the
-        // honest answer, and it is one a waiter can act on.
         _status = ProductCatalogStatus.ready;
         return false;
       }
@@ -226,6 +420,8 @@ class ProductCatalog extends ChangeNotifier {
       _publish(
         products: result.products,
         categories: result.categories,
+        modifiers: result.modifiers,
+        modifierSets: result.modifierSets,
         syncedAt: result.syncedAt,
       );
       _lastError = null;
@@ -237,24 +433,30 @@ class ProductCatalog extends ChangeNotifier {
     }
   }
 
-  /// Forgets the loaded catalogue, leaving the stored one alone.
-  ///
-  /// This is what signing out does. The rows on disk are stamped with the
-  /// business they belong to, so isolation is already guaranteed at the next
-  /// load — dropping them here as well would only punish the common case, where
-  /// the same restaurant's staff sign back in tomorrow and should open onto a
-  /// menu rather than a download.
+  Future<void> attachLocalImagePath(int productId, String localPath) async {
+    final existing = _byId[productId];
+    if (existing == null) return;
+    if (existing.localImagePath == localPath) return;
+
+    final updated = existing.copyWith(localImagePath: localPath);
+    final byId = {for (final p in _products) p.id: p};
+    byId[productId] = updated;
+    _publish(
+      products: byId.values.toList(growable: false),
+      categories: _categories,
+      modifiers: _modifiers,
+      modifierSets: _modifierSets,
+    );
+    notifyListeners();
+
+    unawaited(repository.saveProducts(_businessId, [updated]));
+  }
+
   void endSession() {
     _resetMemory();
     notifyListeners();
   }
 
-  /// Drops everything, in memory and on disk, for every business.
-  ///
-  /// The in-memory half happens here and now; erasing the stored copy is left
-  /// running and remembered in [_pendingWipe], which the next load waits on, so
-  /// nothing sits on a spinner while a database is emptied and no later read
-  /// races the erase.
   Future<void> clear() async {
     _pendingWipe = repository.clearCache();
     _resetMemory();
@@ -263,7 +465,13 @@ class ProductCatalog extends ChangeNotifier {
 
   void _resetMemory() {
     _products = const [];
+    _menu = const [];
     _categories = const [];
+    _modifiers = const [];
+    _modifierSets = const [];
+    _modifiersById = const {};
+    _modifierSetsByProductId = const {};
+    _hasModifierCatalogData = false;
     _byId = const {};
     _haystacks = const [];
     _businessId = '';
@@ -274,48 +482,160 @@ class ProductCatalog extends ChangeNotifier {
     _initialLoad = null;
     _filterKey = null;
     _filterResult = const [];
+    _menuEvalKey = null;
+    _evaluatedMenu = const [];
+    _evaluatedHaystacks = const [];
+    _hasScheduledProducts = false;
   }
 
   void _publish({
     required List<ProductModel> products,
     required List<CategoryModel> categories,
+    List<ModifierModel>? modifiers,
+    List<ModifierSetModel>? modifierSets,
     DateTime? syncedAt,
   }) {
-    _products = List.unmodifiable(products);
-    _categories = List.unmodifiable(categories);
+    _products = List<ProductModel>.unmodifiable(products);
+    _categories = List<CategoryModel>.unmodifiable(categories);
+    if (modifiers != null) {
+      _modifiers = List<ModifierModel>.unmodifiable(modifiers);
+    }
+    if (modifierSets != null) {
+      _modifierSets = List<ModifierSetModel>.unmodifiable(modifierSets);
+    }
+    if (modifiers != null || modifierSets != null) {
+      _hasModifierCatalogData =
+          _modifiers.isNotEmpty || _modifierSets.isNotEmpty;
+    }
+
+    _modifiersById = Map<int, ModifierModel>.unmodifiable({
+      for (final m in _modifiers) m.id: m,
+    });
+
+    final byProd = <int, List<ResolvedModifierSet>>{};
+    for (final ms in _modifierSets) {
+      if (!ms.isActive) continue;
+      final resolvedMods = <ModifierModel>[];
+      if (_modifiersById.isNotEmpty) {
+        for (final mid in ms.modifierIds) {
+          final m = _modifiersById[mid];
+          if (m != null && m.isActive) {
+            resolvedMods.add(m);
+          }
+        }
+      }
+      if (resolvedMods.isEmpty && ms.inlineModifiers.isNotEmpty) {
+        resolvedMods.addAll(ms.inlineModifiers.where((m) => m.isActive));
+      }
+      if (resolvedMods.isEmpty) continue;
+
+      final resolvedSet = ResolvedModifierSet(
+        modifierSet: ms,
+        modifiers: List<ModifierModel>.unmodifiable(resolvedMods),
+      );
+      for (final pid in ms.productIds) {
+        byProd.putIfAbsent(pid, () => <ResolvedModifierSet>[]).add(resolvedSet);
+      }
+    }
+    _modifierSetsByProductId = Map<int, List<ResolvedModifierSet>>.unmodifiable(
+      byProd.map(
+        (k, v) => MapEntry<int, List<ResolvedModifierSet>>(
+          k,
+          List<ResolvedModifierSet>.unmodifiable(v),
+        ),
+      ),
+    );
+
     _lastSyncedAt = syncedAt ?? _lastSyncedAt;
-    _haystacks = List.unmodifiable(products.map(productSearchText));
+
+    final menu = ServingScheduleHelper.sortByServingSequence(
+      products.where((p) => p.isActive),
+    );
+    _menu = List.unmodifiable(menu);
+    _haystacks = List.unmodifiable(menu.map(productSearchText));
+    _hasScheduledProducts = menu.any((p) => p.hasServingSchedule);
     _byId = Map.unmodifiable({for (final p in products) p.id: p});
 
-    // Anything memoised was computed against the catalogue this just replaced.
+    _menuEvalKey = null;
+    _evaluatedMenu = const [];
+    _evaluatedHaystacks = const [];
     _filterKey = null;
     _filterResult = const [];
   }
 
-  // ── Search and filtering ────────────────────────────────────
+  static String _minuteKey(DateTime dt) =>
+      '${dt.year}-${dt.month}-${dt.day}T${dt.hour}:${dt.minute}';
+
+  ({
+    String key,
+    List<ProductModel> menu,
+    List<String> haystacks,
+  }) _resolveAvailableMenu([DateTime? moment]) {
+    if (!_hasScheduledProducts) {
+      return (key: 'all', menu: _menu, haystacks: _haystacks);
+    }
+
+    final now = moment ?? clock();
+    final timeKey = moment != null
+        ? '${now.year}-${now.month}-${now.day}T${now.hour}:${now.minute}:${now.second}'
+        : _minuteKey(now);
+
+    if (_menuEvalKey == timeKey) {
+      return (
+        key: timeKey,
+        menu: _evaluatedMenu,
+        haystacks: _evaluatedHaystacks,
+      );
+    }
+
+    final availMenu = <ProductModel>[];
+    final availHaystacks = <String>[];
+    for (var i = 0; i < _menu.length; i++) {
+      final p = _menu[i];
+      if (!ServingScheduleHelper.isProductAvailableAt(p, now)) continue;
+      availMenu.add(p);
+      availHaystacks.add(_haystacks[i]);
+    }
+
+    _menuEvalKey = timeKey;
+    _evaluatedMenu = List.unmodifiable(availMenu);
+    _evaluatedHaystacks = List.unmodifiable(availHaystacks);
+
+    return (
+      key: timeKey,
+      menu: _evaluatedMenu,
+      haystacks: _evaluatedHaystacks,
+    );
+  }
 
   String? _filterKey;
   List<ProductModel> _filterResult = const [];
 
-  /// The products matching a category and a search box, as the grid should show
-  /// them.
-  ///
-  /// Local. This was two server queries — one per category chip, one per
-  /// debounced keystroke — so a waiter typing "chi" cost a round trip and a
-  /// 350ms wait before anything appeared. The last answer is kept, because the
-  /// composer calls this from `build` and a rebuild caused by something else
-  /// (a cart line, the keyboard opening) must not re-scan the catalogue.
-  List<ProductModel> filter({int? categoryId, String query = ''}) {
+  List<ProductModel> filter({
+    int? categoryId,
+    String? categoryName,
+    String query = '',
+    DateTime? now,
+  }) {
+    final resolved = _resolveAvailableMenu(now);
     final trimmed = query.trim().toLowerCase();
-    final key = '${categoryId ?? ''} $trimmed';
+    final key =
+        '${resolved.key}\u0000${categoryId ?? ''}\u0000${categoryName ?? ''}\u0000$trimmed';
     if (_filterKey == key) return _filterResult;
 
+    final menu = resolved.menu;
+    final haystacks = resolved.haystacks;
     final result = <ProductModel>[];
 
-    for (var i = 0; i < _products.length; i++) {
-      final product = _products[i];
+    for (var i = 0; i < menu.length; i++) {
+      final product = menu[i];
       if (categoryId != null && product.categoryId != categoryId) continue;
-      if (trimmed.isNotEmpty && !_haystacks[i].contains(trimmed)) continue;
+      if (categoryName != null &&
+          categoryName != 'All' &&
+          product.categoryName != categoryName) {
+        continue;
+      }
+      if (trimmed.isNotEmpty && !haystacks[i].contains(trimmed)) continue;
       result.add(product);
     }
 
@@ -324,17 +644,9 @@ class ProductCatalog extends ChangeNotifier {
     return _filterResult;
   }
 
-  /// Puts the catalogue back to a just-started state.
-  ///
-  /// Only for tests: this is a singleton, so without it one test's catalogue
-  /// would answer the next one's first load and no request would be made.
-  ///
-  /// Unlike [clear] this waits for the wipe to finish. A test's `setUp` runs
-  /// outside the fake clock its body runs under, so a wipe left in flight would
-  /// be a future the test can never complete — and the first load, which waits
-  /// on it, would hang rather than fetch.
   @visibleForTesting
   Future<void> resetForTests() async {
+    clock = () => DateTime.now();
     await clear();
     await _pendingWipe;
     _pendingWipe = null;

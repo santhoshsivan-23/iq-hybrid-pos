@@ -28,13 +28,15 @@ import '../constants/app_constants.dart';
 /// Terminal app builds the same key. A disagreement anywhere here reads as
 /// "this line is brand new" and reprints something the kitchen already has.
 String kitchenItemKey(int? productId, String formattedName, double price) {
-  return '${productId ?? 0}|$formattedName|${price.toStringAsFixed(2)}';
+  final cleanName = formattedName.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  return '${productId ?? 0}|$cleanName|${price.toStringAsFixed(2)}';
 }
 
 /// One line of a kitchen ticket: what to cook, or what to cancel.
 class KitchenLine {
   final String itemKey;
   final int? productId;
+  final int? categoryId;
 
   /// Name as printed, sub-lines included.
   final String productName;
@@ -45,6 +47,7 @@ class KitchenLine {
   const KitchenLine({
     required this.itemKey,
     required this.productId,
+    this.categoryId,
     required this.productName,
     required this.price,
     required this.quantity,
@@ -56,6 +59,10 @@ class KitchenLine {
     final productId = raw['product_id'] == null
         ? null
         : AppConstants.parseInt(raw['product_id']);
+    final rawCatId = raw['category_id'] == null
+        ? null
+        : AppConstants.parseInt(raw['category_id']);
+    final categoryId = (rawCatId != null && rawCatId > 0) ? rawCatId : null;
     final name = raw['product_name'] as String? ?? 'Product';
     final price = AppConstants.parseDouble(raw['price']);
 
@@ -65,6 +72,7 @@ class KitchenLine {
       // predates it so an older server cannot leave lines unkeyed.
       itemKey: raw['item_key'] as String? ?? kitchenItemKey(productId, name, price),
       productId: productId,
+      categoryId: categoryId,
       productName: name,
       price: price,
       quantity: AppConstants.parseInt(raw['quantity'], 0),
@@ -74,6 +82,7 @@ class KitchenLine {
   KitchenLine copyWithQuantity(int newQuantity) => KitchenLine(
         itemKey: itemKey,
         productId: productId,
+        categoryId: categoryId,
         productName: productName,
         price: price,
         quantity: newQuantity,
@@ -129,18 +138,42 @@ class KitchenDelta {
 /// button.
 Map<String, int> kitchenSentFromOrder(Map<String, dynamic> order) {
   final raw = order['kitchen_sent_items'];
-  if (raw is! List) return {};
-
-  final out = <String, int>{};
-  for (final entry in raw) {
-    if (entry is! Map) continue;
-    final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
-    // Keyed locally rather than by the server's hash: the cart can only build
-    // the local form, and this map is only ever read against a cart.
-    final key = kitchenItemKey(line.productId, line.productName, line.price);
-    out[key] = (out[key] ?? 0) + line.quantity;
+  if (raw is List && raw.isNotEmpty) {
+    final out = <String, int>{};
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
+      // Keyed locally rather than by the server's hash: the cart can only build
+      // the local form, and this map is only ever read against a cart.
+      final key = kitchenItemKey(line.productId, line.productName, line.price);
+      out[key] = (out[key] ?? 0) + line.quantity;
+    }
+    return out;
   }
-  return out;
+
+  // If kitchen_sent_items is not explicitly provided, but the order is already
+  // in KitchenIn or Completed status, all items in this order have already been sent to the kitchen.
+  final status = order['order_status']?.toString();
+  if (status == 'KitchenIn' || status == 'Completed') {
+    final items = order['items'];
+    if (items is List && items.isNotEmpty) {
+      final out = <String, int>{};
+      for (final entry in items) {
+        if (entry is! Map) continue;
+        final productId = entry['product_id'] == null
+            ? null
+            : AppConstants.parseInt(entry['product_id']);
+        final productName = entry['product_name'] as String? ?? 'Product';
+        final price = AppConstants.parseDouble(entry['price']);
+        final qty = AppConstants.parseInt(entry['quantity'], 0);
+        final key = kitchenItemKey(productId, productName, price);
+        out[key] = (out[key] ?? 0) + qty;
+      }
+      return out;
+    }
+  }
+
+  return {};
 }
 
 /// Whether a cart holds anything the kitchen has not been told about.

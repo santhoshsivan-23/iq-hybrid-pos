@@ -1,29 +1,52 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/business_module_service.dart';
 import '../models/category_model.dart';
+import '../models/coupon_model.dart';
 import '../models/floor_table_model.dart';
 import '../models/product_model.dart';
+import '../models/tax_model.dart';
 import '../services/barcode_cart_mixin.dart';
 import '../services/floor_table_service.dart';
+import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
+import '../widgets/apply_coupon_dialog.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
+import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
+import '../data/order_sqlite.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
 import '../services/settings_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
-import '../widgets/cart_line_total.dart';
-import '../widgets/receipt_preview_dialog.dart';
+import '../utils/order_pricing.dart';
+import '../utils/order_void_helper.dart';
 
+import '../widgets/cart_line_total.dart';
+import '../widgets/discount_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
+import '../widgets/receipt_preview_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/customer_order_section.dart';
+import '../widgets/kitchen_in_dialog.dart';
+import '../widgets/order_completed_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
+import '../widgets/smart_order_qr_dialog.dart';
+import '../widgets/tax_breakdown_dialog.dart';
+
+import '../models/modifier_model.dart';
 import '../models/product_modifier_model.dart';
 import '../models/receipt_model.dart';
+import '../widgets/modifier_selection_dialogs.dart';
+import '../widgets/table_pax_selection_dialog.dart';
 
 // ══════════════════════════════════════════════════════
 //  CART ITEM MODEL
@@ -34,46 +57,81 @@ class _DineInCartItem {
   int quantity;
   double customPrice;
   List<ProductModifierModel> selectedModifiers;
+  final List<SelectedModifierEntry> modifierEntries;
+  final List<SelectedComboItemConfig> comboSelections;
+  final bool isHistoricalSnapshot;
+  final String? historicalFormattedName;
+  final double? explicitBasePrice;
 
   _DineInCartItem({
     required this.product,
     int quantity = 1,
     double? customPrice,
     List<ProductModifierModel>? selectedModifiers,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+    this.isHistoricalSnapshot = false,
+    this.historicalFormattedName,
+    this.explicitBasePrice,
   }) : quantity = quantity,
        selectedModifiers =
            selectedModifiers ??
-           (product.isModifier ? List.from(product.modifiers) : []),
+           ((modifierEntries == null && product.isModifier)
+               ? List.from(product.modifiers)
+               : []),
+       modifierEntries = modifierEntries ?? const [],
+       comboSelections = comboSelections ?? const [],
        customPrice =
            customPrice ??
            (product.price +
-               (selectedModifiers ??
-                       (product.isModifier ? product.modifiers : []))
-                   .fold(0.0, (s, m) => s + m.price));
+               ((modifierEntries != null && modifierEntries.isNotEmpty)
+                   ? modifierEntries.fold(
+                       0.0,
+                       (s, m) => s + m.totalPerParentUnit,
+                     )
+                   : (comboSelections != null && comboSelections.isNotEmpty)
+                       ? comboSelections.fold(
+                           0.0,
+                           (s, c) => s + c.modifiersTotal,
+                         )
+                       : (selectedModifiers ??
+                               (product.isModifier ? product.modifiers : []))
+                           .fold(0.0, (s, m) => s + m.price)));
 
   double get unitPrice => customPrice;
   double get total => unitPrice * quantity;
+  double get basePrice => explicitBasePrice ?? product.price;
 
-  /// Identity used to decide whether adding a product tops up an existing line
-  /// or starts a new one.
-  ///
-  /// Product alone is not enough: the same dish with different extras is two
-  /// different things to the kitchen. Price is in the key too, so a line whose
-  /// total was manually overridden is never silently merged back into one at
-  /// the standard price. A combo's contents come from the product, so its id
-  /// already covers them.
-  String get signature => cartSignature(product, selectedModifiers, unitPrice);
+  String get signature {
+    final baseSig = cartSignatureV2(
+      product: product,
+      unitPrice: unitPrice,
+      legacyModifiers: selectedModifiers,
+      modifierEntries: modifierEntries,
+      comboSelections: comboSelections,
+    );
+    if (isHistoricalSnapshot && historicalFormattedName != null) {
+      return '$baseSig|H:$historicalFormattedName';
+    }
+    return baseSig;
+  }
 
-  /// The line's name exactly as the backend stores it and the kitchen prints
-  /// it: the dish, then its combo components as `> name` lines or its chosen
-  /// extras as `• name` lines.
-  ///
-  /// Was built inline at each call site, which is how the two of them came to
-  /// disagree in the first place. It is the identity the kitchen state is keyed
-  /// on, so one definition is not tidiness — a name built one way when the
-  /// order is saved and another way when the delta is computed makes every line
-  /// look brand new.
+  /// The line's name exactly as the backend stores it and the kitchen prints it.
   String get formattedName {
+    if (historicalFormattedName != null &&
+        historicalFormattedName!.isNotEmpty) {
+      return historicalFormattedName!;
+    }
+
+    if (modifierEntries.isNotEmpty || comboSelections.isNotEmpty) {
+      return formatOrderItemDisplayName(
+        product: product,
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
+        formatPrice: formatCurrency,
+      );
+    }
+
     if (product.isCombo && product.comboItems.isNotEmpty) {
       return '${product.name}\n'
           '${product.comboItems.map((c) => '> ${c.name}').join('\n')}';
@@ -92,19 +150,28 @@ class _DineInCartItem {
   }
 
   /// Shape the orders API expects for this line.
-  Map<String, dynamic> toOrderItem() => {
-        'product_id': product.id,
-        'product_name': formattedName,
-        'quantity': quantity,
-        'price': unitPrice,
-      };
+  Map<String, dynamic> toOrderItem() {
+    final modifiersPayload = buildOrderItemModifiersPayload(
+      isCombo: product.isCombo,
+      modifierEntries: modifierEntries,
+      selectedModifiers: selectedModifiers,
+    );
+
+    return {
+      'product_id': product.id,
+      'product_name': formattedName,
+      'product_type': product.productType,
+      'base_price': basePrice,
+      'quantity': quantity,
+      'price': unitPrice,
+      if (isHistoricalSnapshot) 'preserve_snapshot': true,
+      if (modifiersPayload != null) 'modifiers': modifiersPayload,
+      if (product.isCombo && comboSelections.isNotEmpty)
+        'combo_selections': comboSelections.map((c) => c.toOrderJson()).toList(),
+    };
+  }
 
   /// Identity the kitchen tracks this line by — see [kitchenItemKey].
-  ///
-  /// Distinct from [signature] on purpose. That one groups taps in the cart and
-  /// is built from the live modifier objects; this one has to survive a round
-  /// trip through the database, where the extras exist only as the sub-lines
-  /// inside [formattedName].
   String get kitchenKey => kitchenItemKey(product.id, formattedName, unitPrice);
 }
 
@@ -112,14 +179,74 @@ class _DineInCartItem {
 //  PER-TABLE CART STATE
 // ══════════════════════════════════════════════════════
 
+class _DineInVoidItem {
+  final int? productId;
+  final String productName;
+  final double price;
+  int quantity;
+  final List<String> modifierNames;
+  final List<String> comboItemNames;
+
+  _DineInVoidItem({
+    this.productId,
+    required this.productName,
+    required this.price,
+    required this.quantity,
+    this.modifierNames = const [],
+    this.comboItemNames = const [],
+  });
+
+  Map<String, dynamic> toJson() => {
+        'product_id': productId,
+        'product_name': productName,
+        'price': price,
+        'quantity': quantity,
+        'modifier_names': modifierNames,
+        'combo_item_names': comboItemNames,
+      };
+
+  factory _DineInVoidItem.fromJson(Map<String, dynamic> json) {
+    return _DineInVoidItem(
+      productId: json['product_id'] != null
+          ? AppConstants.parseInt(json['product_id'])
+          : null,
+      productName: json['product_name'] as String? ?? 'Product',
+      price: AppConstants.parseDouble(json['price']),
+      quantity: AppConstants.parseInt(json['quantity'], 1),
+      modifierNames: (json['modifier_names'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      comboItemNames: (json['combo_item_names'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+    );
+  }
+}
+
 class _TableCartState {
   List<_DineInCartItem> items = [];
+  final List<_DineInVoidItem> voidedItems = [];
   String discountType = 'none';
   double discountValue = 0.0;
+  List<AppliedCouponEntry> appliedCoupons = [];
+  bool serverHadCoupon = false;
+  double get subtotal => items.fold(0.0, (s, i) => s + i.total);
+  int get totalQuantity => items.fold(0, (s, i) => s + i.quantity);
   int?
   activeOrderId; // Existing KitchenIn order id for this table (null if new)
   String?
   activeOrderNumber; // Order number of that order — printed on the receipt
+  String? businessId;
+  int? customerId;
+  String? customerName;
+  String? customerPhone;
+  double? customerCredits;
+  int? customerPoints;
+  int? pax;
+
+  bool get isMovedToKitchenIn => activeOrderId != null && activeOrderId! > 0;
 
   /// Whether this cart holds changes the server has not seen.
   ///
@@ -183,12 +310,19 @@ class _DineInScreenState extends State<DineInScreen>
   List<FloorModel> _floors = [];
   FloorModel? _selectedFloor;
   List<TableModel> _tables = [];
+  bool _isFloorPlanView = false;
 
   // Currently open cart table (null = showing table grid)
   TableModel? _cartTable;
 
-  // Per-table cart state, keyed by table_id
-  final Map<int, _TableCartState> _tableCartMap = {};
+  // Temporary cart state representing only the currently opened table's order.
+  // Never retained across table switches or used as an independent source of truth.
+  _TableCartState _cartState = _TableCartState();
+
+  // Monotonic sequence & active fetch id to prevent rapid table taps or stale
+  // async responses from loading the wrong table's order.
+  int _openTableSeq = 0;
+  int? _openingTableId;
 
   // Categories & Products — the shared catalogue, not this screen's own copy.
   //
@@ -203,43 +337,221 @@ class _DineInScreenState extends State<DineInScreen>
 
   List<CategoryModel> get _categories => _catalog.categories;
 
-  // Global tax (same  // Tax from settings
+  // Global tax & active business/cart Tax Group from settings
   double _taxPercentage = 5.0;
+  TaxGroupModel? _activeTaxGroup;
+
+  // Round-Off from settings
+  bool _roundOffEnabled = true;
+  String _roundOffType = 'Round Up';
+  double _roundOffValue = 0.05;
 
   // Configurable Grid Columns (3, 4, 5, 6, 7 per row)
   int _gridColumns = 4;
+  bool _showProductImages = true;
+  bool _showPrintQrInCart = true;
+  int _qrOrderType = SettingsService.kQrOrderTypeDynamic;
 
   StreamSubscription<OrderEvent>? _orderSub;
+  StreamSubscription<Map<String, dynamic>>? _tableSub;
+  Timer? _servingScheduleTimer;
+  int? _lastScheduleMinuteKey;
+
+  int _minuteKey(DateTime dt) =>
+      dt.year * 100000000 +
+      dt.month * 1000000 +
+      dt.day * 10000 +
+      dt.hour * 100 +
+      dt.minute;
 
   @override
   void initState() {
     super.initState();
     _catalog.addListener(_onCatalogChanged);
+    SettingsService.instance.syncRevision.addListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.addListener(_onActiveTaxGroupChanged);
     // Cache-first, and a no-op once the catalogue is loaded. Arriving here from
     // Quick Sale issues no product request.
     _catalog.ensureLoaded();
+
+    // Floor plan comes from the shared FloorPlanState singleton — loaded once
+    // at login and kept in memory. This is a no-op after the first open.
+    final floorState = FloorPlanState.instance;
+    floorState.addListener(_onFloorPlanChanged);
+    floorState.ensureLoaded();
+
+    // Restore saved Dine-In table view preference (Grid vs Floor Plan)
+    SettingsService.instance.getDineInTableView().then((view) {
+      if (mounted) {
+        final isFp = view == SettingsService.kDineInViewFloorPlan;
+        if (_isFloorPlanView != isFp) {
+          setState(() => _isFloorPlanView = isFp);
+        }
+      }
+    });
+
     _fetchDineInData();
 
-    // A waiter seating a table from the handheld sets it Reserved on the
-    // server, but nothing here was watching for it — the floor plan only ever
-    // refetched on this screen's own actions, so the table stayed green on the
-    // counter until someone changed floors or reopened the screen.
+    // Live orders and table updates are forwarded into FloorPlanState
+    // by SocketService automatically. The subscriptions below handle
+    // this screen's own responsibilities (order reload for open cart).
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+    _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
+
+    _lastScheduleMinuteKey = _minuteKey(DateTime.now());
+    _servingScheduleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      final minuteKey = _minuteKey(DateTime.now());
+      if (minuteKey != _lastScheduleMinuteKey) {
+        _lastScheduleMinuteKey = minuteKey;
+        if (_catalog.products.any((p) => p.hasServingSchedule)) {
+          setState(() {});
+        }
+      }
+    });
 
     startBarcodeScanning();
   }
 
   @override
   void dispose() {
+    _servingScheduleTimer?.cancel();
     _catalog.removeListener(_onCatalogChanged);
+    FloorPlanState.instance.removeListener(_onFloorPlanChanged);
+    SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
+    SettingsService.instance.activeTaxGroupNotifier.removeListener(_onActiveTaxGroupChanged);
     stopBarcodeScanning();
     _orderSub?.cancel();
+    _tableSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  void _onSettingsSynced() {
+    _fetchDineInData();
+  }
+
+  void _onActiveTaxGroupChanged() {
+    if (!mounted) return;
+    setState(() {
+      _activeTaxGroup = SettingsService.instance.activeTaxGroupNotifier.value;
+    });
+  }
+
   void _onCatalogChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _reconcileDineInCartWithCatalog();
+    setState(() {});
+  }
+
+  void _reconcileDineInCartWithCatalog() {
+    final allMods = _catalog.modifiers;
+    final allSets = _catalog.modifierSets;
+    final items = _cartState.items;
+    for (var idx = 0; idx < items.length; idx++) {
+      final item = items[idx];
+      if (item.isHistoricalSnapshot) continue;
+      if ((_cartState.kitchenSent[item.kitchenKey] ?? 0) > 0) continue;
+      final res = reconcileCartItemWithCatalog(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        legacyModifiers: item.selectedModifiers,
+        currentCustomPrice: item.customPrice,
+        allModifiers: allMods,
+        allModifierSets: allSets,
+        productLookup: _catalog.productById,
+      );
+      if (res.changed) {
+        items[idx] = _DineInCartItem(
+          product: res.product,
+          quantity: item.quantity,
+          customPrice: res.customPrice,
+          selectedModifiers: item.selectedModifiers,
+          modifierEntries: res.modifierEntries,
+          comboSelections: res.comboSelections,
+          explicitBasePrice: res.product.price,
+        );
+      }
+    }
+  }
+
+  String? _findDineInCartModifierError() {
+    for (final item in _cartState.items) {
+      if (item.isHistoricalSnapshot) continue;
+      final sentQty = _cartState.kitchenSent[item.kitchenKey] ?? 0;
+      if (sentQty >= item.quantity) continue;
+      final err = validateCartItemModifiersAfterSync(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        getSetsForProduct: _catalog.getModifierSetsForProduct,
+      );
+      if (err != null) return err;
+    }
+    return null;
+  }
+
+  /// Repaint the floor grid when FloorPlanState notifies a table change.
+  ///
+  /// FloorPlanState.notifyListeners() is called every time a table status is
+  /// mutated — either locally (Kitchen In, Complete) or via a socket event
+  /// from another terminal, or during a manual refresh. Listening here keeps
+  /// this screen current with newly added or updated floors and tables.
+  void _onFloorPlanChanged() {
+    if (!mounted) return;
+    final floorState = FloorPlanState.instance;
+    final floors = floorState.floors;
+    FloorModel? currentFloor = _selectedFloor;
+    if (currentFloor != null) {
+      final selectedId = currentFloor.id;
+      final match = floors.where((f) => f.id == selectedId);
+      currentFloor = match.isNotEmpty
+          ? match.first
+          : (floors.isNotEmpty ? floors.first : null);
+    } else if (floors.isNotEmpty) {
+      currentFloor = floors.first;
+    }
+    final updated = currentFloor != null
+        ? floorState.tablesForFloor(currentFloor.id)
+        : <TableModel>[];
+    setState(() {
+      _floors = floors;
+      _selectedFloor = currentFloor;
+      _tables = updated;
+    });
+  }
+
+  /// Manually refreshes floors and tables from the backend.
+  ///
+  /// Fetches the latest floor/table data from the API, updates the local SQLite
+  /// cache, and updates in-memory state. FloorPlanState.notifyListeners()
+  /// then triggers _onFloorPlanChanged above to update the UI immediately.
+  Future<void> _handleRefreshFloorPlan() async {
+    final floorState = FloorPlanState.instance;
+    if (floorState.isRefreshing) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await floorState.refresh();
+    if (!mounted) return;
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Floor plan and tables updated.'
+              : floorState.lastError ??
+                    'Unable to refresh floor plan. Please try again.',
+          style: GoogleFonts.inter(color: Colors.white),
+        ),
+        backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
+        duration: Duration(seconds: ok ? 2 : 4),
+      ),
+    );
   }
 
   // ── BARCODE SCANNING ─────────────────────────────────────────
@@ -262,7 +574,7 @@ class _DineInScreenState extends State<DineInScreen>
   /// the existing line instead of adding a duplicate row.
   @override
   void addScannedProductToCart(ProductModel product) =>
-      _onProductCardTapped(product);
+      _handleProductTap(product);
 
   @override
   TextEditingController? get scanSearchController => _searchCtrl;
@@ -277,109 +589,310 @@ class _DineInScreenState extends State<DineInScreen>
   void showScanMessage(String message, {bool isError = false}) =>
       _showSnackBar(message, isError: isError);
 
-  /// Repaints the floor plan when a dine-in order lands from another terminal.
+  /// Repaint the floor plan when a dine-in order lands from another terminal.
   ///
-  /// The catalogue and the selected category are left alone: an order arriving
-  /// for table 6 must not disturb the cashier halfway through ringing table 2.
-  ///
-  /// The open cart is the one exception. When the order that just landed is for
-  /// the very table on screen, what the cashier is looking at is now out of
-  /// date — a waiter has added a round to it from a handheld — so that table's
-  /// items are reloaded. Leaving it would be worse than stale: the next save
-  /// from this screen rewrites the order from the cart, so the round the
-  /// handheld sent would be silently deleted.
+  /// FloorPlanState already mutated the in-memory table status via SocketService.
+  /// We only need to handle the open-cart reload here.
   void _onLiveOrder(OrderEvent event) {
     if (!mounted) return;
     if (!event.isDineIn) return;
 
-    final floor = _selectedFloor;
-    if (floor != null) _loadTablesForFloor(floor.id);
-
     final open = _cartTable;
     if (open != null && event.tableId == open.id) {
+      if (_cartState.hasLocalEdits) return;
       _reloadOpenTableCart(open);
     }
   }
 
-  /// Pulls the open table's order again after it changed on the server.
+  /// Floor plan already updated via FloorPlanState → _onFloorPlanChanged().
   ///
-  /// Skipped while this terminal has unsaved edits in that cart: those are
-  /// keystrokes the cashier has made and the server has never seen, and
-  /// replacing them with the server's copy would throw them away. The floor
-  /// plan still repaints, so the table is visibly Reserved either way.
-  Future<void> _reloadOpenTableCart(TableModel table) async {
-    if (_stateFor(table.id).hasLocalEdits) return;
+  /// Also refreshes the currently open cart if another terminal released the
+  /// table (e.g. completed or voided remotely) and there are no unsaved local edits.
+  void _onLiveTableUpdated(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final open = _cartTable;
+    if (open == null) return;
+    final tableId = data['table_id'] != null
+        ? AppConstants.parseInt(data['table_id'])
+        : (data['id'] != null ? AppConstants.parseInt(data['id']) : 0);
+    if (tableId != open.id) return;
 
+    final status = data['status']?.toString() ?? '';
+    final hasActiveOrder =
+        data['has_active_order'] == true || data['has_active_order'] == 1;
+    final wasReleased =
+        status == 'Available' ||
+        (data.containsKey('has_active_order') && !hasActiveOrder);
+
+    if (wasReleased &&
+        _cartState.activeOrderId != null &&
+        !_cartState.hasLocalEdits) {
+      _reloadOpenTableCart(open);
+    }
+  }
+
+  /// Pulls the open table's order again after it changed on the server (e.g. Sub-terminal clicked Kitchen In).
+  Future<void> _reloadOpenTableCart(TableModel table) async {
     await _openTableCart(table, reopenIfClosed: false);
   }
 
   // ── HELPERS ──────────────────────────────────────────────────
 
-  _TableCartState _stateFor(int tableId) {
-    _tableCartMap.putIfAbsent(tableId, () => _TableCartState());
-    return _tableCartMap[tableId]!;
-  }
+  _TableCartState _stateFor(int tableId) => _cartState;
 
-  List<_DineInCartItem> get _currentCart =>
-      _cartTable != null ? _stateFor(_cartTable!.id).items : [];
+  _TableCartState? get _currentCartState =>
+      _cartTable != null ? _stateFor(_cartTable!.id) : null;
 
-  String get _currentDiscountType =>
-      _cartTable != null ? _stateFor(_cartTable!.id).discountType : 'none';
+  List<_DineInCartItem> get _currentCart => _currentCartState?.items ?? [];
 
-  double get _currentDiscountValue =>
-      _cartTable != null ? _stateFor(_cartTable!.id).discountValue : 0.0;
+  String get _currentDiscountType => _currentCartState?.discountType ?? 'none';
+
+  double get _currentDiscountValue => _currentCartState?.discountValue ?? 0.0;
+
+  List<AppliedCouponEntry> get _currentAppliedCoupons =>
+      _currentCartState?.appliedCoupons ?? const [];
 
   double get _subtotal => _currentCart.fold(0.0, (s, i) => s + i.total);
 
-  double get _discountAmount {
-    final type = _currentDiscountType;
-    final value = _currentDiscountValue;
-    if (type == 'fixed') return value > _subtotal ? _subtotal : value;
-    if (type == 'percentage')
-      return (_subtotal * value / 100).clamp(0.0, _subtotal);
-    return 0.0;
+  List<OrderPricingItem> get _pricingItems {
+    return _currentCart
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id > 0 ? item.product.id : null,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
   }
 
-  double get _subtotalAfterDiscount =>
-      (_subtotal - _discountAmount).clamp(0.0, double.infinity);
-  double get _taxAmount => _subtotalAfterDiscount * (_taxPercentage / 100);
-  double get _grandTotal => _subtotalAfterDiscount + _taxAmount;
+  OrderPricingBreakdown get _pricing => OrderPricing.computeTotals(
+    subtotal: _subtotal,
+    normalDiscountType: _currentDiscountType,
+    normalDiscountValue: _currentDiscountValue,
+    taxPercentage: _taxPercentage,
+    taxGroup: _activeTaxGroup,
+    coupons: _currentAppliedCoupons,
+    roundOffEnabled: _roundOffEnabled,
+    roundOffType: _roundOffType,
+    roundOffValue: _roundOffValue,
+    items: _pricingItems,
+  );
+
+  double get _discountAmount => _pricing.normalDiscountAmount;
+
+  double get _couponDiscountAmount => _pricing.couponDiscountAmount;
+
+  double get _taxableSubtotal => _pricing.taxableSubtotal;
+
+  double get _taxAmount => _pricing.taxAmount;
+
+  double get _totalIncludingGst => _pricing.totalIncludingGst;
+
+  double get _grandTotal => _pricing.grandTotal;
+
+  // ── COUPON REVALIDATION & ACTIONS ────────────────────────────
+
+  /// Clears any Normal Discount and Coupon when products are added or removed
+  /// in a Dine-In cart whose order has already been moved to Kitchen In.
+  String? _clearDiscountsOnKitchenInCartEdit(_TableCartState cartState) {
+    if (!cartState.isMovedToKitchenIn) return null;
+
+    final hadNormalDiscount =
+        cartState.discountType != 'none' || cartState.discountValue > 0;
+    final hadCoupon = cartState.appliedCoupons.isNotEmpty;
+    if (!hadNormalDiscount && !hadCoupon) return null;
+
+    cartState.discountType = 'none';
+    cartState.discountValue = 0.0;
+    cartState.appliedCoupons = [];
+    cartState.hasLocalEdits = true;
+
+    if (hadNormalDiscount && hadCoupon) {
+      return 'Discount and coupon removed because items were modified after Kitchen In.';
+    } else if (hadNormalDiscount) {
+      return 'Discount removed because items were modified after Kitchen In.';
+    }
+    return 'Coupon removed because items were modified after Kitchen In.';
+  }
+
+  void _handlePostItemMutation(
+    _TableCartState cartState,
+    String? removedMsg,
+  ) {
+    if (removedMsg != null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        _showSnackBar(removedMsg);
+      }
+    } else {
+      _revalidateTableCoupon(cartState);
+    }
+  }
+
+  bool _revalidateTableCoupon(
+    _TableCartState cartState, {
+    bool showPopupOnInvalid = true,
+  }) {
+    if (cartState.appliedCoupons.isEmpty) return true;
+    if (cartState.items.isEmpty) {
+      setState(() => cartState.appliedCoupons = []);
+      return true;
+    }
+
+    final itemsPayload = cartState.items
+        .map(
+          (item) => OrderPricingItem(
+            productId: item.product.id > 0 ? item.product.id : null,
+            lineSubtotal: item.total,
+          ),
+        )
+        .toList();
+    final validList = <AppliedCouponEntry>[];
+    final droppedNames = <String>[];
+    CouponValidationResult? lastFailure;
+
+    for (final entry in cartState.appliedCoupons) {
+      var candidateQty = entry.quantity < 1 ? 1 : entry.quantity;
+      var matched = false;
+      while (candidateQty >= 1) {
+        final check = OrderPricing.validateCouponLocally(
+          coupon: entry.coupon,
+          subtotal: cartState.subtotal,
+          totalQuantity: cartState.totalQuantity,
+          normalDiscountType: cartState.discountType,
+          normalDiscountValue: cartState.discountValue,
+          existingCoupons: validList,
+          targetQuantity: candidateQty,
+          taxPercentage: _taxPercentage,
+          taxGroup: _activeTaxGroup,
+          items: itemsPayload,
+        );
+        if (check.ok) {
+          validList.add(entry.copyWith(quantity: candidateQty));
+          matched = true;
+          break;
+        }
+        lastFailure = check;
+        candidateQty--;
+      }
+      if (!matched) {
+        droppedNames.add(entry.couponName);
+      }
+    }
+
+    final changed = droppedNames.isNotEmpty ||
+        validList.length != cartState.appliedCoupons.length ||
+        Iterable.generate(validList.length).any(
+          (i) => validList[i].quantity != cartState.appliedCoupons[i].quantity,
+        );
+    if (changed) {
+      setState(() {
+        cartState.appliedCoupons = validList;
+        cartState.hasLocalEdits = true;
+      });
+    }
+    if (droppedNames.isNotEmpty && showPopupOnInvalid && mounted && lastFailure != null) {
+      showCouponValidationPopup(
+        context,
+        title: lastFailure.title,
+        message: droppedNames.length == 1
+            ? lastFailure.message
+            : 'Removed invalid coupon(s): ${droppedNames.join(', ')}.',
+      );
+      return false;
+    }
+    return droppedNames.isEmpty;
+  }
+
+  Future<void> _openApplyCouponDialog(_TableCartState cartState) async {
+    if (cartState.items.isEmpty) return;
+    final normAmt = OrderPricing.computeNormalDiscount(
+      subtotal: cartState.subtotal,
+      discountType: cartState.discountType,
+      discountValue: cartState.discountValue,
+    );
+    final chosen = await showApplyMultiCouponDialog(
+      context,
+      subtotal: cartState.subtotal,
+      totalQuantity: cartState.totalQuantity,
+      normalDiscountType: cartState.discountType,
+      normalDiscountValue: cartState.discountValue,
+      normalDiscountAmount: normAmt,
+      taxPercentage: _taxPercentage,
+      taxGroup: _activeTaxGroup,
+      items: cartState.items
+          .map(
+            (item) => OrderPricingItem(
+              productId: item.product.id > 0 ? item.product.id : null,
+              lineSubtotal: item.total,
+            ),
+          )
+          .toList(),
+      initialCoupons: cartState.appliedCoupons,
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        cartState.appliedCoupons = chosen;
+        cartState.hasLocalEdits = true;
+      });
+    }
+  }
 
   // ── DATA FETCH ───────────────────────────────────────────────
 
   /// The floor plan and this screen's settings.
   ///
-  /// Products are deliberately absent: they come from the shared catalogue,
-  /// which `initState` has already asked for. Floors and tables stay here
-  /// because they are this screen's own data and change as tables are seated.
+  /// Floors and tables come from FloorPlanState (in-memory), so opening
+  /// Dine-In after the first load is always instant — no API call.
+  /// Settings (tax, columns, images) are still read from SettingsService.
   Future<void> _fetchDineInData() async {
     setState(() => _isLoading = true);
 
+    await SettingsService.instance.ensureMultiTaxCacheLoaded();
+    final activeGroup = SettingsService.instance.getActiveTaxGroupSync();
     final tax = await SettingsService.instance.getTaxPercentage();
+    final roundOff = await SettingsService.instance.getRoundOffSettings();
     final cols = await SettingsService.instance.getProductGridColumns();
-    final floorRes = await FloorTableService.instance.getFloors();
+    final showImages = await SettingsService.instance.getShowProductImages();
+    final viewPref = await SettingsService.instance.getDineInTableView();
+    final showQr = await SettingsService.instance.getShowPrintQrInCart();
+    final qrOrderType = await SettingsService.instance.getQrOrderType();
+
+    await FloorPlanState.instance.ensureLoaded();
 
     if (!mounted) return;
+
+    final floorState = FloorPlanState.instance;
+    final floors = floorState.floors;
 
     setState(() {
+      _activeTaxGroup = activeGroup;
       _taxPercentage = tax;
+      _roundOffEnabled = roundOff.enabled;
+      _roundOffType = roundOff.type;
+      _roundOffValue = roundOff.value;
       _gridColumns = cols;
-      _floors = floorRes['success'] == true
-          ? floorRes['floors'] as List<FloorModel>
-          : [];
-      if (_floors.isNotEmpty) _selectedFloor = _floors.first;
+      _showProductImages = showImages;
+      _showPrintQrInCart = showQr;
+      _qrOrderType = qrOrderType;
+      _isFloorPlanView = (viewPref == SettingsService.kDineInViewFloorPlan);
+      _floors = floors;
+      if (_floors.isNotEmpty && _selectedFloor == null) {
+        _selectedFloor = _floors.first;
+      }
+      if (_selectedFloor != null) {
+        _tables = floorState.tablesForFloor(_selectedFloor!.id);
+      }
       _isLoading = false;
     });
-
-    if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
   }
 
-  Future<void> _loadTablesForFloor(int floorId) async {
-    final res = await FloorTableService.instance.getTables(floorId: floorId);
-    if (!mounted) return;
-    if (res['success'] == true) {
-      setState(() => _tables = res['tables'] as List<TableModel>);
-    }
+  /// Reads tables for the given floor from the shared in-memory FloorPlanState.
+  ///
+  /// No API call — the data is already in memory. Free navigation.
+  void _loadTablesForFloor(int floorId) {
+    final updated = FloorPlanState.instance.tablesForFloor(floorId);
+    if (mounted) setState(() => _tables = updated);
   }
 
   /// When a table is tapped: check for active KitchenIn order and open cart.
@@ -390,94 +903,204 @@ class _DineInScreenState extends State<DineInScreen>
   Future<void> _openTableCart(
     TableModel table, {
     bool reopenIfClosed = true,
+    int? initialPax,
   }) async {
-    // Load existing KitchenIn order for this table (if any)
-    final existing = await OrderService.instance.getActiveOrderForTable(
-      table.id,
-    );
-    if (!mounted) return;
-    if (!reopenIfClosed && _cartTable?.id != table.id) return;
+    if (reopenIfClosed && _openingTableId == table.id) return;
 
-    final state = _stateFor(table.id);
+    final int seq = ++_openTableSeq;
 
-    if (existing != null) {
-      // Restore items from existing order into per-table cart
-      state.activeOrderId = existing['id'] != null
-          ? AppConstants.parseInt(existing['id'])
-          : null;
-      state.activeOrderNumber = existing['order_number'] as String?;
-
-      // Clear in-memory cart to reload fresh items from active order
-      state.items.clear();
-
-      final orderItems = existing['items'] as List<dynamic>? ?? [];
-      for (final oi in orderItems) {
-        final productId = oi['product_id'] != null
-            ? AppConstants.parseInt(oi['product_id'])
-            : null;
-        final productName = oi['product_name'] as String? ?? 'Product';
-        final price = AppConstants.parseDouble(oi['price']);
-        final qty = AppConstants.parseInt(oi['quantity'], 1);
-
-        // Find matching product, or create a stub. The catalogue answers this
-        // from an id map rather than by walking 5,000 products per order line.
-        final match = productId == null ? null : _catalog.productById(productId);
-
-        if (match != null) {
-          state.items.add(
-            _DineInCartItem(
-              product: match,
-              quantity: qty,
-              customPrice: price,
-              // Read back out of the stored name rather than left to default.
-              // The default for a modifier product is *every* extra it offers,
-              // so reopening a table used to silently add extras the customer
-              // never asked for — and change the line's kitchen identity with
-              // them, which would make the next Kitchen In reprint the dish.
-              selectedModifiers: _modifiersFromStoredName(match, productName),
-            ),
-          );
-        } else {
-          // Create a stub product for display
-          state.items.add(
-            _DineInCartItem(
-              product: ProductModel(
-                id: productId ?? 0,
-                name: productName,
-                price: price,
-                categoryName: '',
-              ),
-              quantity: qty,
-              customPrice: price,
-              // The stub's name already carries the sub-lines verbatim, so
-              // rebuilding them from modifiers would print each one twice.
-              selectedModifiers: const [],
-            ),
-          );
-        }
+    if (reopenIfClosed) {
+      // Immediately clear previous temporary cart state before fetching the next table.
+      if (mounted) {
+        setState(() {
+          _cartState = _TableCartState();
+          _openingTableId = table.id;
+        });
       }
-      // Restore discount
-      state.discountType = existing['discount_type'] as String? ?? 'none';
-      state.discountValue = AppConstants.parseDouble(
-        existing['discount_value'],
-      );
-
-      // What the kitchen already knows, straight from the order. Taken here
-      // rather than tracked locally so a round a handheld sent, or one this
-      // terminal sent before it was restarted, is never offered again.
-      state.kitchenSent = kitchenSentFromOrder(existing);
-
-      // This cart is now exactly the server's copy, so a later live update for
-      // this table is free to replace it.
-      state.hasLocalEdits = false;
     } else {
-      // No open order: a fresh table owes the kitchen everything it is given.
-      state.kitchenSent = {};
-      state.activeOrderId = null;
-      state.activeOrderNumber = null;
+      if (_cartState.hasLocalEdits) return;
     }
 
-    setState(() => _cartTable = table);
+    try {
+      if (_catalog.status != ProductCatalogStatus.ready) {
+        await _catalog.ensureLoaded();
+      }
+      if (!mounted || seq != _openTableSeq) return;
+      if (!reopenIfClosed &&
+          (_cartTable?.id != table.id || _cartState.hasLocalEdits)) {
+        return;
+      }
+
+      final resolvedBizId =
+          (table.businessId != null && table.businessId!.isNotEmpty)
+          ? table.businessId!
+          : (FloorPlanState.instance.currentBusinessId.isNotEmpty
+                ? FloorPlanState.instance.currentBusinessId
+                : null);
+
+      // Load existing KitchenIn order for this table directly from backend API
+      final existing = await OrderService.instance.getActiveOrderForTable(
+        table.id,
+        businessId: resolvedBizId,
+      );
+      if (!mounted || seq != _openTableSeq) return;
+      if (!reopenIfClosed &&
+          (_cartTable?.id != table.id || _cartState.hasLocalEdits)) {
+        return;
+      }
+
+      // Validate that any returned order belongs to the currently requested table.
+      final validatedExisting =
+          (existing != null &&
+              existing['table_id'] != null &&
+              AppConstants.parseInt(existing['table_id']) != table.id)
+          ? null
+          : existing;
+
+      final nextState = _TableCartState();
+
+      if (validatedExisting != null) {
+        // Restore items from existing order into fresh temporary cart state
+        nextState.activeOrderId = validatedExisting['id'] != null
+            ? AppConstants.parseInt(validatedExisting['id'])
+            : null;
+        nextState.activeOrderNumber =
+            validatedExisting['order_number'] as String?;
+        nextState.businessId = validatedExisting['business_id']?.toString();
+        final rawPax = validatedExisting['pax'];
+        final existingPax =
+            rawPax != null ? AppConstants.parseInt(rawPax) : null;
+        nextState.pax = (existingPax != null && existingPax > 0)
+            ? existingPax
+            : (initialPax ?? (table.pax > 0 ? table.pax : 1));
+        nextState.customerId = validatedExisting['customer_id'] != null
+            ? AppConstants.parseInt(validatedExisting['customer_id'])
+            : null;
+        if (nextState.customerId == 0) nextState.customerId = null;
+        nextState.customerName = validatedExisting['customer_name'] as String?;
+        nextState.customerPhone =
+            validatedExisting['customer_phone'] as String?;
+        nextState.customerCredits = validatedExisting['customer_credits'] != null
+            ? AppConstants.parseDouble(validatedExisting['customer_credits'])
+            : null;
+        nextState.customerPoints = validatedExisting['customer_points'] != null
+            ? AppConstants.parseInt(validatedExisting['customer_points'])
+            : null;
+
+        final orderItems = validatedExisting['items'] as List<dynamic>? ?? [];
+        for (final oi in orderItems) {
+          if (oi is! Map) continue;
+          final cartItem = _cartItemFromOrderLine(Map<String, dynamic>.from(oi));
+          if (cartItem != null) {
+            nextState.items.add(cartItem);
+          }
+        }
+
+        // Restore discount & staged coupon
+        nextState.discountType =
+            validatedExisting['discount_type'] as String? ?? 'none';
+        nextState.discountValue = AppConstants.parseDouble(
+          validatedExisting['discount_value'],
+        );
+        nextState.appliedCoupons = AppliedCouponEntry.listFromOrderMap(
+          validatedExisting,
+        );
+        nextState.serverHadCoupon =
+            nextState.appliedCoupons.isNotEmpty ||
+            validatedExisting['applied_coupon_id'] != null ||
+            (validatedExisting['applied_coupon_code']
+                    ?.toString()
+                    .trim()
+                    .isNotEmpty ??
+                false);
+
+        // What the kitchen already knows, straight from the order. Taken here
+        // rather than tracked locally so a round a handheld sent, or one this
+        // terminal sent before it was restarted, is never offered again.
+        nextState.kitchenSent = kitchenSentFromOrder(validatedExisting);
+
+        // Restore voided items (items reduced/voided after Kitchen In)
+        final voidItemsRaw = validatedExisting['void_items'];
+        if (voidItemsRaw is List) {
+          for (final vi in voidItemsRaw) {
+            if (vi is Map) {
+              nextState.voidedItems.add(
+                _DineInVoidItem.fromJson(Map<String, dynamic>.from(vi)),
+              );
+            }
+          }
+        }
+
+        // This cart is now exactly the server's copy, so a later live update for
+        // this table is free to replace it.
+        nextState.hasLocalEdits = false;
+      } else {
+        // Empty API response or new open table: keep temporary cart completely clear.
+        nextState.pax = initialPax ?? (table.pax > 0 ? table.pax : 1);
+      }
+
+      if (table.pax > 0 && (nextState.pax ?? 0) > table.pax) {
+        nextState.pax = table.pax;
+      }
+      if ((nextState.pax ?? 0) < 1) {
+        nextState.pax = 1;
+      }
+
+      setState(() {
+        _cartState = nextState;
+        _cartTable = table;
+      });
+    } finally {
+      if (mounted && _openingTableId == table.id) {
+        setState(() => _openingTableId = null);
+      }
+    }
+  }
+
+  /// Handles user tapping on a Dine-In table.
+  /// If the table already has an active order (occupied), opens it directly.
+  /// If Available, shows the TablePaxSelectionDialog to configure pax count before opening.
+  /// Retrieves the table's Pax value directly from locally stored table data with zero API requests.
+  Future<void> _handleTableTap(TableModel table) async {
+    if (table.isInKitchen) {
+      await _openTableCart(table);
+      return;
+    }
+
+    // Retrieve table's Pax value directly from locally stored table data (zero network calls)
+    int resolvedPax = table.pax;
+    if (resolvedPax <= 0) {
+      final cachedTable = FloorPlanState.instance.tableById(table.id);
+      if (cachedTable != null && cachedTable.pax > 0) {
+        resolvedPax = cachedTable.pax;
+      } else {
+        try {
+          final localTables = await SettingsService.instance.getLocalTables();
+          final match = localTables.where((t) => t.id == table.id).firstOrNull;
+          if (match != null && match.pax > 0) {
+            resolvedPax = match.pax;
+          }
+        } catch (_) {}
+      }
+    }
+
+    final currentPax = (_cartTable?.id == table.id ? _cartState.pax : null) ??
+        (resolvedPax > 0 ? resolvedPax : 1);
+    final selectedPax = await showDialog<int>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => TablePaxSelectionDialog(
+        tableName: table.tableName,
+        floorName: table.floorName ?? _selectedFloor?.name,
+        tablePax: resolvedPax,
+        initialPax: currentPax,
+        isEditing: false,
+      ),
+    );
+
+    if (selectedPax != null && mounted) {
+      await _openTableCart(table, initialPax: selectedPax);
+    }
   }
 
   /// Rebuilds a line's chosen extras from the name the order stored.
@@ -490,13 +1113,10 @@ class _DineInScreenState extends State<DineInScreen>
   ///
   /// Combos are excluded because their components come from the product, not
   /// from a choice, and [_DineInCartItem.formattedName] regenerates them.
-  static List<ProductModifierModel> _modifiersFromStoredName(
-    ProductModel product,
-    String storedName,
-  ) {
-    if (product.isCombo) return const [];
-
-    final lines = storedName.split('\n').skip(1);
+  static List<ProductModifierModel> _parseModifiersFromLines(
+    Iterable<String> lines, {
+    List<ProductModifierModel> knownModifiers = const [],
+  }) {
     final restored = <ProductModifierModel>[];
 
     for (final raw in lines) {
@@ -514,7 +1134,7 @@ class _DineInScreenState extends State<DineInScreen>
       }
       if (line.isEmpty) continue;
 
-      final known = product.modifiers.where((m) => m.name == line);
+      final known = knownModifiers.where((m) => m.name == line);
       final modifier = known.isNotEmpty
           ? known.first
           : ProductModifierModel(name: line, price: 0);
@@ -527,53 +1147,506 @@ class _DineInScreenState extends State<DineInScreen>
     return restored;
   }
 
+  static List<ProductModifierModel> _modifiersFromStoredName(
+    ProductModel product,
+    String storedName,
+  ) {
+    if (product.isCombo) return const [];
+    return _parseModifiersFromLines(
+      storedName.split('\n').skip(1),
+      knownModifiers: product.modifiers,
+    );
+  }
+
+  /// Restores a single order item line into a temporary [_DineInCartItem].
+  /// Uses the loaded product catalogue when available, and parses combo/modifier
+  /// sub-lines into structured stub models when off-catalogue so rendering and
+  /// [kitchenKey] remain intact.
+  _DineInCartItem? _cartItemFromOrderLine(Map<String, dynamic> oi) {
+    final productId =
+        oi['product_id'] != null ? AppConstants.parseInt(oi['product_id']) : null;
+    final productName = oi['product_name'] as String? ?? 'Product';
+    final qty = AppConstants.parseInt(oi['quantity'], 1);
+    if (qty <= 0) return null;
+
+    final rawPrice = AppConstants.parseDouble(oi['price']);
+    final rawTotal = oi['total'] != null ? AppConstants.parseDouble(oi['total']) : 0.0;
+    final price = (rawPrice > 0 || rawTotal <= 0) ? rawPrice : (rawTotal / qty);
+    final explicitBase =
+        oi['base_price'] != null ? AppConstants.parseDouble(oi['base_price']) : null;
+
+    final rawModList = (oi['modifiers'] is List) ? oi['modifiers'] as List : const [];
+    final structuredMods = rawModList
+        .whereType<Map>()
+        .map((m) => SelectedModifierEntry.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    final rawComboList =
+        (oi['combo_items'] is List) ? oi['combo_items'] as List : const [];
+    final storedProductType = oi['product_type']?.toString();
+
+    final match =
+        (productId == null || productId <= 0) ? null : _catalog.productById(productId);
+
+    // Structured historical snapshot (normal w/ modifiers or combo w/ per-item modifiers)
+    if (structuredMods.isNotEmpty ||
+        rawComboList.isNotEmpty ||
+        storedProductType == 'combo') {
+      final normalizedFirstLine = productName
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\r', '\n')
+          .split('\n')
+          .first
+          .trim();
+      final isComboOrder = storedProductType == 'combo' ||
+          rawComboList.isNotEmpty ||
+          structuredMods.any(
+            (m) => m.includedProductId != null || m.includedProductName != null,
+          );
+
+      if (isComboOrder) {
+        final comboConfigs = <SelectedComboItemConfig>[];
+        if (rawComboList.isNotEmpty) {
+          for (final rawCi in rawComboList) {
+            if (rawCi is! Map) continue;
+            final ciId = AppConstants.parseInt(rawCi['product_id'] ?? rawCi['id']);
+            final ciName = (rawCi['name'] ?? 'Item').toString();
+            final ciPrice = AppConstants.parseDouble(rawCi['base_price'] ?? rawCi['price']);
+            final ciMods = structuredMods
+                .where(
+                  (m) =>
+                      (ciId > 0 && m.includedProductId == ciId) ||
+                      (m.includedProductName == ciName),
+                )
+                .toList();
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ProductModel(
+                  id: ciId,
+                  name: ciName,
+                  price: ciPrice,
+                  categoryName: '',
+                ),
+                selectedModifiers: ciMods,
+              ),
+            );
+          }
+        } else if (match != null && match.comboItems.isNotEmpty) {
+          for (final ci in match.comboItems) {
+            final ciMods = structuredMods
+                .where(
+                  (m) =>
+                      m.includedProductId == ci.id ||
+                      m.includedProductName == ci.name,
+                )
+                .toList();
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ci,
+                selectedModifiers: ciMods,
+              ),
+            );
+          }
+        } else {
+          // Group mods by included_product
+          final grouped = <String, List<SelectedModifierEntry>>{};
+          final idsByKey = <String, int>{};
+          final pricesByKey = <String, double>{};
+          for (final m in structuredMods) {
+            final incName = m.includedProductName ?? 'Combo Item';
+            final key = '${m.includedProductId ?? 0}|$incName';
+            grouped.putIfAbsent(key, () => []).add(m);
+            idsByKey[key] = m.includedProductId ?? 0;
+            pricesByKey[key] = m.includedProductPrice ?? 0.0;
+          }
+          grouped.forEach((key, mods) {
+            comboConfigs.add(
+              SelectedComboItemConfig(
+                includedProduct: ProductModel(
+                  id: idsByKey[key] ?? 0,
+                  name: key.split('|').skip(1).join('|'),
+                  price: pricesByKey[key] ?? 0.0,
+                  categoryName: '',
+                ),
+                selectedModifiers: mods,
+              ),
+            );
+          });
+        }
+
+        final targetProduct = match ??
+            ProductModel(
+              id: productId ?? 0,
+              name: normalizedFirstLine.isNotEmpty ? normalizedFirstLine : productName,
+              price: explicitBase ?? price,
+              categoryName: '',
+              productType: 'combo',
+              comboItems: comboConfigs.map((c) => c.includedProduct).toList(),
+            );
+
+        return _DineInCartItem(
+          product: targetProduct.isCombo
+              ? targetProduct
+              : targetProduct.copyWith(productType: 'combo'),
+          quantity: qty,
+          customPrice: price,
+          comboSelections: comboConfigs,
+          isHistoricalSnapshot: true,
+          historicalFormattedName: productName,
+          explicitBasePrice: explicitBase,
+        );
+      }
+
+      final targetProduct = match ??
+          ProductModel(
+            id: productId ?? 0,
+            name: normalizedFirstLine.isNotEmpty ? normalizedFirstLine : productName,
+            price: explicitBase ?? price,
+            categoryName: '',
+          );
+      return _DineInCartItem(
+        product: targetProduct,
+        quantity: qty,
+        customPrice: price,
+        modifierEntries: structuredMods,
+        isHistoricalSnapshot: true,
+        historicalFormattedName: productName,
+        explicitBasePrice: explicitBase,
+      );
+    }
+
+    if (match != null) {
+      return _DineInCartItem(
+        product: match,
+        quantity: qty,
+        customPrice: price,
+        selectedModifiers: _modifiersFromStoredName(match, productName),
+      );
+    }
+
+    final normalizedName =
+        productName.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
+    final lines = normalizedName.split('\n');
+    if (lines.length > 1) {
+      final baseName = lines.first.trim();
+      final subLines =
+          lines.skip(1).map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+      final hasComboLines = subLines.any((l) => l.startsWith('>'));
+      final hasModLines = subLines.any((l) => l.startsWith('•'));
+
+      if (baseName.isNotEmpty &&
+          hasComboLines &&
+          !hasModLines &&
+          subLines.every((l) => l.startsWith('>'))) {
+        final combos = subLines
+            .map(
+              (l) => ProductModel(
+                id: 0,
+                name: l.substring(1).trim(),
+                price: 0,
+                categoryName: '',
+              ),
+            )
+            .toList();
+        final candidate = _DineInCartItem(
+          product: ProductModel(
+            id: productId ?? 0,
+            name: baseName,
+            price: price,
+            categoryName: '',
+            productType: 'combo',
+            comboItems: combos,
+          ),
+          quantity: qty,
+          customPrice: price,
+          selectedModifiers: const [],
+        );
+        if (candidate.formattedName.trim() == normalizedName) {
+          return candidate;
+        }
+      } else if (baseName.isNotEmpty && hasModLines && !hasComboLines) {
+        final mods = _parseModifiersFromLines(subLines);
+        if (mods.isNotEmpty) {
+          final candidate = _DineInCartItem(
+            product: ProductModel(
+              id: productId ?? 0,
+              name: baseName,
+              price: price,
+              categoryName: '',
+              productType: 'modifier',
+            ),
+            quantity: qty,
+            customPrice: price,
+            selectedModifiers: mods,
+          );
+          if (candidate.formattedName.trim() == normalizedName) {
+            return candidate;
+          }
+        }
+      }
+    }
+
+    return _DineInCartItem(
+      product: ProductModel(
+        id: productId ?? 0,
+        name: productName,
+        price: price,
+        categoryName: '',
+      ),
+      quantity: qty,
+      customPrice: price,
+      // The stub's name already carries the sub-lines verbatim, so
+      // rebuilding them from modifiers would print each one twice.
+      selectedModifiers: const [],
+    );
+  }
+
   void _closeCart() {
-    setState(() => _cartTable = null);
+    setState(() {
+      _cartTable = null;
+      _cartState = _TableCartState();
+      _openingTableId = null;
+      _openTableSeq++;
+    });
+  }
+
+  void _showTableQrDialog(TableModel table) async {
+    final targetTable = _cartTable ?? table;
+    final activeOrderId = _cartState.activeOrderId;
+    final bizId = (targetTable.businessId != null && targetTable.businessId!.isNotEmpty)
+        ? targetTable.businessId!
+        : (FloorPlanState.instance.currentBusinessId.isNotEmpty
+            ? FloorPlanState.instance.currentBusinessId
+            : await SettingsService.resolveCurrentBusinessId());
+    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+
+    if (!mounted) return;
+    SmartOrderQrDialog.show(
+      context: context,
+      title: '${targetTable.tableName} · Dynamic Ordering QR',
+      subtitle: 'Dynamic QR · Scan to order from ${targetTable.tableName} (${targetTable.floorName ?? "Dine-In Area"})',
+      fetchQr: () => SettingsService.instance.createDynamicTableQR(
+        targetTable.id,
+        businessId: bizId,
+        orderId: activeOrderId,
+        baseUrl: baseUrl,
+      ),
+      defaultUrl: '',
+      requireDynamicToken: true,
+      placardTitle: targetTable.tableName,
+      placardSubtitle: (targetTable.floorName != null && targetTable.floorName!.isNotEmpty)
+          ? 'Floor: ${targetTable.floorName}'
+          : 'Dine-In Area',
+      placardType: 'SMART ORDERING TABLE PLACARD',
+      fileNamePrefix: 'table-${targetTable.id}-dynamic-qr',
+      infoText: 'Scan with your mobile device to view the menu and place Dine-In orders for ${targetTable.tableName}. This QR code expires once your order is completed.',
+    );
+  }
+
+  Future<void> _voidDineInOrder(TableModel table, _TableCartState cartState) async {
+    final orderNumber = cartState.activeOrderNumber ?? 'ORD-${table.tableName.replaceAll(' ', '')}';
+    final voidSummaries = cartState.voidedItems
+        .map(
+          (i) => VoidItemSummary(
+            productName: i.productName,
+            quantity: i.quantity,
+            comboItemNames: i.comboItemNames,
+            modifierNames: i.modifierNames,
+          ),
+        )
+        .toList(growable: false);
+
+    final confirmed = await OrderVoidHelper.showVoidOrderConfirmDialog(
+      context,
+      orderNumber: orderNumber,
+      tableName: table.tableName,
+      voidedItems: voidSummaries,
+    );
+    if (!confirmed) return;
+
+    final orderId = cartState.activeOrderId ?? table.activeOrderId;
+    await OrderVoidHelper.voidKitchenInOrder(
+      order: {
+        if (orderId != null && orderId > 0) 'id': orderId,
+        'order_number': orderNumber,
+        'order_type': 'DineIn',
+        'table_id': table.id,
+        'table_name': table.tableName,
+        'pax': cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+      },
+      primaryBusinessId: cartState.businessId,
+      secondaryBusinessId: table.businessId,
+      localFallbackItemsBuilder: (_) {
+        final fallback = <ReceiptItem>[];
+
+        // Priority 2: cartState.kitchenSent (frontend's record of confirmed kitchen sent items)
+        if (cartState.kitchenSent.isNotEmpty) {
+          var idx = 0;
+          for (final entry in cartState.kitchenSent.entries) {
+            if (entry.value <= 0) continue;
+            final matching = cartState.items.cast<_DineInCartItem?>().firstWhere(
+                  (i) => i?.kitchenKey == entry.key,
+                  orElse: () => null,
+                );
+            if (matching != null) {
+              fallback.add(
+                ReceiptItem(
+                  cartItemId: idx++,
+                  productId: matching.product.id,
+                  categoryId: matching.product.categoryId,
+                  name: matching.formattedName,
+                  quantity: entry.value,
+                  lineTotal: matching.unitPrice * entry.value,
+                ),
+              );
+            } else {
+              final parts = entry.key.split('|');
+              final pId = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
+              final pName = parts.length > 1 ? parts[1] : 'Item';
+              final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
+              final catId = pId != null ? ProductCatalog.instance.productById(pId)?.categoryId : null;
+              fallback.add(
+                ReceiptItem(
+                  cartItemId: idx++,
+                  productId: pId,
+                  categoryId: catId,
+                  name: pName,
+                  quantity: entry.value,
+                  lineTotal: pPrice * entry.value,
+                ),
+              );
+            }
+          }
+        }
+
+        // Priority 3: fallback to cartState.items if order had items
+        if (fallback.isEmpty && cartState.items.isNotEmpty) {
+          for (var i = 0; i < cartState.items.length; i++) {
+            final item = cartState.items[i];
+            if (item.quantity > 0) {
+              fallback.add(
+                ReceiptItem(
+                  cartItemId: i,
+                  productId: item.product.id,
+                  categoryId: item.product.categoryId,
+                  name: item.formattedName,
+                  quantity: item.quantity,
+                  lineTotal: item.unitPrice * item.quantity,
+                ),
+              );
+            }
+          }
+        }
+
+        return fallback;
+      },
+    );
+
+    // 3. Clear temporary cart state
+    _closeCart();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Order #$orderNumber for ${table.tableName} has been voided.'),
+          backgroundColor: AppConstants.posRed,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
   }
 
   // ── CART OPERATIONS ──────────────────────────────────────────
 
+  void _handleProductTap(ProductModel product) {
+    _onProductCardTapped(product);
+  }
+
   void _onProductCardTapped(ProductModel product) {
-    if (product.isModifier) {
+    final modifierSets = _catalog.getModifierSetsForProduct(product);
+    if (product.isCombo) {
+      _openComboPopup(product);
+    } else if (modifierSets.isNotEmpty) {
+      _openModifierSetsPopup(product, modifierSets);
+    } else if (product.isModifier && product.modifiers.isNotEmpty) {
       _openModifierCustomizationPopup(product);
     } else {
       _addToCart(product);
     }
   }
 
+  Future<void> _openModifierSetsPopup(
+    ProductModel product,
+    List<ResolvedModifierSet> sets,
+  ) async {
+    final chosen = await ProductModifierSelectionDialog.show(
+      context,
+      product: product,
+      modifierSets: sets,
+      formatCurrency: formatCurrency,
+    );
+    if (chosen == null || !mounted) return;
+    _addLineToCart(product, modifierEntries: chosen);
+  }
+
   void _addToCart(
     ProductModel product, [
     List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
   ]) {
+    _addLineToCart(
+      product,
+      chosenModifiers: chosenModifiers,
+      quantity: quantity,
+    );
+  }
+
+  void _addLineToCart(
+    ProductModel product, {
+    List<ProductModifierModel>? chosenModifiers,
+    int quantity = 1,
+    List<SelectedModifierEntry>? modifierEntries,
+    List<SelectedComboItemConfig>? comboSelections,
+  }) {
     if (_cartTable == null) return;
-    // The overlay already blocks the tap; this is the guarantee. Quantity
-    // steppers on a cart line and the modifier popup both land here too, so a
-    // dish that sells out while an order is open cannot be topped up.
     if (!product.isSellable) return;
+    if (product.trackStock) {
+      final currentInCart = _getQty(product.id);
+      final maxAvailable = product.stock ?? 0;
+      if (currentInCart + quantity > maxAvailable) {
+        _showSnackBar(
+          'Cannot add more "${product.name}". Only $maxAvailable available in stock ($currentInCart already on table).',
+          isError: true,
+        );
+        return;
+      }
+    }
+    final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
-      final state = _stateFor(_cartTable!.id);
       state.hasLocalEdits = true;
       final items = state.items;
 
-      // Build the line this tap would create, then look for one that already
-      // matches it. Comparing signatures rather than product ids is what keeps
-      // a second "Combo A + Extra cheese" from becoming its own row: the old
-      // check only topped up `isNormal` products, so every combo and every
-      // modifier product appended a fresh line of quantity 1.
       final incoming = _DineInCartItem(
         product: product,
+        quantity: quantity,
         selectedModifiers:
             chosenModifiers ??
-            (product.isModifier ? List.from(product.modifiers) : []),
+            ((modifierEntries == null && product.isModifier)
+                ? List.from(product.modifiers)
+                : []),
+        modifierEntries: modifierEntries,
+        comboSelections: comboSelections,
       );
 
       final idx = items.indexWhere((c) => c.signature == incoming.signature);
       if (idx >= 0) {
-        items[idx].quantity++;
+        items[idx].quantity += quantity;
       } else {
         items.add(incoming);
       }
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _openModifierCustomizationPopup(ProductModel product) {
@@ -851,6 +1924,21 @@ class _DineInScreenState extends State<DineInScreen>
     );
   }
 
+  Future<void> _openComboPopup(ProductModel product) async {
+    final result = await ComboModifierSelectionDialog.show(
+      context,
+      comboProduct: product,
+      resolveSetsForItem: _catalog.getModifierSetsForProduct,
+      formatCurrency: formatCurrency,
+    );
+    if (result == null || !mounted) return;
+    _addLineToCart(
+      product,
+      quantity: result.quantity,
+      comboSelections: result.configs,
+    );
+  }
+
   /// Tops up one cart line.
   ///
   /// Line-based, not product-based: with two configurations of the same product
@@ -859,32 +1947,53 @@ class _DineInScreenState extends State<DineInScreen>
   void _incrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
     if (!item.product.isSellable) return;
+    if (item.product.trackStock) {
+      final currentInCart = _getQty(item.product.id);
+      final maxAvailable = item.product.stock ?? 0;
+      if (currentInCart + 1 > maxAvailable) {
+        _showSnackBar(
+          'Cannot add more "${item.product.name}". Only $maxAvailable available in stock.',
+          isError: true,
+        );
+        return;
+      }
+    }
+    final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
-      _stateFor(_cartTable!.id).hasLocalEdits = true;
+      state.hasLocalEdits = true;
       item.quantity++;
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _decrementLine(_DineInCartItem item) {
     if (_cartTable == null) return;
+    final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
-      final state = _stateFor(_cartTable!.id);
       state.hasLocalEdits = true;
       if (item.quantity > 1) {
         item.quantity--;
       } else {
         state.items.remove(item);
       }
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
+    _handlePostItemMutation(state, removedMsg);
   }
 
   void _removeLine(_DineInCartItem item) {
     if (_cartTable == null) return;
+    final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
     setState(() {
-      final state = _stateFor(_cartTable!.id);
       state.hasLocalEdits = true;
       state.items.remove(item);
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
+    _handlePostItemMutation(state, removedMsg);
   }
 
   /// Quantity badge on a product card: the total across every configuration of
@@ -926,8 +2035,11 @@ class _DineInScreenState extends State<DineInScreen>
   /// Leaves the current state alone when the server cannot be reached.
   Future<void> _refreshKitchenSent(int tableId, int orderId) async {
     final sent = await OrderService.instance.getKitchenSentQuantities(orderId);
-    if (sent == null || !mounted) return;
-    setState(() => _stateFor(tableId).kitchenSent = sent);
+    if (sent == null || !mounted || _cartTable?.id != tableId) return;
+    setState(() {
+      _cartState.kitchenSent = sent;
+      _cartState.hasLocalEdits = false;
+    });
   }
 
   /// Saves the current cart onto this table's open order and prints whatever
@@ -948,214 +2060,248 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
+    final table = _cartTable!;
+    final cartState = _stateFor(table.id);
+
     // The button is grey in this case, so this is a press on a dead control
     // rather than a mistake worth an error. Said out loud all the same: a tap
     // that does nothing and says nothing reads as a broken button.
-    if (!_stateFor(_cartTable!.id).hasPendingKitchenWork) {
+    if (!cartState.hasPendingKitchenWork) {
       _showSnackBar('The kitchen already has everything on this order.');
       return;
     }
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
+    if (!_revalidateTableCoupon(cartState)) return;
+
+    // Call GET /api/products/sync-status before Kitchen In (validates both sync & cash register)
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Kitchen In',
     );
-
-    final table = _cartTable!;
-    final cartState = _stateFor(table.id);
-
-    final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
-
-    // Saved before anything is printed, and saved in full: the delta is
-    // computed on the server from these rows, so the kitchen's next ticket is
-    // only as correct as this write.
-    final res = await OrderService.instance.placeOrder(
-      items: itemsPayload,
-      subtotal: _subtotal,
-      discountType: cartState.discountType,
-      discountValue: cartState.discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
-      grandTotal: _grandTotal,
-      orderStatus: OrderService.statusKitchenIn,
-      orderType: OrderService.typeDineIn,
-      floorId: table.floorId,
-      floorName: table.floorName,
-      tableId: table.id,
-      tableName: table.tableName,
-    );
-
-    if (!mounted) return;
-    Navigator.pop(context);
-
-    if (res['success'] == true) {
-      // Store the new order id for this table
-      cartState.activeOrderId = res['order_id'] as int?;
-      final orderNum = res['order_number'] as String? ?? 'ORD-DINEIN';
-      cartState.activeOrderNumber = res['order_number'] as String?;
-
-      // Kitchen In prints the kitchen's copy and nothing else. The customer
-      // receipt belongs to Complete — the table has not paid yet, and handing
-      // a bill to a kitchen that is still cooking is the wrong paper twice.
-      final orderId = AppConstants.parseInt(res['order_id']);
-      KitchenDeltaResult? printResult;
-      if (orderId > 0) {
-        printResult = await ReceiptService.printKitchenDelta(
-          order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
-        );
-        if (!mounted) return;
-
-        // Reread rather than assume. The button must reflect what the kitchen
-        // was actually told, and only the server knows that — the print may
-        // have failed, or another terminal may have sent part of this round
-        // while the ticket was feeding.
-        await _refreshKitchenSent(table.id, orderId);
-        if (!mounted) return;
-      }
-
-      // Mark table as Reserved (orange)
-      await FloorTableService.instance.updateTableStatus(table.id, 'Reserved');
-      if (!mounted) return;
-
-      // Refresh table grid to show orange Reserved state
-      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
-
-      // A failure here is the one thing the cashier has to act on — the food
-      // is saved but the kitchen has no paper for it — so it is said plainly
-      // instead of being buried under the success dialog.
-      if (printResult != null &&
-          !printResult.printed &&
-          !printResult.skipped &&
-          printResult.hadWork) {
-        _showSnackBar(
-          'Order saved, but the kitchen ticket did not print. '
-          'Kitchen In is still pending — press it again.',
-          isError: true,
-        );
-      }
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.kitchen_rounded,
-                  color: Color(0xFFF59E0B),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Sent to Kitchen!',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  'Status: Kitchen In',
-                  style: GoogleFonts.inter(
-                    color: const Color(0xFFD97706),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Total: ${formatCurrency(_grandTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Table is now Reserved. View in Kitchen In page.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _closeCart();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFF59E0B),
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      _showSnackBar(
-        res['message'] ?? 'Failed to send to kitchen',
-        isError: true,
-      );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
+      return;
     }
+
+    final modErr = _findDineInCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
+      return;
+    }
+
+    // 1. Display the existing Send to Kitchen popup immediately.
+    // While the API request is processing, display only a loader inside the popup.
+    final initialOrderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+    final initialTotal = _grandTotal;
+    final itemCount = _currentCart.fold(0, (sum, i) => sum + i.quantity);
+
+    await showKitchenInDialog(
+      context: context,
+      tableName: table.tableName,
+      floorName: table.floorName,
+      initialOrderNum: initialOrderNum,
+      initialTotal: initialTotal,
+      itemCount: itemCount,
+      onSendToKitchen: () async {
+        // Sync check inside popup loading phase
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update the product before sending to kitchen.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+
+        // Capture items being reduced/voided in this Kitchen In submission
+        final List<_DineInVoidItem> deltaVoids = [];
+        for (final entry in cartState.kitchenSent.entries) {
+          final sentQty = entry.value;
+          final currentQty = cartState.kitchenCurrent[entry.key] ?? 0;
+          final diff = sentQty - currentQty;
+          if (diff > 0) {
+            final prevItem = cartState.items.cast<_DineInCartItem?>().firstWhere(
+                  (i) => i?.kitchenKey == entry.key,
+                  orElse: () => null,
+                );
+            if (prevItem != null) {
+              deltaVoids.add(
+                _DineInVoidItem(
+                  productId: prevItem.product.id,
+                  productName: prevItem.product.name,
+                  price: prevItem.unitPrice,
+                  quantity: diff,
+                  modifierNames: prevItem.modifierEntries.isNotEmpty
+                      ? prevItem.modifierEntries.map((m) => m.formattedLabel).toList()
+                      : prevItem.selectedModifiers.map((m) => m.name).toList(),
+                  comboItemNames: prevItem.comboSelections.isNotEmpty
+                      ? prevItem.comboSelections.expand((c) => [
+                          c.includedProduct.name,
+                          ...c.selectedModifiers.map((m) => '  • ${m.formattedLabel}'),
+                        ]).toList()
+                      : prevItem.product.comboItems.map((c) => c.name).toList(),
+                ),
+              );
+            } else {
+              final parts = entry.key.split('|');
+              final pId = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
+              final pName = parts.length > 1 ? parts[1] : 'Item';
+              final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
+              deltaVoids.add(
+                _DineInVoidItem(
+                  productId: pId,
+                  productName: pName,
+                  price: pPrice,
+                  quantity: diff,
+                ),
+              );
+            }
+          }
+        }
+
+        final itemsPayload = _currentCart.map((i) => i.toOrderItem()).toList();
+
+        final res = await OrderService.instance.placeOrder(
+          items: itemsPayload,
+          subtotal: _subtotal,
+          discountType: cartState.discountType,
+          discountValue: cartState.discountValue,
+          discountAmount: _discountAmount,
+          taxPercentage: _pricing.taxPercentage,
+          taxAmount: _taxAmount,
+          taxGroupId: _pricing.taxGroupId,
+          taxGroupName: _pricing.taxGroupName,
+          taxBreakdown: _pricing.taxBreakdown,
+          grandTotal: _grandTotal,
+          orderStatus: OrderService.statusKitchenIn,
+          orderType: OrderService.typeDineIn,
+          floorId: table.floorId,
+          floorName: table.floorName,
+          tableId: table.id,
+          tableName: table.tableName,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          customerId: cartState.customerId,
+          customerName: cartState.customerName,
+          customerPhone: cartState.customerPhone,
+          couponId: cartState.appliedCoupons.isNotEmpty &&
+                  cartState.appliedCoupons.first.id > 0
+              ? cartState.appliedCoupons.first.id
+              : null,
+          couponCode: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons.first.couponCode
+              : null,
+          coupons:
+              cartState.appliedCoupons.isNotEmpty ? cartState.appliedCoupons : null,
+        );
+
+        if (res['success'] == true) {
+          cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;
+          final savedTotal = res['grand_total'] != null
+              ? AppConstants.parseDouble(res['grand_total'])
+              : _grandTotal;
+          cartState.activeOrderId = res['order_id'] as int?;
+          final orderNum = res['order_number'] as String? ?? initialOrderNum;
+          cartState.activeOrderNumber = res['order_number'] as String?;
+
+          final orderId = AppConstants.parseInt(res['order_id']);
+          KitchenDeltaResult? printResult;
+          if (orderId > 0) {
+            printResult = await ReceiptService.printKitchenDelta(
+              order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
+            );
+
+            // Accumulate voided items in cartState.voidedItems
+            final voidToAdd = printResult.voidItems.isNotEmpty
+                ? printResult.voidItems.map((vl) => _DineInVoidItem(
+                      productId: vl.productId,
+                      productName: vl.productName,
+                      price: vl.price,
+                      quantity: vl.quantity,
+                    )).toList()
+                : deltaVoids;
+
+            for (final dv in voidToAdd) {
+              final existing = cartState.voidedItems.cast<_DineInVoidItem?>().firstWhere(
+                    (v) => (v?.productId != null && v?.productId == dv.productId) || v?.productName == dv.productName,
+                    orElse: () => null,
+                  );
+              if (existing != null) {
+                existing.quantity += dv.quantity;
+              } else {
+                cartState.voidedItems.add(dv);
+              }
+            }
+
+            await _refreshKitchenSent(table.id, orderId);
+
+            final seenKeys = <String>{};
+            final cachedKitchenSent = <Map<String, dynamic>>[];
+            for (final item in cartState.items) {
+              final sentQty = cartState.kitchenSent[item.kitchenKey] ?? 0;
+              if (sentQty > 0 && seenKeys.add(item.kitchenKey)) {
+                cachedKitchenSent.add({
+                  'product_id': item.product.id,
+                  'product_name': item.formattedName,
+                  'price': item.unitPrice,
+                  'quantity': sentQty,
+                });
+              }
+            }
+            await OrderSqlite.instance.updateOrderKitchenState(
+              orderId,
+              kitchenSentItems: cachedKitchenSent,
+              voidItems: cartState.voidedItems.map((v) => v.toJson()).toList(),
+            );
+          }
+
+          if (orderId > 0) {
+            await FloorPlanState.instance.onTableOrderPlaced(
+              tableId: table.id,
+              orderId: orderId,
+              orderNumber: cartState.activeOrderNumber ?? '',
+            );
+          } else {
+            if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
+          }
+
+          if (printResult != null &&
+              !printResult.printed &&
+              !printResult.skipped &&
+              printResult.hadWork) {
+            _showSnackBar(
+              'Order saved, but the kitchen ticket did not print. '
+              'Kitchen In is still pending — press it again.',
+              isError: true,
+            );
+          }
+
+          return {
+            'success': true,
+            'order_number': orderNum,
+            'grand_total': savedTotal,
+          };
+        } else {
+          final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+          if (syncEx != null) {
+            throw syncEx;
+          }
+          return {
+            'success': false,
+            'message': res['message']?.toString().isNotEmpty == true
+                ? res['message'].toString()
+                : 'Something went wrong. Please try again.',
+          };
+        }
+      },
+      onFinish: () {
+        _closeCart();
+      },
+    );
   }
 
   // ── COMPLETE ORDER ────────────────────────────────────────────
@@ -1173,9 +2319,39 @@ class _DineInScreenState extends State<DineInScreen>
       final combos = <ReceiptSubItem>[];
       final mods = <ReceiptSubItem>[];
 
-      if (i.product.isCombo && i.product.comboItems.isNotEmpty) {
-        for (var c = 0; c < i.product.comboItems.length; c++) {
-          combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+      if (i.product.isCombo &&
+          (i.comboSelections.isNotEmpty || i.product.comboItems.isNotEmpty)) {
+        if (i.comboSelections.isNotEmpty) {
+          for (var c = 0; c < i.comboSelections.length; c++) {
+            final sel = i.comboSelections[c];
+            final nestedMods = <ReceiptSubItem>[];
+            for (var k = 0; k < sel.selectedModifiers.length; k++) {
+              final m = sel.selectedModifiers[k];
+              final label = m.quantity > 1
+                  ? '${m.modifierName} x${m.quantity}'
+                  : m.modifierName;
+              nestedMods.add(ReceiptSubItem(id: k, name: label));
+            }
+            combos.add(
+              ReceiptSubItem(
+                id: c,
+                name: sel.includedProduct.name,
+                modifiers: nestedMods,
+              ),
+            );
+          }
+        } else {
+          for (var c = 0; c < i.product.comboItems.length; c++) {
+            combos.add(ReceiptSubItem(id: c, name: i.product.comboItems[c].name));
+          }
+        }
+      } else if (i.modifierEntries.isNotEmpty) {
+        for (var k = 0; k < i.modifierEntries.length; k++) {
+          final m = i.modifierEntries[k];
+          final label = m.quantity > 1
+              ? '${m.modifierName} (x${m.quantity})'
+              : m.modifierName;
+          mods.add(ReceiptSubItem(id: k, name: label));
         }
       } else if (i.selectedModifiers.isNotEmpty) {
         final counts = <String, int>{};
@@ -1193,6 +2369,8 @@ class _DineInScreenState extends State<DineInScreen>
       out.add(
         ReceiptItem(
           cartItemId: idx,
+          productId: i.product.id,
+          categoryId: i.product.categoryId,
           name: i.product.name,
           quantity: i.quantity,
           lineTotal: i.total,
@@ -1211,228 +2389,316 @@ class _DineInScreenState extends State<DineInScreen>
       return;
     }
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(
-        child: CircularProgressIndicator(color: AppConstants.posGreen),
-      ),
-    );
-
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
+    if (!_revalidateTableCoupon(cartState)) return;
 
-    String orderNum = 'ORD-DINEIN';
-
-    // The cart is saved first, whether or not Kitchen In was ever pressed.
-    //
-    // Completing used to write only the status when a Kitchen In order already
-    // existed, which left the stored order holding the items as they were at
-    // the last Kitchen In. A round added after it was charged for on the
-    // receipt — built from this cart — and missing from Sales History, and the
-    // kitchen was never told about it either. One save closes all three gaps.
-    //
-    // Sent as KitchenIn rather than Completed so it folds into the table's open
-    // order instead of opening a second one; the status is moved on below.
-    final saveRes = await OrderService.instance.placeOrder(
-      items: _currentCart.map((i) => i.toOrderItem()).toList(),
-      subtotal: _subtotal,
-      discountType: cartState.discountType,
-      discountValue: cartState.discountValue,
-      discountAmount: _discountAmount,
-      taxPercentage: _taxPercentage,
-      taxAmount: _taxAmount,
-      grandTotal: _grandTotal,
-      orderStatus: OrderService.statusKitchenIn,
-      orderType: OrderService.typeDineIn,
-      floorId: table.floorId,
-      floorName: table.floorName,
-      tableId: table.id,
-      tableName: table.tableName,
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
     );
-
-    if (!mounted) return;
-
-    if (saveRes['success'] != true) {
-      Navigator.pop(context);
-      _showSnackBar(
-        saveRes['message'] ?? 'Failed to save the order',
-        isError: true,
-      );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled ||
+        !mounted) {
       return;
     }
 
-    final orderId = AppConstants.parseInt(saveRes['order_id']);
-    cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
-    orderNum = saveRes['order_number'] as String? ??
-        cartState.activeOrderNumber ??
-        orderNum;
-    cartState.activeOrderNumber = orderNum;
+    final modErr = _findDineInCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
+      return;
+    }
 
-    // Anything the kitchen has not seen goes out now, before the order closes.
-    // Ordinarily there is nothing: Kitchen In has already sent it, and this
-    // prints nothing at all. It matters for a table charged straight from the
-    // counter — the food still has to be cooked from something.
-    final kitchenResult = orderId > 0
-        ? await ReceiptService.printKitchenDelta(
-            order: {'id': orderId, 'order_number': orderNum},
-          )
-        : null;
-    if (!mounted) return;
+    // 2. Immediately display the existing Select Payment Type popup.
+    // Maintain the exact existing popup height and width.
+    // Initially, display only the loader inside the popup while the required API data is loading.
+    final paymentSelection = await showPaymentMethodSelectionDialog(
+      context,
+      orderNumber: cartState.activeOrderNumber,
+      subtitle: 'Dine-In · ${table.tableName}',
+      grandTotal: _grandTotal,
+      customerId: cartState.customerId,
+      customerName: cartState.customerName,
+      customerCredits: cartState.customerCredits,
+      customerPoints: cartState.customerPoints,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw ProductSyncRequiredException(
+            message: syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Some products have been updated in the Admin Panel. Please update the product before proceeding with payment.',
+            pendingProductIds: syncStatus.pendingProductIds,
+            pendingModifierIds: syncStatus.pendingModifierIds,
+            pendingModifierSetIds: syncStatus.pendingModifierSetIds,
+            pendingCount: syncStatus.pendingCount,
+          );
+        }
+      },
+    );
+    if (paymentSelection == null || !mounted) return;
+    final selectedPaymentMethod = paymentSelection.paymentMethod;
+    final splitPayments = paymentSelection.splitPayments;
 
-    final res = await OrderService.instance.updateOrderStatus(
-      cartState.activeOrderId ?? orderId,
-      OrderService.statusCompleted,
+    // Subterminal cash gating check before checkout
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
+    // 3. Immediately display the existing Receipt popup with its exact height and width.
+    // Initially, show only the loader inside the popup.
+    // Do not wait for the receipt API response before displaying the popup.
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
+          final active = await OrderService.instance.getActiveOrderForTable(table.id);
+          if (active != null) {
+            cartState.activeOrderId = AppConstants.parseInt(active['id']);
+            cartState.activeOrderNumber = active['order_number'] as String?;
+            cartState.kitchenSent = kitchenSentFromOrder(active);
+            cartState.serverHadCoupon =
+                active['applied_coupon_id'] != null ||
+                (active['applied_coupon_code']?.toString().trim().isNotEmpty ??
+                    false);
+          }
+        }
+
+        String orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+        final existingOrderId = cartState.activeOrderId;
+        int orderId = existingOrderId ?? 0;
+
+        // If the table was already sent to Kitchen In and has no pending unsent kitchen items:
+        final alreadySentToKitchen = (existingOrderId != null && existingOrderId > 0) &&
+            !cartState.hasPendingKitchenWork;
+
+        if (!alreadySentToKitchen) {
+          // Direct checkout or table with newly added items: save changes.
+          final saveRes = await OrderService.instance.placeOrder(
+            items: _currentCart.map((i) => i.toOrderItem()).toList(),
+            subtotal: _subtotal,
+            discountType: cartState.discountType,
+            discountValue: cartState.discountValue,
+            discountAmount: _discountAmount,
+            taxPercentage: _pricing.taxPercentage,
+            taxAmount: _taxAmount,
+            taxGroupId: _pricing.taxGroupId,
+            taxGroupName: _pricing.taxGroupName,
+            taxBreakdown: _pricing.taxBreakdown,
+            grandTotal: _grandTotal,
+            orderStatus: OrderService.statusKitchenIn,
+            orderType: OrderService.typeDineIn,
+            floorId: table.floorId,
+            floorName: table.floorName,
+            tableId: table.id,
+            tableName: table.tableName,
+            pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+            customerId: cartState.customerId,
+            customerName: cartState.customerName,
+            customerPhone: cartState.customerPhone,
+            paymentMethod: selectedPaymentMethod,
+            splitPayments: splitPayments,
+            couponId: cartState.appliedCoupons.isNotEmpty &&
+                    cartState.appliedCoupons.first.id > 0
+                ? cartState.appliedCoupons.first.id
+                : null,
+            couponCode: cartState.appliedCoupons.isNotEmpty
+                ? cartState.appliedCoupons.first.couponCode
+                : null,
+            coupons:
+                cartState.appliedCoupons.isNotEmpty ? cartState.appliedCoupons : null,
+          );
+
+          if (saveRes['success'] != true) {
+            final syncEx = ProductSyncRequiredException.tryFromResponseMap(saveRes);
+            if (syncEx != null) throw syncEx;
+            throw Exception(saveRes['message'] ?? 'Failed to save the order');
+          }
+
+          cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;
+          orderId = AppConstants.parseInt(saveRes['order_id']);
+          cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
+          orderNum = saveRes['order_number'] as String? ??
+              cartState.activeOrderNumber ??
+              orderNum;
+          cartState.activeOrderNumber = orderNum;
+
+          // Print any pending unsent items for the kitchen
+          if (orderId > 0) {
+            await ReceiptService.printKitchenDelta(
+              order: {'id': orderId, 'order_number': orderNum},
+            );
+          }
+        }
+
+        final finalOrderId = cartState.activeOrderId ?? orderId;
+        if (finalOrderId > 0) {
+          ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+        }
+
+        final businessName = await ReceiptService.resolveBusinessName();
+
+        final pricingRo = _pricing.roundOffAmount;
+        final finalRo = _pricing.hasRoundOff ? pricingRo : 0.0;
+        final finalOrigAmt = _pricing.hasRoundOff ? _pricing.originalAmount : null;
+        final finalPayableAmt =
+            _pricing.hasRoundOff ? _pricing.payableAmount : _grandTotal;
+        final finalRoType = _pricing.hasRoundOff ? _roundOffType : null;
+
+        final receiptCoupons = [
+          for (final c in _pricing.appliedCoupons)
+            ReceiptCouponEntry(
+              couponId: c.coupon.id > 0 ? c.coupon.id : null,
+              couponName: c.coupon.couponName,
+              couponCode: c.coupon.couponCode,
+              couponType: c.coupon.couponType,
+              deductionMode: c.deductionMode,
+              quantity: c.quantity,
+              unitDiscountAmount: c.unitDiscountAmount,
+              actualDiscountAmount: c.totalDiscountAmount,
+            ),
+        ];
+        final primaryDineCoupon = cartState.appliedCoupons.isNotEmpty
+            ? cartState.appliedCoupons.first.coupon
+            : null;
+        final pointsCfg = await SettingsService.instance.getPointsSettings();
+        final previewPointsEarned = SettingsService.calculateEarnedPoints(
+          orderStatus: OrderService.statusCompleted,
+          customerId: cartState.customerId,
+          qualifyingAmount: finalPayableAmt,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pointsValue: pointsCfg.pointsValue,
+          minOrderAmount: pointsCfg.minOrderAmount,
+        );
+        final previewPointsRedeemed = paymentSelection.pointsUsed ??
+            ((splitPayments ?? const <Map<String, dynamic>>[]).fold<int>(
+              0,
+              (acc, sp) {
+                final pm =
+                    (sp['payment_method'] ?? sp['method'] ?? '').toString();
+                if (!SettingsService.isPointsPaymentMethod(pm)) return acc;
+                final explicitPts = AppConstants.parseInt(sp['points_used']);
+                return acc +
+                    (explicitPts > 0
+                        ? explicitPts
+                        : SettingsService.computePointsRequiredForCurrency(
+                            AppConstants.parseDouble(sp['amount']),
+                            redeemAmount: pointsCfg.redeemAmount,
+                          ));
+              },
+            ));
+        final receiptOrder = ReceiptOrder(
+          orderNumber: orderNum,
+          status: OrderService.statusCompleted,
+          subtotal: _subtotal,
+          discount: _discountAmount,
+          taxAmount: _taxAmount,
+          taxPercentage: _pricing.taxPercentage,
+          taxBreakdown: _pricing.taxBreakdown,
+          total: _grandTotal,
+          originalAmount: finalOrigAmt,
+          roundOffAmount: finalRo,
+          payableAmount: finalPayableAmt,
+          roundOffType: finalRoType,
+          createdAt: DateTime.now(),
+          orderType: OrderService.typeDineIn,
+          tableName: table.tableName,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pointsEarned: previewPointsEarned,
+          pointsRedeemed: previewPointsRedeemed,
+          couponName: receiptCoupons.isNotEmpty
+              ? receiptCoupons.map((c) => c.couponName).join(', ')
+              : primaryDineCoupon?.couponName,
+          couponCode: primaryDineCoupon?.couponCode,
+          couponType: primaryDineCoupon?.couponType,
+          couponDiscount: _couponDiscountAmount,
+          couponDeductionMode: _pricing.deductionMode,
+          coupons: receiptCoupons,
+          couponBeforeGstDiscountOverride: _pricing.beforeGstCouponDiscount,
+          couponAfterGstDiscountOverride: _pricing.afterGstCouponDiscount,
+        );
+        final receiptItems = _buildReceiptItems();
+
+        return ReceiptLoadPayload(
+          order: receiptOrder,
+          items: receiptItems,
+          businessName: businessName,
+        );
+      },
     );
 
-    if (!mounted) return;
-    Navigator.pop(context);
+    if (receiptDone != true || !mounted) return;
 
-    if (kitchenResult != null &&
-        !kitchenResult.printed &&
-        !kitchenResult.skipped &&
-        kitchenResult.hadWork) {
-      _showSnackBar(
-        'The kitchen ticket for this order did not print.',
-        isError: true,
-      );
-    }
+    // 4. Dine-In – Order Completed Popup
+    // When the user clicks Done in the Receipt popup:
+    // Immediately display the existing Order Completed popup.
+    // Maintain its exact existing height and width.
+    // Initially, show only a loader while the completion API request is processing.
+    // Once the response is received successfully, display the order completion details.
+    final finalOrderId = cartState.activeOrderId ?? 0;
+    final orderNum = cartState.activeOrderNumber ?? 'ORD-DINEIN';
+    final currentFloorName = table.floorName;
+    final currentTableName = table.tableName;
+    final currentPaidTotal = _grandTotal;
 
-    if (res['success'] == true) {
-      // Snapshot the receipt before the per-table cart is discarded.
-      final receiptOrder = ReceiptOrder(
-        orderNumber: orderNum,
-        status: OrderService.statusCompleted,
-        subtotal: _subtotal,
-        discount: _discountAmount,
-        taxAmount: _taxAmount,
-        taxPercentage: _taxPercentage,
-        total: _grandTotal,
-        createdAt: DateTime.now(),
-      );
-      final receiptItems = _buildReceiptItems();
+    await showOrderCompletedDialog(
+      context: context,
+      orderNum: orderNum,
+      tableName: currentTableName,
+      floorName: currentFloorName,
+      selectedPaymentMethod: selectedPaymentMethod,
+      initialPaidTotal: currentPaidTotal,
+      onCompleteOrder: () async {
+        final res = await OrderService.instance.updateOrderStatus(
+          finalOrderId,
+          OrderService.statusCompleted,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+          pax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+          discountType: cartState.discountType,
+          discountValue: cartState.discountValue,
+          couponId: cartState.appliedCoupons.isNotEmpty &&
+                  cartState.appliedCoupons.first.id > 0
+              ? cartState.appliedCoupons.first.id
+              : null,
+          couponCode: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons.first.couponCode
+              : null,
+          coupons: cartState.appliedCoupons.isNotEmpty
+              ? cartState.appliedCoupons
+              : (cartState.serverHadCoupon ? const [] : null),
+          removeCoupon:
+              cartState.appliedCoupons.isEmpty && cartState.serverHadCoupon,
+          customerId: cartState.customerId,
+          customerName: cartState.customerName,
+          customerPhone: cartState.customerPhone,
+        );
 
-      // Free the table (green = Available)
-      await FloorTableService.instance.updateTableStatus(table.id, 'Available');
-      if (!mounted) return;
+        if (res['success'] == true) {
+          if (finalOrderId > 0) {
+            ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
+          }
+          // Mark the table as Available immediately in shared state + SQLite.
+          await FloorTableService.instance.updateTableStatus(table.id, 'Available');
+          await FloorPlanState.instance.onTableReleased(tableId: table.id);
+          // Clear temporary cart state for this table
+          _cartState = _TableCartState();
+        }
 
-      // Clear cart state for this table
-      _tableCartMap.remove(table.id);
-
-      // Completing a Dine-In order is the only point where the customer
-      // receipt is printed (Kitchen In never prints it).
-      final businessName = await ReceiptService.resolveBusinessName();
-      if (!mounted) return;
-      await showReceiptPreview(
-        context: context,
-        order: receiptOrder,
-        items: receiptItems,
-        businessName: businessName,
-      );
-      if (!mounted) return;
-
-      // Refresh table grid
-      if (_selectedFloor != null) _loadTablesForFloor(_selectedFloor!.id);
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-          ),
-          title: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: AppConstants.posGreen,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Order Completed!',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Order: $orderNum',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: Colors.black,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Floor: ${table.floorName ?? "—"}  •  Table: ${table.tableName}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Total: ${formatCurrency(_grandTotal)}',
-                style: GoogleFonts.inter(
-                  color: AppConstants.posGreenDark,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Table is now Available. Order moved to history.',
-                style: GoogleFonts.inter(
-                  color: Colors.black87,
-                  fontSize: 12.5,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _closeCart();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-              ),
-              child: Text(
-                'Done',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      _showSnackBar(
-        res['message'] ?? 'Failed to complete order',
-        isError: true,
-      );
-    }
+        return res;
+      },
+      onFinish: () {
+        _closeCart();
+      },
+    );
   }
 
   // ── FILTERED PRODUCTS ────────────────────────────────────────
@@ -1512,8 +2778,11 @@ class _DineInScreenState extends State<DineInScreen>
 
         return GestureDetector(
           onTap: () {
-            setState(() => _selectedFloor = floor);
-            _loadTablesForFloor(floor.id);
+            setState(() {
+              _selectedFloor = floor;
+              // Floor-switch is free: tables live in FloorPlanState, already indexed.
+              _tables = FloorPlanState.instance.tablesForFloor(floor.id);
+            });
           },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
@@ -1628,15 +2897,6 @@ class _DineInScreenState extends State<DineInScreen>
   // ══════════════════════════════════════════════════
 
   Widget _buildTableGrid() {
-    if (_selectedFloor == null) {
-      return Center(
-        child: Text(
-          'No floors available',
-          style: GoogleFonts.inter(color: AppConstants.posTextLight),
-        ),
-      );
-    }
-
     return Container(
       color: AppConstants.posBackground,
       padding: const EdgeInsets.all(16),
@@ -1645,7 +2905,41 @@ class _DineInScreenState extends State<DineInScreen>
         children: [
           _buildFloorCard(),
           const SizedBox(height: 16),
-          Expanded(child: _buildTablesCard()),
+          Expanded(
+            child: _selectedFloor == null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.domain_disabled_rounded,
+                          size: 48,
+                          color: AppConstants.posTextLight,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No floors available',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Tap the Refresh button above to load floors from server.',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: AppConstants.posTextLight,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : _isFloorPlanView
+                    ? _buildFloorPlanCanvasCard()
+                    : _buildTablesCard(),
+          ),
         ],
       ),
     );
@@ -1667,9 +2961,59 @@ class _DineInScreenState extends State<DineInScreen>
             iconBackground: AppConstants.posGreenLight,
             title: 'Floor',
             subtitle: 'Choose a floor to view its tables',
-            trailing: _floors.isEmpty
-                ? null
-                : Container(
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_floors.isNotEmpty) ...[
+                  // Floor Plan toggle button
+                  InkWell(
+                    onTap: () async {
+                      if (!mounted) return;
+                      final next = !_isFloorPlanView;
+                      setState(() {
+                        _isFloorPlanView = next;
+                      });
+                      await SettingsService.instance.setDineInTableView(
+                        next ? SettingsService.kDineInViewFloorPlan : SettingsService.kDineInViewGrid,
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _isFloorPlanView ? AppConstants.posGreen : Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _isFloorPlanView ? AppConstants.posGreen : AppConstants.posBorderMedium,
+                          width: 1.2,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _isFloorPlanView ? Icons.grid_view_rounded : Icons.architecture_rounded,
+                            size: 15,
+                            color: _isFloorPlanView ? Colors.white : AppConstants.posTextDark,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _isFloorPlanView ? 'Table Grid' : 'Floor Plan',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: _isFloorPlanView ? Colors.white : AppConstants.posTextDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 5,
@@ -1688,6 +3032,13 @@ class _DineInScreenState extends State<DineInScreen>
                       ),
                     ),
                   ),
+                  const SizedBox(width: 8),
+                ],
+                _FloorRefreshButton(
+                  onRefresh: _handleRefreshFloorPlan,
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
           if (_floors.isEmpty)
@@ -1709,6 +3060,7 @@ class _DineInScreenState extends State<DineInScreen>
 
   Widget _buildTablesCard() {
     final availableCount = _tables.where((t) => t.isAvailable).length;
+    final reservedCount = _tables.where((t) => t.isReserved).length;
 
     return Container(
       width: double.infinity,
@@ -1728,13 +3080,15 @@ class _DineInScreenState extends State<DineInScreen>
               iconBackground: const Color(0xFFFFF7ED),
               title: 'Tables — ${_selectedFloor!.name}',
               subtitle:
-                  '${_tables.length} tables  •  $availableCount available',
+                  '${_tables.length} tables  •  $availableCount available${reservedCount > 0 ? '  •  $reservedCount reserved' : ''}',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _legendDot(const Color(0xFF10B981), 'Available'),
                   const SizedBox(width: 14),
-                  _legendDot(const Color(0xFFF97316), 'Reserved'),
+                  _legendDot(const Color(0xFF2563EB), 'Reserved'),
+                  const SizedBox(width: 14),
+                  _legendDot(const Color(0xFFF97316), 'Occupied'),
                 ],
               ),
             ),
@@ -1797,31 +3151,337 @@ class _DineInScreenState extends State<DineInScreen>
     );
   }
 
+  // ── Floor Plan canvas: visual representation of the restaurant layout ──
+
+  Widget _buildFloorPlanCanvasCard() {
+    final floor = _selectedFloor!;
+    final availableCount = _tables.where((t) => t.isAvailable).length;
+    final occupiedCount = _tables.where((t) => t.hasActiveOrder).length;
+    final reservedCount = _tables.where((t) => t.isReserved).length;
+
+    final double canvasHeight = floor.canvasHeight > 0 ? floor.canvasHeight.toDouble() : 800.0;
+
+    // Build the table stack
+    Widget buildTableStack(double effectiveWidth, double effectiveHeight) {
+      return Container(
+        width: effectiveWidth,
+        height: effectiveHeight,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: const Color(0xFFCBD5E1), width: 1.5),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Stack(
+          children: [
+            for (var i = 0; i < _tables.length; i++)
+              () {
+                final table = _tables[i];
+                final allAtZero = _tables.length > 1 &&
+                    _tables.every((t) => t.positionX == 0.0 && t.positionY == 0.0);
+                double left = table.positionX;
+                double top = table.positionY;
+                if (allAtZero || (left == 0.0 && top == 0.0 && i > 0)) {
+                  final col = i % 5;
+                  final row = i ~/ 5;
+                  final w = table.width > 0 ? table.width : (table.shape.toLowerCase() == 'rectangle' ? 140.0 : 100.0);
+                  final h = table.height > 0 ? table.height : (table.shape.toLowerCase() == 'rectangle' ? 90.0 : 100.0);
+                  left = 40.0 + col * (w + 30.0);
+                  top = 40.0 + row * (h + 30.0);
+                }
+                return Positioned(
+                  left: left,
+                  top: top,
+                  width: table.width,
+                  height: table.height,
+                  child: _buildFloorPlanTableWidget(table),
+                );
+              }(),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      decoration: _sectionCardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header + Status Legend
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: AppConstants.posBorder)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppConstants.posGreenLight,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.architecture_rounded,
+                          size: 20,
+                          color: AppConstants.posGreenDark,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Floor Plan — ${floor.name}',
+                            style: GoogleFonts.inter(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${_tables.length} tables  •  $availableCount available${occupiedCount > 0 ? '  •  $occupiedCount occupied' : ''}${reservedCount > 0 ? '  •  $reservedCount reserved' : ''}',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                // Legend
+                _legendDot(const Color(0xFF10B981), 'Available ($availableCount)'),
+                const SizedBox(width: 14),
+                _legendDot(const Color(0xFF2563EB), 'Reserved ($reservedCount)'),
+                const SizedBox(width: 14),
+                _legendDot(const Color(0xFFF97316), 'Occupied ($occupiedCount)'),
+                const SizedBox(width: 16),
+                InkWell(
+                  onTap: () async {
+                    setState(() => _isFloorPlanView = false);
+                    await SettingsService.instance.setDineInTableView(SettingsService.kDineInViewGrid);
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppConstants.posBorderMedium),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.grid_view_rounded, size: 14, color: AppConstants.posTextDark),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Table Grid',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Canvas Workspace — Fixed Mode
+          Expanded(
+            child: _tables.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.table_restaurant_outlined,
+                          size: 48,
+                          color: AppConstants.posTextLight,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No tables on ${floor.name}',
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : ClipRect(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final availableWidth = constraints.maxWidth;
+                        final maxBottom = _tables.fold<double>(0.0, (prev, t) {
+                          final tBottom = t.positionY + t.height;
+                          return tBottom > prev ? tBottom : prev;
+                        });
+                        final effectiveHeight = (maxBottom + 60.0).clamp(
+                          constraints.maxHeight,
+                          canvasHeight + 200.0,
+                        );
+                        return SingleChildScrollView(
+                          scrollDirection: Axis.vertical,
+                          child: buildTableStack(availableWidth, effectiveHeight),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFloorPlanTableWidget(TableModel table) {
+    final bool isCircle = table.shape.toLowerCase() == 'circle';
+    final isInKitchen = table.isInKitchen;
+    final isReserved = table.isReserved;
+
+    final Color statusColor = isInKitchen
+        ? const Color(0xFFF97316)
+        : (isReserved ? const Color(0xFF2563EB) : const Color(0xFF10B981));
+
+    final Color statusBg = isInKitchen
+        ? const Color(0xFFFFF7ED)
+        : (isReserved ? const Color(0xFFF8FAFC) : Colors.white);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _handleTableTap(table),
+        onLongPress: () => _showTableActionDialog(table),
+        customBorder: isCircle
+            ? const CircleBorder()
+            : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          decoration: BoxDecoration(
+            color: statusBg,
+            shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
+            borderRadius: isCircle ? null : BorderRadius.circular(12),
+            border: Border.all(
+              color: statusColor,
+              width: 2.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: statusColor.withValues(alpha: 0.16),
+                blurRadius: 8,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    table.tableName,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  if (_openingTableId == table.id) ...[
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: statusColor,
+                      ),
+                    ),
+                  ] else if (table.pax > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '${table.pax} Pax',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: statusColor,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTableCard(TableModel table) {
-    final isAvail = table.isAvailable;
+    final bool isInKitchen = table.isInKitchen;
+    final bool isReserved = table.isReserved;
+
+    final Color statusColor = isInKitchen
+        ? const Color(0xFFF97316)
+        : isReserved
+            ? const Color(0xFF2563EB)
+            : const Color(0xFF10B981);
+
+    final Color statusBg = isInKitchen
+        ? const Color(0xFFFFF7ED)
+        : isReserved
+            ? const Color(0xFFEFF6FF)
+            : AppConstants.posGreenLight;
+
+    final String statusLabel = isInKitchen
+        ? 'Occupied'
+        : isReserved
+            ? 'Reserved'
+            : 'Available';
+
+    final String actionLabel = isInKitchen
+        ? 'View Order'
+        : 'Open Table';
+    final bool isOpening = _openingTableId == table.id;
+
     final hasCart =
-        _tableCartMap.containsKey(table.id) &&
-        _tableCartMap[table.id]!.items.isNotEmpty;
+        _cartTable?.id == table.id && _cartState.items.isNotEmpty;
     final cartCount = hasCart
-        ? _tableCartMap[table.id]!.items.fold<int>(0, (s, i) => s + i.quantity)
+        ? _cartState.items.fold<int>(0, (s, i) => s + i.quantity)
         : 0;
 
     return GestureDetector(
-      onTap: () => _openTableCart(table),
+      onTap: () => _handleTableTap(table),
+      onLongPress: () => _showTableActionDialog(table),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isAvail ? const Color(0xFF10B981) : const Color(0xFFF97316),
+            color: statusColor,
             width: 2.0,
           ),
           boxShadow: [
             BoxShadow(
-              color: isAvail
-                  ? const Color(0xFF10B981).withValues(alpha: 0.1)
-                  : const Color(0xFFF97316).withValues(alpha: 0.1),
+              color: statusColor.withValues(alpha: 0.12),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -1841,20 +3501,16 @@ class _DineInScreenState extends State<DineInScreen>
                         height: 10,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: isAvail
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFFF97316),
+                          color: statusColor,
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        isAvail ? 'Available' : 'Reserved',
+                        statusLabel,
                         style: GoogleFonts.inter(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: isAvail
-                              ? const Color(0xFF10B981)
-                              : const Color(0xFFF97316),
+                          color: statusColor,
                         ),
                       ),
                     ],
@@ -1869,34 +3525,64 @@ class _DineInScreenState extends State<DineInScreen>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    'ID: #${table.id}',
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      color: AppConstants.posTextLight,
-                    ),
+                  Row(
+                    children: [
+                      Text(
+                        'ID: #${table.id}',
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          color: AppConstants.posTextLight,
+                        ),
+                      ),
+                      if (table.pax > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '${table.pax} Pax',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const Spacer(),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     decoration: BoxDecoration(
-                      color: isAvail
-                          ? AppConstants.posGreenLight
-                          : const Color(0xFFFFF7ED),
+                      color: statusBg,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Center(
-                      child: Text(
-                        isAvail ? 'Open Table' : 'View Order',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: isAvail
-                              ? AppConstants.posGreen
-                              : const Color(0xFFF97316),
-                        ),
-                      ),
+                      child: isOpening
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: statusColor,
+                              ),
+                            )
+                          : Text(
+                              actionLabel,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: statusColor,
+                              ),
+                            ),
                     ),
                   ),
                 ],
@@ -1929,6 +3615,280 @@ class _DineInScreenState extends State<DineInScreen>
         ),
       ),
     );
+  }
+
+  void _showTableActionDialog(TableModel table) {
+    final bool isInKitchen = table.isInKitchen;
+    final bool isReserved = table.isReserved;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+        contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        title: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: isInKitchen
+                    ? const Color(0xFFFFF7ED)
+                    : isReserved
+                        ? const Color(0xFFEFF6FF)
+                        : const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                isInKitchen
+                    ? Icons.kitchen_rounded
+                    : isReserved
+                        ? Icons.bookmark_added_rounded
+                        : Icons.table_restaurant_rounded,
+                color: isInKitchen
+                    ? const Color(0xFFF97316)
+                    : isReserved
+                        ? const Color(0xFF2563EB)
+                        : const Color(0xFF10B981),
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    table.tableName,
+                    style: GoogleFonts.inter(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  Text(
+                    '${table.floorName ?? _selectedFloor?.name ?? 'Floor'}  •  ID #${table.id}',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextLight,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(height: 24, color: AppConstants.posBorder),
+
+            // If table is in kitchen (Orange): cannot reserve, disabled gray button
+            if (isInKitchen) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3F4F6),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE5E7EB)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.block_rounded, color: Color(0xFF9CA3AF), size: 20),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Reserve Table',
+                            style: GoogleFonts.inter(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF9CA3AF),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Cannot reserve table with an active kitchen order.',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: const Color(0xFF9CA3AF),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (isReserved) ...[
+              // If table is reserved (Blue): show Unreserve Table button
+              InkWell(
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _toggleTableReservation(table, 'Available');
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFA7F3D0)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.lock_open_rounded,
+                          color: Color(0xFF10B981),
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Unreserve Table',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF047857),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Make table Available for Dine-In & QR ordering.',
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                color: const Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: Color(0xFF10B981),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ] else ...[
+              // If table is available (Green): show Reserve Table button
+              InkWell(
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _toggleTableReservation(table, 'Reserved');
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.bookmark_add_rounded,
+                          color: Color(0xFF2563EB),
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Reserve Table',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: const Color(0xFF1D4ED8),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Mark table as Reserved in Blue & block customer QR ordering.',
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                color: const Color(0xFF3B82F6),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 14,
+                        color: Color(0xFF2563EB),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppConstants.posTextLight,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleTableReservation(TableModel table, String newStatus) async {
+    final res = await FloorTableService.instance.updateTableStatus(table.id, newStatus);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      if (_selectedFloor != null) {
+        _loadTablesForFloor(_selectedFloor!.id);
+      }
+      _showSnackBar(
+        newStatus == 'Reserved'
+            ? 'Table ${table.tableName} is now marked as Reserved.'
+            : 'Table ${table.tableName} is now Available.',
+      );
+    } else {
+      _showSnackBar(
+        res['message'] ?? 'Failed to update table status.',
+        isError: true,
+      );
+    }
   }
 
   Widget _legendDot(Color color, String label) {
@@ -1999,17 +3959,15 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── Product Grid ─────────────────────────────────────────────
 
-  /// Square cards at every column count.
-  static const double _childAspectRatio = 1.0;
-
-  /// Smallest a square tile may get before columns are dropped — below this a
-  /// card has no room for its name and price.
-  static const double _minTileWidth = 150;
+  /// Minimum tile width allowing up to 6 products per row on tablet screens.
+  static const double _minTileWidthWithImages = 115;
+  static const double _minTileWidthNoImages = 110;
 
   /// The configured column count, capped so tiles stay legible when the
   /// product area is narrow (small window, or the cart panel taking its share).
   int _effectiveColumns(double availableWidth) {
-    final fits = ((availableWidth - 28) / _minTileWidth).floor();
+    final minWidth = _showProductImages ? _minTileWidthWithImages : _minTileWidthNoImages;
+    final fits = ((availableWidth - 28) / minWidth).floor();
     return fits.clamp(1, _gridColumns);
   }
 
@@ -2031,17 +3989,35 @@ class _DineInScreenState extends State<DineInScreen>
       );
     }
     return LayoutBuilder(
-      builder: (context, constraints) => GridView.builder(
-        padding: const EdgeInsets.all(14),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: _effectiveColumns(constraints.maxWidth),
-          childAspectRatio: _childAspectRatio,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-        ),
-        itemCount: products.length,
-        itemBuilder: (_, i) => _buildProductCard(products[i]),
-      ),
+      builder: (context, constraints) {
+        final cols = _effectiveColumns(constraints.maxWidth);
+        const double crossSpacing = 10.0;
+        const double mainSpacing = 10.0;
+        const double paddingTotal = 28.0;
+        final double colWidth =
+            (constraints.maxWidth - paddingTotal - ((cols - 1) * crossSpacing)) / cols;
+
+        // When images are enabled:
+        // Image is a 1:1 square of height colWidth.
+        // Text area below receives dedicated vertical space so names and prices
+        // are never clipped or hidden.
+        // When images are disabled:
+        // Maintains a 1:1 square aspect ratio (colWidth x colWidth) with clean vertical space.
+        final double cardHeight = _showProductImages ? (colWidth + 68.0) : colWidth;
+        final double childAspectRatio = colWidth / cardHeight;
+
+        return GridView.builder(
+          padding: const EdgeInsets.all(14),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            childAspectRatio: childAspectRatio,
+            crossAxisSpacing: crossSpacing,
+            mainAxisSpacing: mainSpacing,
+          ),
+          itemCount: products.length,
+          itemBuilder: (_, i) => _buildProductCard(products[i]),
+        );
+      },
     );
   }
 
@@ -2049,212 +4025,311 @@ class _DineInScreenState extends State<DineInScreen>
     final qty = _getQty(product.id);
     final inCart = qty > 0;
 
+    final bool hasModifierSets =
+        _catalog.getModifierSetsForProduct(product).isNotEmpty ||
+        (product.isModifier && product.modifiers.isNotEmpty);
+
+    final Color cardBg = inCart
+        ? Colors.white
+        : product.isCombo
+            ? const Color(0xFFFFFBEB)
+            : hasModifierSets
+                ? const Color(0xFFFAF5FF)
+                : Colors.white;
+
+    final Color borderColor = inCart
+        ? AppConstants.posGreen
+        : product.isCombo
+            ? const Color(0xFFF59E0B)
+            : hasModifierSets
+                ? const Color(0xFF8B5CF6)
+                : const Color(0xFFE5E7EB);
+
+    final double borderWidth = (inCart || product.isCombo || hasModifierSets) ? 2.0 : 1.0;
+
     return OutOfStockOverlay(
       isOutOfStock: product.isOutOfStock,
       child: GestureDetector(
-        onTap: () => _onProductCardTapped(product),
+        onTap: () => _handleProductTap(product),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: inCart ? AppConstants.posGreen : const Color(0xFFF0F0F0),
-              width: inCart ? 2.0 : 1.0,
+              color: borderColor,
+              width: borderWidth,
             ),
             boxShadow: [
               BoxShadow(
                 color: inCart
-                    ? AppConstants.posGreen.withValues(alpha: 0.12)
-                    : Colors.black.withValues(alpha: 0.04),
+                    ? AppConstants.posGreen.withValues(alpha: 0.15)
+                    : product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+                        : hasModifierSets
+                            ? const Color(0xFF8B5CF6).withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.04),
                 blurRadius: inCart ? 8 : 4,
                 offset: const Offset(0, 2),
               ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: _showProductImages
+              ? _buildProductCardWithImage(product, qty, inCart)
+              : _buildProductCardNoImage(product, qty, inCart),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProductCardWithImage(ProductModel product, int qty, bool inCart) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1:1 Square Product Image area
+        AspectRatio(
+          aspectRatio: 1.0,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                flex: 6,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Container(
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF8F9FA),
-                        borderRadius: BorderRadius.vertical(
-                          top: Radius.circular(14),
+              Container(
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF8F9FA),
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(11),
+                  ),
+                ),
+                child: product.imageUrl != null && product.imageUrl!.isNotEmpty
+                    ? ProductImage(
+                        product: product,
+                        fit: BoxFit.cover,
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(11),
                         ),
-                      ),
-                      child:
-                          product.imageUrl != null &&
-                              product.imageUrl!.isNotEmpty
-                          ? ClipRRect(
-                              borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(14),
-                              ),
-                              child: Image.network(
-                                product.imageUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) =>
-                                    _emojiFallback(product.name),
-                              ),
-                            )
-                          : _emojiFallback(product.name),
+                        fallback: _emojiFallback(product.name),
+                      )
+                    : _emojiFallback(product.name),
+              ),
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
+                Positioned(
+                  top: 5,
+                  left: 5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: product.isCombo
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF8B5CF6),
+                      borderRadius: BorderRadius.circular(5),
                     ),
-                    if (product.isModifier || product.isCombo)
-                      Positioned(
-                        top: 6,
-                        left: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: product.isModifier
-                                ? const Color(0xFF8B5CF6)
-                                : const Color(0xFFF59E0B),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            product.isModifier ? 'Modifier' : 'Combo',
-                            style: GoogleFonts.inter(
-                              fontSize: 8,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
+                    child: Text(
+                      product.isCombo ? 'Combo' : 'Modifiers',
+                      style: GoogleFonts.inter(
+                        fontSize: 8,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
                       ),
-                    if (inCart)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppConstants.posGreen,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            '$qty',
-                            style: GoogleFonts.inter(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+                    ),
+                  ),
+                ),
+              if (inCart)
+                Positioned(
+                  top: 5,
+                  right: 5,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreen,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '$qty',
+                      style: GoogleFonts.inter(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // Product name and price below image
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  product.name,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                    height: 1.15,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      formatCurrency(product.price),
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posGreen,
+                      ),
+                    ),
+                    if (product.trackStock)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (product.stock ?? 0) <= 5
+                              ? const Color(0xFFFEE2E2)
+                              : const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '${product.stock ?? 0} left',
+                          style: GoogleFonts.inter(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: (product.stock ?? 0) <= 5
+                                ? Colors.red.shade700
+                                : AppConstants.posTextLight,
                           ),
                         ),
                       ),
                   ],
                 ),
-              ),
-              Expanded(
-                flex: 4,
-                child: LayoutBuilder(
-                  builder: (context, details) {
-                    // A square card gives the details block less height than the
-                    // old portrait one, so the layout is chosen from the room it
-                    // actually has rather than from the column count.
-                    final compact = details.maxHeight < 70;
-
-                    return Padding(
-                      padding: EdgeInsets.all(compact ? 6 : 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              product.name,
-                              style: GoogleFonts.inter(
-                                fontSize: compact ? 12 : 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppConstants.posTextDark,
-                              ),
-                              maxLines: compact ? 1 : 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          SizedBox(height: compact ? 2 : 4),
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  formatCurrency(product.price),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    fontSize: compact ? 12 : 13,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppConstants.posGreen,
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              if (product.isModifier)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF3E8FF),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: const Color(0xFFC4B5FD),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.tune_rounded,
-                                        size: 10,
-                                        color: Color(0xFF8B5CF6),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        'Customize',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w700,
-                                          color: const Color(0xFF8B5CF6),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                )
-                              else
-                                Container(
-                                  width: compact ? 20 : 24,
-                                  height: compact ? 20 : 24,
-                                  decoration: const BoxDecoration(
-                                    color: AppConstants.posGreenLight,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.add,
-                                    size: compact ? 14 : 16,
-                                    color: AppConstants.posGreen,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildProductCardNoImage(ProductModel product, int qty, bool inCart) {
+    return Padding(
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          // Top Row: Badges & in-cart indicator
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!product.isCombo &&
+                      (_catalog.getModifierSetsForProduct(product).isNotEmpty ||
+                          (product.isModifier && product.modifiers.isNotEmpty)) ||
+                  product.isCombo)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: product.isCombo
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.15)
+                        : const Color(0xFF8B5CF6).withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    product.isCombo ? 'Combo' : 'Modifiers',
+                    style: GoogleFonts.inter(
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w800,
+                      color: product.isCombo
+                          ? const Color(0xFFD97706)
+                          : const Color(0xFF8B5CF6),
+                    ),
+                  ),
+                )
+              else
+                const SizedBox.shrink(),
+              if (inCart)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: AppConstants.posGreen,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '$qty',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
+          // Center: Product Name (allows multiple lines cleanly without clipping)
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                product.name,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                  height: 1.25,
+                ),
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+
+          // Bottom Row: Price & Stock
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                formatCurrency(product.price),
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              if (product.trackStock)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: (product.stock ?? 0) <= 5
+                        ? const Color(0xFFFEE2E2)
+                        : const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    '${product.stock ?? 0} left',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: (product.stock ?? 0) <= 5
+                          ? Colors.red.shade700
+                          : AppConstants.posTextMedium,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -2281,6 +4356,12 @@ class _DineInScreenState extends State<DineInScreen>
 
     final table = _cartTable!;
     final cartState = _stateFor(table.id);
+    // Display the Print QR icon in Dine-In Table Cart only when Dynamic QR (0) is active
+    // and hide it when Static QR (1) is enabled.
+    final bool showDynamicCartPrintQr =
+        (_qrOrderType == SettingsService.kQrOrderTypeDynamic) &&
+        _showPrintQrInCart &&
+        BusinessModuleService.instance.isSmartOrderingEnabled();
 
     return Container(
       decoration: const BoxDecoration(
@@ -2291,7 +4372,7 @@ class _DineInScreenState extends State<DineInScreen>
         children: [
           // Table info header
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: const BoxDecoration(
               color: Color(0xFFECFDF5),
               border: Border(bottom: BorderSide(color: Color(0xFFD1FAE5))),
@@ -2304,18 +4385,18 @@ class _DineInScreenState extends State<DineInScreen>
                   message: 'Back to tables',
                   child: InkWell(
                     onTap: _closeCart,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
-                      width: 36,
-                      height: 36,
+                      width: 32,
+                      height: 32,
                       decoration: BoxDecoration(
                         color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: AppConstants.posGreenBorder),
                       ),
                       child: const Icon(
                         Icons.arrow_back_rounded,
-                        size: 19,
+                        size: 18,
                         color: AppConstants.posGreenDark,
                       ),
                     ),
@@ -2326,13 +4407,67 @@ class _DineInScreenState extends State<DineInScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        table.tableName,
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: AppConstants.posGreen,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              table.tableName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.posGreen,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () async {
+                              final updatedPax = await showDialog<int>(
+                                context: context,
+                                builder: (_) => TablePaxSelectionDialog(
+                                  tableName: table.tableName,
+                                  floorName: table.floorName ?? _selectedFloor?.name,
+                                  tablePax: table.pax,
+                                  initialPax: cartState.pax ?? (table.pax > 0 ? table.pax : 1),
+                                  isEditing: true,
+                                ),
+                              );
+                              if (updatedPax != null && mounted) {
+                                setState(() {
+                                  cartState.pax = updatedPax;
+                                });
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppConstants.posGreenBorder),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.people_outline, size: 13, color: AppConstants.posGreenDark),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${cartState.pax ?? (table.pax > 0 ? table.pax : 1)} Pax',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppConstants.posGreenDark,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  const Icon(Icons.edit_outlined, size: 11, color: AppConstants.posGreenDark),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       Text(
                         '${table.floorName ?? ""}  •  ID: #${table.id}',
@@ -2344,156 +4479,220 @@ class _DineInScreenState extends State<DineInScreen>
                     ],
                   ),
                 ),
-                if (_currentCart.isNotEmpty)
-                  GestureDetector(
-                    onTap: () => setState(() {
-                      cartState.hasLocalEdits = true;
-                      cartState.items.clear();
-                      cartState.discountType = 'none';
-                      cartState.discountValue = 0.0;
-                    }),
-                    child: Text(
-                      'Clear',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        color: AppConstants.posRed,
-                        fontWeight: FontWeight.w600,
+                if (showDynamicCartPrintQr)
+                  Tooltip(
+                    message: 'Print Smart Ordering QR Code',
+                    child: InkWell(
+                      onTap: () => _showTableQrDialog(table),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppConstants.posBorderMedium),
+                        ),
+                        child: const Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 18,
+                          color: AppConstants.posGreenDark,
+                        ),
                       ),
                     ),
                   ),
-              ],
-            ),
-          ),
-
-          // Cart items
-          Expanded(
-            child: _currentCart.isEmpty
-                ? _buildEmptyCart()
-                : ListView.separated(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: _currentCart.length,
-                    separatorBuilder: (_, __) =>
-                        const Divider(height: 1, color: Color(0xFFF8F8F8)),
-                    itemBuilder: (_, i) => _buildCartItem(_currentCart[i]),
-                  ),
-          ),
-
-          // Totals + Buttons
-          if (_currentCart.isNotEmpty) ...[
-            const Divider(height: 1, color: Color(0xFFF0F0F0)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: Column(
-                children: [
-                  // formatCurrency throughout: the line totals above use it, so
-                  // the summary has to agree or one panel shows two currencies.
-                  _totalRow('Sub Total', formatCurrency(_subtotal)),
-                  if (_discountAmount > 0) ...[
-                    const SizedBox(height: 5),
-                    _totalRow(
-                      'Discount (${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
-                      '-${formatCurrency(_discountAmount)}',
-                      textColor: AppConstants.posRed,
-                    ),
-                  ],
-                  const SizedBox(height: 5),
-                  _totalRow(
-                    'Tax (${_taxPercentage.toStringAsFixed(1)}%)',
-                    formatCurrency(_taxAmount),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: _DashedDivider(),
-                  ),
-                  _totalRow(
-                    'Grand Total',
-                    formatCurrency(_grandTotal),
-                    isTotal: true,
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Discount button
-                  GestureDetector(
-                    onTap: () => _openDiscountDialog(cartState),
+                if (cartState.isMovedToKitchenIn || (table.activeOrderId != null && table.activeOrderId! > 0)) ...[
+                  if (showDynamicCartPrintQr) const SizedBox(width: 8),
+                  InkWell(
+                    onTap: () => _voidDineInOrder(table, cartState),
+                    borderRadius: BorderRadius.circular(6),
                     child: Container(
-                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF3F4F6),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFE5E7EB)),
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFFECACA)),
                       ),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
-                            Icons.local_offer_outlined,
-                            size: 18,
-                            color: AppConstants.posGreen,
-                          ),
-                          const SizedBox(width: 6),
+                          const Icon(Icons.delete_sweep_rounded, size: 15, color: AppConstants.posRed),
+                          const SizedBox(width: 4),
                           Text(
-                            cartState.discountType != 'none'
-                                ? 'Discount: ${cartState.discountType == 'fixed' ? '\$' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
-                                : 'Add Discount',
+                            cartState.voidedItems.isNotEmpty
+                                ? 'Void (${cartState.voidedItems.fold<int>(0, (s, i) => s + i.quantity)})'
+                                : 'Void',
                             style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: AppConstants.posTextDark,
+                              fontSize: 12.5,
+                              color: AppConstants.posRed,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
+                ],
+              ],
+            ),
+          ),
 
-                  // Kitchen In + Complete Order buttons
+          // Cart items
+          Expanded(
+            child: _currentCart.isEmpty && cartState.voidedItems.isEmpty
+                ? _buildEmptyCart()
+                : ListView(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    children: [
+                      for (var i = 0; i < _currentCart.length; i++) ...[
+                        if (i > 0)
+                          const Divider(height: 1, color: Color(0xFFF8F8F8)),
+                        _buildCartItem(_currentCart[i]),
+                      ],
+                      if (cartState.voidedItems.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        _buildVoidedItemsSection(cartState),
+                      ],
+                    ],
+                  ),
+          ),
+
+          // Totals + Buttons
+          const Divider(height: 1, color: Color(0xFFF0F0F0)),
+          Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+              child: Builder(
+                builder: (_) {
+                  final couponSummary =
+                      CartCouponCategoryAmounts.fromPricing(_pricing);
+                  return Column(
+                    children: [
+                      // formatCurrency throughout: the line totals above use it, so
+                      // the summary has to agree or one panel shows two currencies.
+                      _totalRow('Sub Total', formatCurrency(_subtotal)),
+                      if (_discountAmount > 0) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Discount (${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''})',
+                          '-${formatCurrency(_discountAmount)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Coupon Discount',
+                          '-${formatCurrency(couponSummary.discountTotal)}',
+                          textColor: AppConstants.posRed,
+                        ),
+                      ],
+                      if (_discountAmount > 0 ||
+                          _pricing.hasBeforeGstCoupon ||
+                          couponSummary.hasDiscount) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Taxable Subtotal',
+                          formatCurrency(_taxableSubtotal),
+                        ),
+                      ],
+                      const SizedBox(height: 5),
+                      CartTaxSummaryRow(pricing: _pricing),
+                      if (couponSummary.hasAfterGstSection) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total Including GST',
+                          formatCurrency(_totalIncludingGst),
+                        ),
+                        if (couponSummary.hasVoucher) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Voucher',
+                            '-${formatCurrency(couponSummary.voucherTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                        if (couponSummary.hasPromo) ...[
+                          const SizedBox(height: 5),
+                          _totalRow(
+                            'Coupon Promo',
+                            '-${formatCurrency(couponSummary.promoTotal)}',
+                            textColor: AppConstants.posRed,
+                          ),
+                        ],
+                      ],
+                      if (_pricing.hasRoundOff) ...[
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Total',
+                          formatCurrency(_pricing.originalAmount),
+                        ),
+                        const SizedBox(height: 5),
+                        _totalRow(
+                          'Round-Off ($_roundOffType)',
+                          _pricing.roundOffAmount > 0
+                              ? '+${formatCurrency(_pricing.roundOffAmount)}'
+                              : '-${formatCurrency(_pricing.roundOffAmount.abs())}',
+                          textColor: _pricing.roundOffAmount > 0
+                              ? AppConstants.posGreenDark
+                              : AppConstants.posRed,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Payable Amount',
+                          formatCurrency(_pricing.payableAmount),
+                          isTotal: true,
+                        ),
+                      ] else ...[
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: _DashedDivider(),
+                        ),
+                        _totalRow(
+                          'Grand Total',
+                          formatCurrency(_grandTotal),
+                          isTotal: true,
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+
+                  // Discount + Apply Coupon buttons
                   Row(
                     children: [
-                      // Kitchen In
-                      Expanded(
-                        child: _buildKitchenInButton(
-                          pending: cartState.hasPendingKitchenWork,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      // Complete Order
                       Expanded(
                         child: GestureDetector(
-                          onTap: _handleCompleteOrder,
+                          onTap: () => _openDiscountDialog(cartState),
                           child: Container(
-                            height: 48,
+                            height: 44,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
                             decoration: BoxDecoration(
-                              color: AppConstants.posGreen,
+                              color: const Color(0xFFF3F4F6),
                               borderRadius: BorderRadius.circular(12),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: AppConstants.posGreen.withValues(
-                                    alpha: 0.3,
-                                  ),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
+                              border: Border.all(
+                                color: const Color(0xFFE5E7EB),
+                              ),
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 const Icon(
-                                  Icons.check_circle_rounded,
-                                  size: 19,
-                                  color: Colors.white,
+                                  Icons.local_offer_outlined,
+                                  size: 17,
+                                  color: AppConstants.posGreen,
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
                                   child: Text(
-                                    'Complete',
+                                    cartState.discountType != 'none'
+                                        ? 'Discount: ${cartState.discountType == 'fixed' ? '₹' : ''}${cartState.discountValue.toStringAsFixed(1)}${cartState.discountType == 'percentage' ? '%' : ''}'
+                                        : 'Add Discount',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: GoogleFonts.inter(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppConstants.posTextDark,
                                     ),
                                   ),
                                 ),
@@ -2502,12 +4701,153 @@ class _DineInScreenState extends State<DineInScreen>
                           ),
                         ),
                       ),
+                      if (cartState.items.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => _openApplyCouponDialog(cartState),
+                            child: Container(
+                              height: 44,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              decoration: BoxDecoration(
+                                color: cartState.appliedCoupons.isNotEmpty
+                                    ? AppConstants.posGreenLight
+                                    : const Color(0xFFF3F4F6),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: cartState.appliedCoupons.isNotEmpty
+                                      ? AppConstants.posGreen
+                                      : const Color(0xFFE5E7EB),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.confirmation_number_outlined,
+                                    size: 17,
+                                    color: AppConstants.posGreen,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      cartState.appliedCoupons.isNotEmpty
+                                          ? (_totalAppliedCouponsQty(cartState) > 1
+                                              ? 'Change Coupon (${_totalAppliedCouponsQty(cartState)})'
+                                              : 'Change Coupon')
+                                          : 'Apply Coupon',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: cartState.appliedCoupons.isNotEmpty
+                                            ? AppConstants.posGreenDark
+                                            : AppConstants.posTextDark,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                ],
+                  const SizedBox(height: 10),
+
+                  // Customer details section (Dotted Divider, Add Customer / Customer Details button, Customer Info / Walk-in)
+                  CustomerOrderSection(
+                    customerId: cartState.customerId,
+                    customerName: cartState.customerName,
+                    customerPhone: cartState.customerPhone,
+                    customerCredits: cartState.customerCredits,
+                    customerPoints: cartState.customerPoints,
+                    onCustomerChanged: (result) {
+                      setState(() {
+                        if (result.isRemoved) {
+                          cartState.customerId = null;
+                          cartState.customerName = null;
+                          cartState.customerPhone = null;
+                          cartState.customerCredits = null;
+                          cartState.customerPoints = null;
+                        } else {
+                          cartState.customerId = result.id;
+                          cartState.customerName = result.name;
+                          cartState.customerPhone = result.phone;
+                          cartState.customerCredits = result.credits;
+                          cartState.customerPoints = result.points;
+                        }
+                        cartState.hasLocalEdits = true;
+                      });
+                    },
+                  ),
+                  // Kitchen In + Complete Order buttons (hidden only when cart is empty)
+                  if (_currentCart.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        // Kitchen In
+                        Expanded(
+                          child: _buildKitchenInButton(
+                            pending: cartState.hasPendingKitchenWork,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        // Complete Order
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: _handleCompleteOrder,
+                            child: Container(
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: AppConstants.posGreen,
+                                borderRadius: BorderRadius.circular(12),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppConstants.posGreen.withValues(
+                                      alpha: 0.3,
+                                    ),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ],
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 19,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      'Complete',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                    ],
+                  );
+                },
               ),
             ),
-          ],
         ],
       ),
     );
@@ -2671,9 +5011,17 @@ class _DineInScreenState extends State<DineInScreen>
                 total: item.total,
                 productName: item.product.name,
                 quantity: item.quantity,
-                onTotalChanged: (newTotal) => setState(
-                  () => item.customPrice = newTotal / item.quantity,
-                ),
+                onTotalChanged: (newTotal) {
+                  setState(() {
+                    item.customPrice = newTotal / item.quantity;
+                    if (_cartTable != null) {
+                      _stateFor(_cartTable!.id).hasLocalEdits = true;
+                    }
+                  });
+                  if (_cartTable != null) {
+                    _revalidateTableCoupon(_stateFor(_cartTable!.id));
+                  }
+                },
               ),
 
               const SizedBox(width: 6),
@@ -2699,60 +5047,140 @@ class _DineInScreenState extends State<DineInScreen>
             ],
           ),
 
-          // Render Combo Included Items with '>' symbol
-          if (item.product.isCombo && item.product.comboItems.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, left: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: item.product.comboItems.map((c) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: Text(
-                      '> ${c.name}',
-                      style: GoogleFonts.inter(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFFD97706),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
+          CartCustomizationLinesView(
+            product: item.product,
+            modifierEntries: item.modifierEntries,
+            comboSelections: item.comboSelections,
+            legacyModifiers: item.selectedModifiers,
+            formatCurrency: formatCurrency,
+          ),
+        ],
+      ),
+    );
+  }
 
-          // Render Selected Modifiers with '•' symbol (grouped by quantity)
-          if (item.selectedModifiers.isNotEmpty)
-            Builder(
-              builder: (_) {
-                Map<String, int> modCounts = {};
-                for (var m in item.selectedModifiers) {
-                  modCounts[m.name] = (modCounts[m.name] ?? 0) + 1;
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: modCounts.entries.map((entry) {
-                      final label = entry.value > 1
-                          ? '• ${entry.key} (x${entry.value})'
-                          : '• ${entry.key}';
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          label,
+  Widget _buildVoidedItemsSection(_TableCartState cartState) {
+    if (cartState.voidedItems.isEmpty) return const SizedBox.shrink();
+
+    final totalVoidedCount =
+        cartState.voidedItems.fold<int>(0, (sum, i) => sum + i.quantity);
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFFECACA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: AppConstants.posRed.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  Icons.remove_shopping_cart_rounded,
+                  size: 14,
+                  color: AppConstants.posRed,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Void',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posRed,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppConstants.posRed,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '$totalVoidedCount voided',
+                  style: GoogleFonts.inter(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: Color(0xFFFECACA)),
+          const SizedBox(height: 6),
+          for (final item in cartState.voidedItems) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.productName,
                           style: GoogleFonts.inter(
-                            fontSize: 12,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
-                            color: Colors.black,
+                            color: const Color(0xFF991B1B),
+                            decoration: TextDecoration.lineThrough,
+                            decorationColor: AppConstants.posRed,
                           ),
                         ),
-                      );
-                    }).toList(),
+                        for (final c in item.comboItemNames)
+                          Text(
+                            '> $c',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: const Color(0xFFD97706),
+                            ),
+                          ),
+                        for (final m in item.modifierNames)
+                          Text(
+                            '• $m',
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                );
-              },
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: const Color(0xFFFCA5A5)),
+                    ),
+                    child: Text(
+                      'Qty: ${item.quantity}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppConstants.posRed,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
+          ],
         ],
       ),
     );
@@ -2773,6 +5201,9 @@ class _DineInScreenState extends State<DineInScreen>
     );
   }
 
+  int _totalAppliedCouponsQty(_TableCartState cartState) =>
+      cartState.appliedCoupons.fold<int>(0, (s, e) => s + e.quantity);
+
   Widget _totalRow(
     String label,
     String value, {
@@ -2781,19 +5212,23 @@ class _DineInScreenState extends State<DineInScreen>
   }) {
     return Row(
       children: [
-        Text(
-          label,
-          style: GoogleFonts.inter(
-            fontSize: isTotal ? 16 : 13.5,
-            fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
-            color:
-                textColor ??
-                (isTotal
-                    ? AppConstants.posTextDark
-                    : AppConstants.posTextMedium),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: isTotal ? 16 : 13.5,
+              fontWeight: isTotal ? FontWeight.w700 : FontWeight.w400,
+              color:
+                  textColor ??
+                  (isTotal
+                      ? AppConstants.posTextDark
+                      : AppConstants.posTextMedium),
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 8),
         Text(
           value,
           style: GoogleFonts.inter(
@@ -2812,160 +5247,27 @@ class _DineInScreenState extends State<DineInScreen>
 
   // ── DISCOUNT DIALOG ──────────────────────────────────────────
 
-  void _openDiscountDialog(_TableCartState cartState) {
-    String type = cartState.discountType == 'none'
-        ? 'fixed'
-        : cartState.discountType;
-    final valCtrl = TextEditingController(
-      text: cartState.discountValue > 0
-          ? cartState.discountValue.toString()
-          : '',
+  void _openDiscountDialog(_TableCartState cartState) async {
+    final result = await showDiscountDialog(
+      context,
+      currentType: cartState.discountType,
+      currentValue: cartState.discountValue,
+      subtotal: cartState.subtotal,
     );
 
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setModal) => AlertDialog(
-          backgroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
-            children: [
-              const Icon(
-                Icons.local_offer_rounded,
-                color: AppConstants.posGreen,
-                size: 22,
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'Apply Discount',
-                style: GoogleFonts.inter(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 16,
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: _discountBtn(
-                      'fixed',
-                      'Fixed (\$)',
-                      type,
-                      setModal,
-                      () => type = 'fixed',
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _discountBtn(
-                      'percentage',
-                      'Percentage (%)',
-                      type,
-                      setModal,
-                      () => type = 'percentage',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                controller: valCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                autofocus: true,
-                style: GoogleFonts.inter(fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: type == 'fixed' ? 'e.g. 5.00' : 'e.g. 10',
-                  suffixText: type == 'fixed' ? '\$' : '%',
-                  filled: true,
-                  fillColor: const Color(0xFFF9FAFB),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  cartState.discountType = 'none';
-                  cartState.discountValue = 0.0;
-                });
-                Navigator.pop(ctx);
-              },
-              child: Text(
-                'Remove',
-                style: GoogleFonts.inter(color: AppConstants.posRed),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final v = double.tryParse(valCtrl.text.trim()) ?? 0.0;
-                setState(() {
-                  cartState.discountType = type;
-                  cartState.discountValue = v;
-                });
-                Navigator.pop(ctx);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.posGreen,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: Text(
-                'Apply',
-                style: GoogleFonts.inter(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _discountBtn(
-    String value,
-    String label,
-    String current,
-    void Function(void Function()) setModal,
-    VoidCallback onSelect,
-  ) {
-    final isSel = current == value;
-    return GestureDetector(
-      onTap: () => setModal(onSelect),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        decoration: BoxDecoration(
-          color: isSel ? AppConstants.posGreen : const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: isSel ? Colors.white : AppConstants.posTextDark,
-            ),
-          ),
-        ),
-      ),
-    );
+    if (result != null) {
+      setState(() {
+        if (result.remove || result.type == 'none' || result.value <= 0) {
+          cartState.discountType = 'none';
+          cartState.discountValue = 0.0;
+        } else {
+          cartState.discountType = result.type;
+          cartState.discountValue = result.value;
+        }
+        cartState.hasLocalEdits = true;
+      });
+      _revalidateTableCoupon(cartState);
+    }
   }
 }
 // ══════════════════════════════════════════════════════
@@ -2997,3 +5299,100 @@ class _DashedDivider extends StatelessWidget {
     );
   }
 }
+
+// ══════════════════════════════════════════════════════
+//  FLOOR REFRESH BUTTON
+// ══════════════════════════════════════════════════════
+
+class _FloorRefreshButton extends StatefulWidget {
+  final VoidCallback onRefresh;
+
+  const _FloorRefreshButton({required this.onRefresh});
+
+  @override
+  State<_FloorRefreshButton> createState() => _FloorRefreshButtonState();
+}
+
+class _FloorRefreshButtonState extends State<_FloorRefreshButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: FloorPlanState.instance,
+      builder: (context, _) {
+        final busy = FloorPlanState.instance.isRefreshing;
+
+        if (busy && !_spin.isAnimating) {
+          _spin.repeat();
+        } else if (!busy && _spin.isAnimating) {
+          _spin.stop();
+          _spin.reset();
+        }
+
+        return Tooltip(
+          message: busy
+              ? 'Refreshing floors and tables…'
+              : 'Refresh floor plan from server',
+          child: InkWell(
+            onTap: busy ? null : widget.onRefresh,
+            borderRadius: BorderRadius.circular(20),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: busy
+                    ? const Color(0xFFF3F4F6)
+                    : AppConstants.posGreenLight,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: busy
+                      ? AppConstants.posBorderMedium
+                      : AppConstants.posGreenBorder,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RotationTransition(
+                    turns: _spin,
+                    child: Icon(
+                      Icons.refresh_rounded,
+                      size: 15,
+                      color: busy
+                          ? AppConstants.posTextLight
+                          : AppConstants.posGreenDark,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    busy ? 'Refreshing…' : 'Refresh',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: busy
+                          ? AppConstants.posTextLight
+                          : AppConstants.posGreenDark,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+

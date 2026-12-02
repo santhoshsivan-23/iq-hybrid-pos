@@ -5,7 +5,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../constants/pos_sections.dart';
 import '../models/user_model.dart';
+import '../models/business_module_config.dart';
 import '../services/auth_service.dart';
+import '../services/business_module_service.dart';
 import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
@@ -144,6 +146,7 @@ class _AppHeaderState extends State<AppHeader> {
           // so the cluster keeps working down to phone widths.
           final showClock = constraints.maxWidth >= 640;
           final showLabels = constraints.maxWidth >= 460;
+          final gap = showLabels ? 10.0 : 6.0;
 
           return Row(
             children: [
@@ -151,75 +154,20 @@ class _AppHeaderState extends State<AppHeader> {
               const Spacer(),
               if (showClock) ...[
                 _buildClock(),
-                const SizedBox(width: 10),
+                SizedBox(width: gap),
               ],
               RefreshProductsButton(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildSettingsMenu(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildLogoutButton(showLabel: showLabels),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildNotificationBell(),
-              const SizedBox(width: 10),
+              SizedBox(width: gap),
               _buildProfileMenu(),
             ],
           );
         },
-      ),
-    );
-  }
-
-  // ── Live feed badge ───────────────────────────────────────
-
-  /// Whether this terminal is receiving the live order feed.
-  ///
-  /// Earns its space because every automatic behaviour on this device depends
-  /// on it: tables turning orange when a waiter seats them, tickets appearing
-  /// on the kitchen boards, orders arriving without a Refresh press. When the
-  /// socket is down all of that silently stops and every screen still looks
-  /// perfectly healthy — just permanently a few minutes stale. Without this
-  /// badge the only symptom is "the POS feels wrong sometimes", which is not
-  /// something anyone can report or act on.
-  Widget _buildLiveBadge({required bool showLabel}) {
-    final accent =
-        _live ? AppConstants.posGreen : const Color(0xFF9CA3AF);
-
-    return Tooltip(
-      message: _live
-          ? 'Live: orders from other terminals arrive automatically.'
-          : 'Offline: this terminal is not receiving live orders. '
-              'Screens update only when refreshed.',
-      child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: showLabel ? 10 : 7,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.09),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: accent.withValues(alpha: 0.25)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
-            ),
-            if (showLabel) ...[
-              const SizedBox(width: 7),
-              Text(
-                _live ? 'Live' : 'Offline',
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: accent,
-                ),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -436,67 +384,6 @@ class _AppHeaderState extends State<AppHeader> {
     );
   }
 
-  // ── Terminal badge ────────────────────────────────────────
-
-  /// Which station this device is acting as.
-  ///
-  /// Worth permanent space in the header: whether receipts print here and
-  /// whether kitchen tickets are this device's job both follow from it, and a
-  /// cashier who has picked the wrong terminal otherwise finds out only when a
-  /// receipt fails to appear.
-  Widget _buildTerminalBadge() {
-    final terminal = TerminalService.instance.current;
-    if (terminal == null) return const SizedBox.shrink();
-
-    final isPrimary = terminal.isPrimary;
-    final accent = isPrimary ? AppConstants.posGreen : const Color(0xFF6366F1);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: accent.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            isPrimary ? Icons.point_of_sale_rounded : Icons.tablet_mac_rounded,
-            size: 14,
-            color: accent,
-          ),
-          const SizedBox(width: 7),
-          Text(
-            terminal.terminalName,
-            style: GoogleFonts.inter(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: accent,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              isPrimary ? 'PRIMARY' : 'SUB',
-              style: GoogleFonts.inter(
-                fontSize: 9,
-                fontWeight: FontWeight.w800,
-                color: accent,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ── Branding ──────────────────────────────────────────────
 
   /// IQ POS mark and wordmark, anchored to the left of the bar.
@@ -536,13 +423,28 @@ class _AppHeaderState extends State<AppHeader> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'IQ POS',
-                style: GoogleFonts.inter(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: AppConstants.posTextDark,
-                  letterSpacing: 0.4,
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: 'IQ',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: AppConstants.posGreen,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    TextSpan(
+                      text: ' POS',
+                      style: GoogleFonts.inter(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: AppConstants.posTextDark,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Text(
@@ -564,39 +466,42 @@ class _AppHeaderState extends State<AppHeader> {
   // ── Date & time ───────────────────────────────────────────
 
   Widget _buildClock() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppConstants.posGreenLight,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppConstants.posGreenBorder),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            _timeText,
-            style: GoogleFonts.inter(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: AppConstants.posGreenDark,
-              letterSpacing: 0.4,
-              // Equal-width digits stop the seconds from jittering the row.
-              fontFeatures: const [FontFeature.tabularFigures()],
+    return Tooltip(
+      message: _live ? 'Live socket connected' : 'Connecting live stream...',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: AppConstants.posGreenLight,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppConstants.posGreenBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              _timeText,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posGreenDark,
+                letterSpacing: 0.4,
+                // Equal-width digits stop the seconds from jittering the row.
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-          const SizedBox(height: 1),
-          Text(
-            _dateText,
-            style: GoogleFonts.inter(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: AppConstants.posTextMedium,
-              fontFeatures: const [FontFeature.tabularFigures()],
+            const SizedBox(height: 1),
+            Text(
+              _dateText,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppConstants.posTextMedium,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -604,40 +509,57 @@ class _AppHeaderState extends State<AppHeader> {
   // ── Settings dropdown ─────────────────────────────────────
 
   Widget _buildSettingsMenu({required bool showLabel}) {
-    final isActive = kHeaderSettingsSections.contains(widget.activeSection);
+    return ValueListenableBuilder<BusinessModuleConfig>(
+      valueListenable: BusinessModuleService.instance.configNotifier,
+      builder: (context, moduleConfig, _) {
+        final isPrimaryTerminal =
+            TerminalService.instance.current?.isPrimary ?? false;
+        final isAnalytics = moduleConfig.isAnalyticsEnabled;
+        final isStock = moduleConfig.isStockManagementEnabled;
 
-    return PopupMenuButton<PosSection>(
-      tooltip: 'Settings menu',
-      offset: const Offset(0, 54),
-      color: Colors.white,
-      elevation: 8,
-      shadowColor: Colors.black.withValues(alpha: 0.16),
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 268, maxWidth: 308),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: AppConstants.posBorderMedium),
-      ),
-      onSelected: widget.onSectionSelected,
-      itemBuilder: (context) => [
-        for (final section in kHeaderSettingsSections)
-          PopupMenuItem<PosSection>(
-            value: section,
-            padding: EdgeInsets.zero,
-            height: 46,
-            child: _buildMenuRow(section),
+        final visibleSections = kHeaderSettingsSections.where((section) {
+          if (section == PosSection.terminals && !isPrimaryTerminal) return false;
+          if (section == PosSection.analysis && !isAnalytics) return false;
+          if (section == PosSection.stockManagement && !isStock) return false;
+          return true;
+        }).toList();
+
+        final isActive = visibleSections.contains(widget.activeSection);
+
+        return PopupMenuButton<PosSection>(
+          tooltip: 'Settings menu',
+          offset: const Offset(0, 54),
+          color: Colors.white,
+          elevation: 8,
+          shadowColor: Colors.black.withValues(alpha: 0.16),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 268, maxWidth: 308),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: AppConstants.posBorderMedium),
           ),
-      ],
-      child: _headerPill(
-        icon: Icons.settings_outlined,
-        label: 'Settings',
-        showLabel: showLabel,
-        background: isActive ? AppConstants.posGreen : AppConstants.posGreenLight,
-        border: isActive ? AppConstants.posGreen : AppConstants.posGreenBorder,
-        iconColor: isActive ? Colors.white : AppConstants.posGreenDark,
-        textColor: isActive ? Colors.white : AppConstants.posTextDark,
-        trailing: Icons.keyboard_arrow_down_rounded,
-      ),
+          onSelected: widget.onSectionSelected,
+          itemBuilder: (context) => [
+            for (final section in visibleSections)
+              PopupMenuItem<PosSection>(
+                value: section,
+                padding: EdgeInsets.zero,
+                height: 46,
+                child: _buildMenuRow(section),
+              ),
+          ],
+          child: _headerPill(
+            icon: Icons.settings_outlined,
+            label: 'Settings',
+            showLabel: showLabel,
+            background: isActive ? AppConstants.posGreen : AppConstants.posGreenLight,
+            border: isActive ? AppConstants.posGreen : AppConstants.posGreenBorder,
+            iconColor: isActive ? Colors.white : AppConstants.posGreenDark,
+            textColor: isActive ? Colors.white : AppConstants.posTextDark,
+            trailing: Icons.keyboard_arrow_down_rounded,
+          ),
+        );
+      },
     );
   }
 
@@ -733,7 +655,7 @@ class _AppHeaderState extends State<AppHeader> {
               ),
             ),
           ],
-          if (trailing != null) ...[
+          if (showLabel && trailing != null) ...[
             const SizedBox(width: 4),
             Icon(trailing, size: 18, color: iconColor),
           ],

@@ -6,7 +6,7 @@ class AppConstants {
 
   // ── API ──────────────────────────────────────────
   // static const String baseUrl = 'http://localhost:5000';
-  static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
+  static const String baseUrl = 'https://unissued-facecloth-stole.ngrok-free.dev';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
 
@@ -19,6 +19,7 @@ class AppConstants {
   /// got to, so the waiting screen can answer "am I approved yet?".
   static const String registrationEndpoint = '/api/auth/registration';
   static const String accountEndpoint = '/api/account';
+  static const String accountModulesEndpoint = '/api/account/modules';
   static const String changePasswordEndpoint = '/api/account/password';
 
   /// Headers that must accompany every request to [baseUrl].
@@ -39,15 +40,47 @@ class AppConstants {
     'ngrok-skip-browser-warning': 'true',
   };
 
+  /// Builds request headers including auth token and mandatory business ID.
+  static Map<String, String> authedHeaders({
+    String? token,
+    String? businessId,
+    bool isJson = false,
+  }) {
+    final headers = <String, String>{
+      'ngrok-skip-browser-warning': 'true',
+    };
+    if (isJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    if (businessId != null && businessId.isNotEmpty) {
+      headers['X-Business-Id'] = businessId;
+    }
+    return headers;
+  }
+
   static const String terminalsEndpoint = '/api/terminals';
+  static const String sendReportEmailEndpoint = '/api/reports/send-email';
+  static const String syncSettingsEndpoint = '/api/settings/sync';
+  static const String printersEndpoint = '/api/printers';
+  static const String syncPrintersEndpoint = '/api/printers/sync';
 
   // ── SharedPreferences Keys ───────────────────────
   static const String prefToken = 'auth_token';
   static const String prefUser = 'auth_user';
 
+  /// The destination recipient email address configured in POS Settings.
+  static const String prefReportRecipientEmail = 'report_recipient_email';
+
+  /// Whether the Send Email feature is enabled across the app (default: false).
+  static const String prefEnableSendEmail = 'enable_send_email';
+
   /// The terminal this device is acting as. Stored per device, not per user:
   /// the same login on the counter till and on a tablet is two terminals.
   static const String prefTerminal = 'selected_terminal';
+
 
   // ── Color Palette ────────────────────────────────
   static const Color backgroundDark = Color(0xFF0D1B2A);
@@ -100,6 +133,9 @@ class AppConstants {
   static const Color posRedLight = Color(0xFFFFF1F1);
   static const Color posOrange = Color(0xFFF59E0B);
 
+  // ── Currency ─────────────────────────────────────
+  static const String currencySymbol = '₹';
+
   // ── Helper Utilities ─────────────────────────────
   static double parseDouble(dynamic val, [double defaultValue = 0.0]) {
     if (val == null) return defaultValue;
@@ -112,5 +148,41 @@ class AppConstants {
     if (val is int) return val;
     if (val is num) return val.toInt();
     return int.tryParse(val.toString()) ?? defaultValue;
+  }
+
+  /// Resolves an image path or URL into a reachable network URL using [baseUrl].
+  /// Handles server-relative paths (/uploads/xxx), bare paths (uploads/xxx), legacy
+  /// hosts (localhost/10.0.2.2/expired tunnels), and external URLs.
+  static String? resolveImageUrl(String? url) {
+    if (url == null) return null;
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return null;
+
+    final uploadsIdx = trimmed.indexOf('/uploads/');
+    if (uploadsIdx != -1) {
+      final uploadPath = trimmed.substring(uploadsIdx);
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase$uploadPath';
+    }
+
+    if (trimmed.startsWith('uploads/')) {
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      return '$cleanBase/$trimmed';
+    }
+
+    // External absolute URL (e.g. https://cdn.example.com/pic.jpg)
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$cleanBase$cleanPath';
   }
 }

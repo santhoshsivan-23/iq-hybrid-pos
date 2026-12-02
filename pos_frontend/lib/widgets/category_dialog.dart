@@ -7,6 +7,8 @@ import '../constants/app_constants.dart';
 import '../models/category_model.dart';
 import '../services/category_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_dialog.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/custom_on_screen_keyboard.dart';
 
@@ -116,23 +118,28 @@ class _CategoryDialogState extends State<CategoryDialog> {
     setState(() => _isSaving = true);
 
     final isEditing = widget.category != null;
-    final res = isEditing
-        ? await CategoryService.instance.updateCategory(
-            id: widget.category!.id,
-            name: _nameCtrl.text.trim(),
-            description: _descCtrl.text.trim(),
-            status: _status,
-          )
-        : await CategoryService.instance.addCategory(
-            name: _nameCtrl.text.trim(),
-            description: _descCtrl.text.trim(),
-            status: _status,
-          );
+    late final Map<String, dynamic> res;
+    try {
+      res = isEditing
+          ? await CategoryService.instance.updateCategory(
+              id: widget.category!.id,
+              name: _nameCtrl.text.trim(),
+              description: _descCtrl.text.trim(),
+              status: _status,
+            )
+          : await CategoryService.instance.addCategory(
+              name: _nameCtrl.text.trim(),
+              description: _descCtrl.text.trim(),
+              status: _status,
+            );
+    } catch (e) {
+      res = ApiErrorHelper.fromException(e);
+    }
 
     if (!mounted) return;
-    Navigator.of(context, rootNavigator: true).pop();
 
     if (res['success'] == true) {
+      Navigator.of(context, rootNavigator: true).pop();
       final saved = res['category'];
       if (saved is Map) {
         ProductCatalog.instance.saveCategory(
@@ -144,15 +151,15 @@ class _CategoryDialogState extends State<CategoryDialog> {
       unawaited(ProductCatalog.instance.refresh());
 
       widget.showSnackBar(
-        res['message'] ??
-            (isEditing ? 'Category updated!' : 'Category added successfully!'),
+        ApiErrorHelper.sanitizeSuccessMessage(
+          res['message'],
+          isEditing ? 'Category updated!' : 'Category added successfully!',
+        ),
       );
       widget.onCategorySaved();
     } else {
-      widget.showSnackBar(
-        res['message'] ?? 'Failed to save category',
-        isError: true,
-      );
+      setState(() => _isSaving = false);
+      await showApiErrorPopupFromResult(context, res);
     }
   }
 

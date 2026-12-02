@@ -1,16 +1,23 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
 import '../models/printer_settings_model.dart';
 import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
+import '../models/tax_model.dart';
 import '../printing/esc_pos.dart';
 import '../utils/kitchen_delta.dart';
+import '../utils/refund_calculator.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import 'auth_service.dart';
+import 'business_module_service.dart';
 import 'order_service.dart';
 import 'print_gate.dart';
 import 'printer_service.dart';
+import 'receipt_auto_print.dart';
+import 'terminal_service.dart';
 
 /// What one Kitchen In press actually did.
 ///
@@ -26,6 +33,9 @@ class KitchenDeltaResult {
   final int newCount;
   final int voidCount;
 
+  /// The voided lines claimed and processed in this batch.
+  final List<KitchenLine> voidItems;
+
   /// Why nothing printed, when something should have.
   final String? error;
 
@@ -39,6 +49,7 @@ class KitchenDeltaResult {
     required this.printed,
     this.newCount = 0,
     this.voidCount = 0,
+    this.voidItems = const [],
     this.error,
     this.skippedNotPrimary = false,
     this.skippedNoPrinter = false,
@@ -48,6 +59,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = false,
         skippedNoPrinter = false;
@@ -56,6 +68,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = true,
         skippedNoPrinter = false;
@@ -64,6 +77,7 @@ class KitchenDeltaResult {
       : printed = false,
         newCount = 0,
         voidCount = 0,
+        voidItems = const [],
         error = null,
         skippedNotPrimary = false,
         skippedNoPrinter = true;
@@ -73,6 +87,28 @@ class KitchenDeltaResult {
 
   /// Whether the press was skipped rather than attempted.
   bool get skipped => skippedNotPrimary || skippedNoPrinter;
+}
+
+/// Resolved store header branding & paper width shared identically between
+/// on-screen report previews and ESC/POS thermal prints.
+class ReportHeaderInfo {
+  final String businessName;
+  final String? address;
+  final String? addrLine1;
+  final String? addrLine2;
+  final String? phoneNumber;
+  final String paperSize;
+  final Uint8List? logoBytes;
+
+  const ReportHeaderInfo({
+    required this.businessName,
+    this.address,
+    this.addrLine1,
+    this.addrLine2,
+    this.phoneNumber,
+    this.paperSize = PaperSize.mm80,
+    this.logoBytes,
+  });
 }
 
 // ══════════════════════════════════════════════════════
@@ -143,11 +179,21 @@ class ReceiptService {
     required Map<String, dynamic> order,
     String? businessName,
   }) async {
-    // Bail before the detail fetch — a Sub terminal has no use for the round
+    // Bail before the detail fetch — a terminal with no active selection has no use for the round
     // trip. showReceiptPreview enforces the same rule for callers that build
     // their receipt themselves and never come through here.
     if (!PrintGate.allowed) {
-      PrintGate.explain(context);
+      return;
+    }
+
+    // Mark the order as printed so ReceiptAutoPrint does not re-print when the
+    // backend order.updated event arrives.
+    final orderId = AppConstants.parseInt(order['id']);
+    if (orderId > 0) {
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+    }
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
       return;
     }
 
@@ -165,6 +211,107 @@ class ReceiptService {
       order: ReceiptOrder.fromOrderMap(full),
       items: ReceiptData.itemsFromOrderMap(full),
       businessName: resolvedName,
+    );
+  }
+
+  /// Builds a Refund Credit Note receipt payload and shows the preview dialog.
+  static Future<void> printRefundReceipt(
+    BuildContext context, {
+    required Map<String, dynamic> refundData,
+    String? businessName,
+  }) async {
+    if (!PrintGate.allowed) return;
+
+    if (!await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt)) {
+      return;
+    }
+    if (!context.mounted) return;
+
+    final resolvedName = businessName ?? await resolveBusinessName();
+    if (!context.mounted) return;
+
+    final refundNum = refundData['refund_number'] as String? ?? 'RFND-0000';
+    final orderNum  = refundData['order_number'] as String? ?? '';
+    final reason    = refundData['refund_reason'] as String? ?? 'Refund';
+    final payMethod = refundData['refund_payment_method'] as String? ?? 'Cash';
+    final total     = AppConstants.parseDouble(refundData['refund_total_amount']);
+    final subtotal  = AppConstants.parseDouble(refundData['refund_subtotal']);
+    final discount  = AppConstants.parseDouble(refundData['refund_discount_amount']);
+    final couponDisc = AppConstants.parseDouble(refundData['refund_coupon_amount']);
+    final taxAmount = AppConstants.parseDouble(refundData['refund_tax_amount']);
+    final refundRoundOff = AppConstants.parseDouble(refundData['refund_round_off_amount']);
+    final hasRefundRoundOff = refundRoundOff.abs() > 0.0001;
+    final refundOriginalAmt = hasRefundRoundOff
+        ? RefundCalculator.round2((total - refundRoundOff).clamp(0.0, double.infinity))
+        : total;
+    final roundOffType = refundData['round_off_type'] as String? ??
+        (refundData['original_summary'] is Map
+            ? (refundData['original_summary'] as Map)['round_off_type'] as String?
+            : null);
+    final taxPct    = refundData['tax_percentage'] != null
+        ? AppConstants.parseDouble(refundData['tax_percentage'])
+        : null;
+    final couponCode = refundData['coupon_code'] as String?;
+    final couponName = refundData['coupon_name'] as String?;
+    final couponType = refundData['coupon_type'] as String?;
+    final couponMode = refundData['coupon_deduction_mode'] as String?;
+    final refundTaxBreakdown = OrderTaxBreakdownItem.parseList(
+      refundData['refund_tax_breakdown'] ?? refundData['tax_breakdown'],
+    );
+
+    final itemsList = refundData['items'] as List<dynamic>? ?? [];
+    final receiptItems = <ReceiptItem>[];
+
+    for (var i = 0; i < itemsList.length; i++) {
+      final it = itemsList[i] as Map<String, dynamic>;
+      final name = it['product_name'] as String? ?? 'Item';
+      final qty  = AppConstants.parseInt(it['refund_quantity'], 1);
+      final lineTot = AppConstants.parseDouble(it['item_net_refund']);
+      final pId = it['product_id'] != null ? AppConstants.parseInt(it['product_id'], 0) : 0;
+      final cId = it['category_id'] != null ? AppConstants.parseInt(it['category_id'], 0) : 0;
+      receiptItems.add(
+        ReceiptItem(
+          cartItemId: i + 1,
+          productId: pId > 0 ? pId : null,
+          categoryId: cId > 0 ? cId : null,
+          name: '$name (REFUND)',
+          quantity: qty,
+          lineTotal: lineTot,
+        ),
+      );
+    }
+
+    final refundDestinations = RefundCalculator.parseRefundDestinationTotals(refundData);
+
+    final refundOrder = ReceiptOrder(
+      orderNumber: '$refundNum (Order #$orderNum)',
+      status: 'REFUNDED ($payMethod)',
+      subtotal: subtotal,
+      discount: discount,
+      taxAmount: taxAmount,
+      taxPercentage: taxPct,
+      taxBreakdown: refundTaxBreakdown,
+      total: total,
+      refundDestinationTotals: refundDestinations,
+      originalAmount: hasRefundRoundOff ? refundOriginalAmt : null,
+      roundOffAmount: hasRefundRoundOff ? refundRoundOff : 0.0,
+      payableAmount: total,
+      roundOffType: roundOffType,
+      createdAt: DateTime.now(),
+      customerName: 'Reason: $reason',
+      paymentMethod: payMethod,
+      couponName: couponName,
+      couponCode: couponCode,
+      couponType: couponType,
+      couponDiscount: couponDisc,
+      couponDeductionMode: couponMode,
+    );
+
+    await showReceiptPreview(
+      context: context,
+      order: refundOrder,
+      items: receiptItems,
+      businessName: '$resolvedName [REFUND RECEIPT]',
     );
   }
 
@@ -187,11 +334,39 @@ class ReceiptService {
   static Future<PrintResult?> printKitchenTicket({
     required Map<String, dynamic> order,
     String? businessName,
+  }) =>
+      _dispatchKitchenTicket(
+        order: order,
+        businessName: businessName,
+        requireServerClaim: true,
+      );
+
+  /// Reprints a kitchen ticket directly (for Sales History manual reprints),
+  /// bypassing the one-shot [OrderService.claimKitchenPrint] gate while still
+  /// honoring [PrintGate] and kitchen printer/group routing.
+  static Future<PrintResult?> reprintKitchenTicket({
+    required Map<String, dynamic> order,
+    String? businessName,
+  }) =>
+      _dispatchKitchenTicket(
+        order: order,
+        businessName: businessName,
+        requireServerClaim: false,
+      );
+
+  static Future<PrintResult?> _dispatchKitchenTicket({
+    required Map<String, dynamic> order,
+    String? businessName,
+    required bool requireServerClaim,
   }) async {
     if (!PrintGate.allowed) return null;
 
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return null;
+    }
+
     final orderId = AppConstants.parseInt(order['id']);
-    if (orderId <= 0) return null;
+    if (requireServerClaim && orderId <= 0) return null;
 
     // Checked before claiming: a site with no printer taking kitchen tickets
     // must not consume the claim, or the first terminal to see the order would
@@ -199,7 +374,10 @@ class ReceiptService {
     // switches a printer back on — would produce nothing.
     if (!await PrinterService.instance.hasKitchenPrinter()) return null;
 
-    if (!await OrderService.instance.claimKitchenPrint(orderId)) return null;
+    if (requireServerClaim &&
+        !await OrderService.instance.claimKitchenPrint(orderId)) {
+      return null;
+    }
 
     final full = await fetchFullOrder(order);
     final resolvedName = businessName ?? await resolveBusinessName();
@@ -243,11 +421,11 @@ class ReceiptService {
     final orderId = AppConstants.parseInt(order['id']);
     if (orderId <= 0) return const KitchenDeltaResult.nothingPending();
 
-    // A Sub terminal never prints, and must not consume a claim either: the
-    // Primary is about to auto-print the very same delta when the order
-    // broadcast reaches it, and a claim taken here would make that print
-    // nothing at all.
     if (!PrintGate.allowed) return const KitchenDeltaResult.notThisTerminal();
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return const KitchenDeltaResult.notThisTerminal();
+    }
 
     if (!await PrinterService.instance.hasKitchenPrinter()) {
       return const KitchenDeltaResult.noPrinter();
@@ -255,6 +433,12 @@ class ReceiptService {
 
     final batch = await OrderService.instance.claimKitchenBatch(orderId);
     if (batch == null) return const KitchenDeltaResult.nothingPending();
+
+    if (batch.delta.isEmpty) {
+      await OrderService.instance
+          .settleKitchenBatch(orderId, batch.batchId, printed: true);
+      return const KitchenDeltaResult.nothingPending();
+    }
 
     var printed = false;
     String? error;
@@ -275,8 +459,9 @@ class ReceiptService {
           voidedItems: _kitchenLinesToReceiptItems(batch.delta.voidItems),
           // A first ticket is the whole order, not an amendment, so it prints
           // with no headings — exactly the paper the pass has always been
-          // handed.
-          kitchenAmendment: !batch.delta.isFirstSend,
+          // handed. An amendment includes any batch with voided items.
+          kitchenAmendment:
+              !batch.delta.isFirstSend || batch.delta.voidItems.isNotEmpty,
           // Each printer stamps its own roll width on the way out, so naming
           // one here would be wrong as soon as a second one is switched on.
           paperSize: PaperSize.mm80,
@@ -300,6 +485,7 @@ class ReceiptService {
       printed: printed,
       newCount: batch.delta.newItems.length,
       voidCount: batch.delta.voidItems.length,
+      voidItems: batch.delta.voidItems,
       error: error,
     );
   }
@@ -315,6 +501,8 @@ class ReceiptService {
       final line = lines[i];
       out.add(ReceiptItem.fromOrderItem({
         'id': i,
+        'product_id': line.productId,
+        'category_id': line.categoryId,
         'product_name': line.productName,
         'quantity': line.quantity,
         'price': line.price,
@@ -334,5 +522,583 @@ class ReceiptService {
   static Future<String?> resolveBusinessName() async {
     final user = await AuthService.instance.getStoredUser();
     return user?.companyName;
+  }
+
+  /// Prints a kitchen VOID ticket for the active products of a voided order,
+  /// routing to each kitchen printer according to its configured Printer Group.
+  ///
+  /// Identified products from the latest Kitchen In are sent as voided items
+  /// under the standard kitchen ticket layout with the *** VOID *** section.
+  static Future<PrintResult?> printKitchenVoidTicket({
+    required Map<String, dynamic> order,
+    required List<ReceiptItem> voidedItems,
+    String? businessName,
+  }) async {
+    if (voidedItems.isEmpty) return null;
+    if (!canPrintHere) return null;
+
+    if (!await PrinterService.instance.hasKitchenPrinter()) {
+      return null;
+    }
+
+    try {
+      final full = await fetchFullOrder(order);
+      final resolvedName = businessName ?? await resolveBusinessName();
+
+      final receiptData = ReceiptData(
+        businessName: resolvedName,
+        order: ReceiptOrder.fromOrderMap(full),
+        items: const [],
+        voidedItems: voidedItems,
+        kitchenAmendment: true,
+        paperSize: PaperSize.mm80,
+        document: PrintDocument.kitchenTicket,
+      );
+
+      return await PrinterService.instance.printKitchenReceipt(receiptData);
+    } catch (e) {
+      debugPrint('ReceiptService.printKitchenVoidTicket error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints a VOID ticket when an order is voided in Dine-In or Quick Sale.
+  ///
+  /// Takes the list of items being removed, builds the void ticket payload,
+  /// and sends it to the configured printers via [PrinterService.printVoidReceipt].
+  static Future<PrintResult?> printVoidOrder({
+    required String orderNumber,
+    required String orderType,
+    required List<ReceiptItem> voidedItems,
+    String? tableName,
+    String? customerName,
+    String? customerPhone,
+    String? businessName,
+  }) async {
+    if (voidedItems.isEmpty) return null;
+    if (!PrintGate.allowed) return null;
+
+    if (!TerminalService.instance.isCurrentTerminalReceiptPrintEnabled()) {
+      return null;
+    }
+
+    try {
+      final terminal = TerminalService.instance.current;
+      final resolvedName = businessName ?? await resolveBusinessName();
+
+      final receiptData = ReceiptData(
+        businessName: resolvedName,
+        order: ReceiptOrder(
+          orderNumber: orderNumber,
+          status: 'Cancelled',
+          orderType: orderType,
+          tableName: tableName,
+          customerName: customerName,
+          customerPhone: customerPhone,
+          terminalName: terminal?.terminalName,
+          createdAt: DateTime.now(),
+        ),
+        items: voidedItems,
+        voidedItems: voidedItems,
+        document: PrintDocument.voidTicket,
+        paperSize: PaperSize.mm80,
+      );
+
+      return await PrinterService.instance.printVoidReceipt(receiptData);
+    } catch (e) {
+      debugPrint('ReceiptService.printVoidOrder error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  CASH DRAWER & CASH FLOAT THERMAL PRINTING
+  // ══════════════════════════════════════════════════════
+
+  /// Sends the ESC/POS cash drawer kick pulse to open the physical cash drawer.
+  /// Allowed on the Primary Terminal only.
+  static Future<bool> openCashDrawer() async {
+    if (!canPrintHere) return false;
+    try {
+      final kickBytes = buildCashDrawerKick();
+      final res = await PrinterService.instance.sendRawBytes(kickBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('openCashDrawer error: $e');
+      return false;
+    }
+  }
+
+  /// Prints an authorization slip for Cash In, Cash Out, or Safe Drop.
+  static Future<bool> printCashMovementSlip({
+    required String slipType,
+    required String shiftNumber,
+    required String terminalName,
+    required String cashierName,
+    required double amount,
+    required String reason,
+    String? notes,
+    DateTime? timestamp,
+  }) async {
+    if (!canPrintHere) return false;
+    try {
+      final bizName = await resolveBusinessName() ?? 'IQ Restaurant POS';
+      final printers = await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+      final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+
+      final slipBytes = buildCashMovementSlip(
+        businessName: bizName,
+        addrLine1: primaryPrinter?.addrLine1,
+        phoneNumber: primaryPrinter?.phoneNumber,
+        slipType: slipType,
+        shiftNumber: shiftNumber,
+        terminalName: terminalName,
+        cashierName: cashierName,
+        amount: amount,
+        reason: reason,
+        notes: notes,
+        timestamp: timestamp,
+        paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      );
+
+      final res = await PrinterService.instance.sendRawBytes(slipBytes);
+      return res.success;
+    } catch (e) {
+      debugPrint('printCashMovementSlip error: $e');
+      return false;
+    }
+  }
+
+  /// Prints the full End-of-Shift Z-Report on thermal printer.
+  static Future<bool> printShiftZReport({
+    required Map<String, dynamic> summary,
+    bool includeDetailedRevenue = false,
+    bool isTodaysReport = false,
+  }) async {
+    final res = await printShiftZReportResult(
+      summary: summary,
+      includeDetailedRevenue: includeDetailedRevenue,
+      isTodaysReport: isTodaysReport,
+    );
+    return res.success;
+  }
+
+  /// Resolves header branding and paper size consistently for report previews
+  /// and thermal print output.
+  static Future<ReportHeaderInfo> resolveReportHeaderInfo() async {
+    final bizConfig = BusinessModuleService.instance.currentConfig;
+    final storedUser = await AuthService.instance.getStoredUser();
+    final printers =
+        await PrinterService.instance.printersForRole(ReceiptRole.orderReceipt);
+    final primaryPrinter = printers.isNotEmpty ? printers.first : null;
+
+    final bizNameConfig = bizConfig.companyName.trim();
+    final userBizName = storedUser?.companyName.trim();
+    final primaryBizName = primaryPrinter?.businessName.trim();
+    final bizName = bizNameConfig.isNotEmpty
+        ? bizNameConfig
+        : ((userBizName != null && userBizName.isNotEmpty)
+            ? userBizName
+            : ((primaryBizName != null && primaryBizName.isNotEmpty)
+                ? primaryBizName
+                : 'IQ Restaurant POS'));
+
+    final bizAddress = bizConfig.address.trim();
+    final userAddress = storedUser?.address?.trim();
+    final address = bizAddress.isNotEmpty
+        ? bizAddress
+        : ((userAddress != null && userAddress.isNotEmpty)
+            ? userAddress
+            : null);
+
+    final bizAddr1 = bizConfig.addrLine1.trim();
+    final userAddr1 = storedUser?.addrLine1?.trim();
+    final primaryAddr1 = primaryPrinter?.addrLine1?.trim();
+    final addr1 = bizAddr1.isNotEmpty
+        ? bizAddr1
+        : ((userAddr1 != null && userAddr1.isNotEmpty)
+            ? userAddr1
+            : ((primaryAddr1 != null && primaryAddr1.isNotEmpty)
+                ? primaryAddr1
+                : null));
+
+    final bizAddr2 = bizConfig.addrLine2.trim();
+    final userAddr2 = storedUser?.addrLine2?.trim();
+    final primaryAddr2 = primaryPrinter?.addrLine2?.trim();
+    final addr2 = bizAddr2.isNotEmpty
+        ? bizAddr2
+        : ((userAddr2 != null && userAddr2.isNotEmpty)
+            ? userAddr2
+            : ((primaryAddr2 != null && primaryAddr2.isNotEmpty)
+                ? primaryAddr2
+                : null));
+
+    final bizPhone = bizConfig.phone.trim();
+    final userPhone = storedUser?.phone.trim();
+    final primaryPhone = primaryPrinter?.phoneNumber?.trim();
+    final phone = bizPhone.isNotEmpty
+        ? bizPhone
+        : ((userPhone != null && userPhone.isNotEmpty)
+            ? userPhone
+            : ((primaryPhone != null && primaryPhone.isNotEmpty)
+                ? primaryPhone
+                : null));
+
+    Uint8List? logoBytes;
+    final bizLogoPath = bizConfig.logoPath.trim();
+    final bizLogoUrl = bizConfig.logoUrl.trim();
+    final userLogoPath = storedUser?.logoPath?.trim();
+    final primaryLogo = primaryPrinter?.storeLogoPath;
+
+    final candidateLogoPath = bizLogoPath.isNotEmpty
+        ? bizLogoPath
+        : (bizLogoUrl.isNotEmpty
+            ? bizLogoUrl
+            : ((userLogoPath != null && userLogoPath.isNotEmpty)
+                ? userLogoPath
+                : primaryLogo));
+
+    try {
+      logoBytes = await PrinterService.instance.readLogoBytes(candidateLogoPath);
+    } catch (_) {
+      logoBytes = null;
+    }
+
+    return ReportHeaderInfo(
+      businessName: bizName,
+      address: address,
+      addrLine1: addr1,
+      addrLine2: addr2,
+      phoneNumber: phone,
+      paperSize: primaryPrinter?.paperSize ?? PaperSize.mm80,
+      logoBytes: logoBytes,
+    );
+  }
+
+  /// Prints formatted thermal report lines and returns the full [PrintResult].
+  static Future<PrintResult> printThermalLines(
+      List<ThermalReceiptLine> lines) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final rawBytes = encodeThermalReceiptLines(lines);
+      return await PrinterService.instance.sendRawBytes(rawBytes);
+    } catch (e) {
+      debugPrint('printThermalLines error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Shift / Today's / Terminal Z-Report and returns the detailed [PrintResult].
+  static Future<PrintResult> printShiftZReportResult({
+    required Map<String, dynamic> summary,
+    bool includeDetailedRevenue = false,
+    bool isTodaysReport = false,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final zReportBytes = buildShiftZReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        summary: summary,
+        paperSize: header.paperSize,
+        includeDetailedRevenue: includeDetailedRevenue,
+        isTodaysReport: isTodaysReport,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        zReportBytes,
+        reportName: 'Cash Register Report',
+      );
+    } catch (e) {
+      debugPrint('printShiftZReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Product Report (grouped by category) and returns the [PrintResult].
+  static Future<PrintResult> printProductReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final reportBytes = buildProductReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        categories: categories,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Product Report',
+      );
+    } catch (e) {
+      debugPrint('printProductReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Product Report on thermal printer.
+  static Future<bool> printProductReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printProductReportResult(
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
+  /// Prints Category Report (continuous category product list with single overall summary)
+  /// and returns the [PrintResult].
+  static Future<PrintResult> printCategoryReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final reportBytes = buildCategoryReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        categories: categories,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Category Report',
+      );
+    } catch (e) {
+      debugPrint('printCategoryReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Category Report on thermal printer.
+  static Future<bool> printCategoryReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> categories,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printCategoryReportResult(
+      targetDate: targetDate,
+      categories: categories,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
+  /// Prints Hourly Sales Report and returns the [PrintResult].
+  static Future<PrintResult> printHourlyReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> hours,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final reportBytes = buildHourlyReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        hours: hours,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Hourly Report',
+      );
+    } catch (e) {
+      debugPrint('printHourlyReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Hourly Sales Report on thermal printer.
+  static Future<bool> printHourlyReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> hours,
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printHourlyReportResult(
+      targetDate: targetDate,
+      hours: hours,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
+  /// Prints Product with Modifier Report and returns the [PrintResult].
+  static Future<PrintResult> printProductWithModifierReportResult({
+    required String targetDate,
+    required List<Map<String, dynamic>> normalProducts,
+    List<Map<String, dynamic>> comboProducts = const [],
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    if (!canPrintHere) {
+      return PrintResult(success: false, error: PrintGate.reason);
+    }
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+      final reportBytes = buildProductWithModifierReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        normalProducts: normalProducts,
+        comboProducts: comboProducts,
+        summary: summary,
+        paperSize: header.paperSize,
+        printedAt: printedAt,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+      return await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Product with Modifier Report',
+      );
+    } catch (e) {
+      debugPrint('printProductWithModifierReport error: $e');
+      return PrintResult(success: false, error: e.toString());
+    }
+  }
+
+  /// Prints Product with Modifier Report on thermal printer.
+  static Future<bool> printProductWithModifierReport({
+    required String targetDate,
+    required List<Map<String, dynamic>> normalProducts,
+    List<Map<String, dynamic>> comboProducts = const [],
+    required Map<String, dynamic> summary,
+    String? printedAt,
+  }) async {
+    final res = await printProductWithModifierReportResult(
+      targetDate: targetDate,
+      normalProducts: normalProducts,
+      comboProducts: comboProducts,
+      summary: summary,
+      printedAt: printedAt,
+    );
+    return res.success;
+  }
+
+  /// Prints the full Daily Consolidated Cash Report on thermal printer.
+  static Future<bool> printDailyConsolidatedReport({
+    required String targetDate,
+    required Map<String, dynamic> summary,
+    required List<dynamic> shifts,
+  }) async {
+    if (!canPrintHere) return false;
+    try {
+      final header = await resolveReportHeaderInfo();
+      Uint8List? prebuiltLogo;
+      if (header.logoBytes != null && header.logoBytes!.isNotEmpty) {
+        try {
+          prebuiltLogo = await convertLogoToEscPos(header.logoBytes);
+        } catch (_) {}
+      }
+
+      final reportBytes = buildDailyConsolidatedReport(
+        businessName: header.businessName,
+        address: header.address,
+        addrLine1: header.addrLine1,
+        addrLine2: header.addrLine2,
+        phoneNumber: header.phoneNumber,
+        targetDate: targetDate,
+        summary: summary,
+        shifts: shifts,
+        paperSize: header.paperSize,
+        prebuiltLogoEscPos: prebuiltLogo,
+      );
+
+      final res = await PrinterService.instance.sendReportRawBytes(
+        reportBytes,
+        reportName: 'Daily Consolidated Report',
+      );
+      return res.success;
+    } catch (e) {
+      debugPrint('printDailyConsolidatedReport error: $e');
+      return false;
+    }
   }
 }

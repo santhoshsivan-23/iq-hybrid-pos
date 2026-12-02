@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/business_details_sqlite.dart';
+import '../models/user_model.dart';
 import '../services/auth_service.dart';
+import '../services/business_module_service.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/license_expired_dialog.dart';
 import '../widgets/primary_button.dart';
@@ -10,18 +13,27 @@ import 'registration_pending_screen.dart';
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
+  /// Resets the static startup popup flag for testing.
+  @visibleForTesting
+  static void resetStartupPopup() {
+    _LoginScreenState.hasShownStartupPopup = false;
+  }
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends State<LoginScreen>
     with SingleTickerProviderStateMixin {
+  static bool hasShownStartupPopup = false;
   final _formKey = GlobalKey<FormState>();
   final _identifierCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
 
   bool _isLoading = false;
   String? _errorMessage;
+  String? _expirationDate;
+  UserModel? _storedUser;
 
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
@@ -40,6 +52,56 @@ class _LoginScreenState extends State<LoginScreen>
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOut));
     _animController.forward();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkLicenseState();
+    });
+  }
+
+  Future<void> _checkLicenseState() async {
+    if (hasShownStartupPopup) return;
+    final user = await AuthService.instance.getStoredUser();
+    var expDate = user?.expirationDate;
+    if (expDate == null || expDate.isEmpty) {
+      try {
+        final latestBiz = await BusinessDetailsSqlite.instance.getLatestBusinessDetails();
+        expDate = latestBiz?.expirationDate;
+      } catch (_) {}
+    }
+    final expired = AuthService.instance.isLicenseExpired(expDate);
+
+    if (expired && mounted) {
+      hasShownStartupPopup = true;
+      _expirationDate = expDate;
+      _storedUser = user;
+      await _showLicenseExpiredDialog();
+    }
+  }
+
+  Future<void> _showLicenseExpiredDialog() async {
+    if (!mounted) return;
+    final user = _storedUser ?? await AuthService.instance.getStoredUser();
+    var expDate = _expirationDate ?? user?.expirationDate;
+    var bizName = user?.companyName;
+    if (expDate == null || expDate.isEmpty || bizName == null || bizName.isEmpty) {
+      try {
+        final latestBiz = await BusinessDetailsSqlite.instance.getLatestBusinessDetails();
+        expDate ??= latestBiz?.expirationDate;
+        bizName ??= latestBiz?.companyName;
+      } catch (_) {}
+    }
+
+    await LicenseExpiredDialog.show(
+      context,
+      response: {
+        'expiration_date': expDate,
+        'business_name': bizName,
+        'customer_id': user?.customerId,
+        'can_renew': false,
+        'renewal_token': null,
+        'renewal_status': 'None',
+      },
+    );
   }
 
   @override
@@ -52,6 +114,7 @@ class _LoginScreenState extends State<LoginScreen>
 
   Future<void> _handleLogin() async {
     if (!_formKey.currentState!.validate()) return;
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -66,6 +129,12 @@ class _LoginScreenState extends State<LoginScreen>
     setState(() => _isLoading = false);
 
     if (result['success'] == true) {
+      final userMap = result['user'] as Map<String, dynamic>?;
+      final bizId = userMap?['business_id']?.toString() ?? '';
+      if (bizId.isNotEmpty) {
+        await BusinessModuleService.instance.initializeForSession(bizId);
+      }
+      if (!mounted) return;
       // Terminal selection, not the dashboard: the device has to say which
       // station it is before it can print or place an attributable order.
       Navigator.of(context).pushReplacementNamed('/terminal');

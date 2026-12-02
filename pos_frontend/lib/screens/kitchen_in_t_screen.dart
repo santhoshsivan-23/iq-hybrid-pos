@@ -3,10 +3,19 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../models/business_module_config.dart';
+import '../models/receipt_model.dart';
+import '../services/business_module_service.dart';
 import '../services/order_service.dart';
+import '../services/product_service.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
-import '../utils/currency.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/payment_method_dialog.dart';
+import '../widgets/product_sync_required_dialog.dart';
+import '../widgets/receipt_preview_dialog.dart';
+import '../utils/order_void_helper.dart';
 import 'kitchen_mode_screen.dart';
 import 'ods_screen.dart';
 
@@ -45,27 +54,34 @@ const Color _kKitchenDeep   = Color(0xFF92400E);
 
 class KitchenInTScreen extends StatefulWidget {
   final VoidCallback? onMenuToggle;
+  final bool showTopBar;
 
-  const KitchenInTScreen({super.key, this.onMenuToggle});
+  const KitchenInTScreen({
+    super.key,
+    this.onMenuToggle,
+    this.showTopBar = true,
+  });
 
   @override
-  State<KitchenInTScreen> createState() => _KitchenInTScreenState();
+  State<KitchenInTScreen> createState() => KitchenInTScreenState();
 }
 
-class _KitchenInTScreenState extends State<KitchenInTScreen> {
+class KitchenInTScreenState extends State<KitchenInTScreen> {
   bool _isLoading = true;
+
+  /// Public method to refresh Kitchen In (T) orders
+  void refreshOrders() => _fetchOrders();
   List<dynamic> _orders = [];
+
+  /// Tracks order IDs that have their item details expanded.
+  final Set<int> _expandedOrderIds = {};
 
   /// Orders with a status change in flight, so a card cannot be double-tapped
   /// into two conflicting writes.
   final Set<int> _busyIds = {};
 
-  /// Ticket ids with an in-flight markReady call (separate from _busyIds which
-  /// tracks order_status writes, so both can coexist safely).
-  final Set<int> _busyTicketIds = {};
-
-  /// Maps order_id → kitchen ticket_id for KitchenIn Quick Sale tickets.
-  final Map<int, int> _orderToTicketId = {};
+  /// Orders with a void operation in flight.
+  final Set<int> _voidingIds = {};
 
   StreamSubscription<OrderEvent>? _orderSub;
 
@@ -96,6 +112,8 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     if (!mounted) return;
     // Dine-In belongs to the Kitchen In board, not this one.
     if (event.isDineIn) return;
+    // Completed Quick Sale orders are never shown on this board; skip refetch.
+    if (event.isCompleted) return;
 
     if (_busyIds.isNotEmpty) {
       _refreshQueued = true;
@@ -140,37 +158,6 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
       _orders = merged;
       _isLoading = false;
     });
-
-    // Build the order_id → ticket_id map for KitchenIn Quick Sale tickets
-    // so the Ready button works without an extra lookup on press.
-    _refreshTicketIds(merged);
-  }
-
-  Future<void> _refreshTicketIds(List<dynamic> orders) async {
-    final kitchenInIds = orders
-        .where((o) =>
-            (o as Map<String, dynamic>)['order_status'] == OrderService.statusKitchenIn)
-        .map((o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']))
-        .toSet();
-
-    if (kitchenInIds.isEmpty) return;
-
-    try {
-      final res = await OrderService.instance.getKitchenTickets(
-        status:    'KitchenIn',
-        orderType: 'QuickSale',
-      );
-      if (res['success'] == true) {
-        final tickets = res['tickets'] as List<dynamic>? ?? [];
-        _orderToTicketId.clear();
-        for (final t in tickets) {
-          final m      = t as Map<String, dynamic>;
-          final ordId  = AppConstants.parseInt(m['order_id']);
-          final tickId = AppConstants.parseInt(m['ticket_id']);
-          if (ordId > 0 && tickId > 0) _orderToTicketId[ordId] = tickId;
-        }
-      }
-    } catch (_) {}
   }
 
   String _statusOf(Map<String, dynamic> order) =>
@@ -199,6 +186,15 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
   Future<void> _moveToKitchen(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
+
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Kitchen In',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
     setState(() => _busyIds.add(orderId));
 
     final res = await OrderService.instance.updateOrderStatus(
@@ -210,10 +206,17 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
 
     if (res['success'] != true) {
       setState(() => _finishWrite(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not update the order.',
-        isError: true,
-      );
+      if (res['register_closed'] == true) {
+        RegisterClosedDialog.handleRegisterClosedResponse(
+          context,
+          customMessage: res['message'] as String?,
+        );
+      } else {
+        _showSnackBar(
+          res['message'] as String? ?? 'Could not update the order.',
+          isError: true,
+        );
+      }
       return;
     }
 
@@ -257,74 +260,200 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final orderId = AppConstants.parseInt(order['id']);
     if (_busyIds.contains(orderId)) return;
 
+    // Call GET /api/products/sync-status before Complete Order
+    final syncResult = await checkProductSyncBeforeProceeding(
+      context,
+      actionTitle: 'Complete Order',
+    );
+    if (syncResult == ProductSyncGateResult.synced ||
+        syncResult == ProductSyncGateResult.cancelled) {
+      return;
+    }
+
+    final orderNum = order['order_number'] as String?;
+    final grandTotal = AppConstants.parseDouble(order['grand_total']);
+    final statusLabel = _isPending(order) ? 'Direct Complete' : 'Kitchen In';
+    final customerId = order['customer_id'] != null
+        ? AppConstants.parseInt(order['customer_id'])
+        : null;
+    final customerName = order['customer_name'] as String?;
+    final customerCredits = order['customer_credits'] != null
+        ? AppConstants.parseDouble(order['customer_credits'])
+        : null;
+    final customerPoints = order['customer_points'] != null
+        ? AppConstants.parseInt(order['customer_points'])
+        : null;
+
+    final selection = await showPaymentMethodSelectionDialog(
+      context,
+      orderNumber: orderNum,
+      subtitle: 'Quick Sale · $statusLabel',
+      grandTotal: grandTotal > 0 ? grandTotal : null,
+      customerId: customerId,
+      customerName: customerName,
+      customerCredits: customerCredits,
+      customerPoints: customerPoints,
+      preLoadCheck: () async {
+        final syncStatus = await ProductService.instance.checkSyncStatus();
+        if (syncStatus.syncRequired) {
+          throw Exception(
+            syncStatus.message?.isNotEmpty == true
+                ? syncStatus.message!
+                : 'Products are out of sync. Please synchronize from Catalog.',
+          );
+        }
+      },
+    );
+    if (selection == null || !mounted) return;
+    final selectedPaymentMethod = selection.paymentMethod;
+    final splitPayments = selection.splitPayments;
+
+    if (!RegisterClosedDialog.checkCanTransact(
+      context: context,
+      paymentMethod: selectedPaymentMethod,
+    )) {
+      return;
+    }
+
     setState(() => _busyIds.add(orderId));
 
-    final res = await OrderService.instance.updateOrderStatus(
-      orderId,
-      OrderService.statusCompleted,
+    // 6.2 Receipt Popup
+    // After selecting the payment method and confirming completion, immediately display the existing Receipt popup.
+    // Show only a loader while the receipt/payment API is processing.
+    // Once the response is received, display the receipt details inside the same popup.
+    final receiptDone = await showReceiptPreview(
+      context: context,
+      forceShowPreview: true,
+      loadReceipt: () async {
+        final res = await OrderService.instance.updateOrderStatus(
+          orderId,
+          OrderService.statusCompleted,
+          paymentMethod: selectedPaymentMethod,
+          splitPayments: splitPayments,
+        );
+
+        if (res['success'] != true) {
+          throw Exception(res['message'] as String? ?? 'Could not complete the order.');
+        }
+
+        final completedOrder = Map<String, dynamic>.from(order)
+          ..['payment_method'] = selectedPaymentMethod
+          ..['order_status'] = OrderService.statusCompleted;
+        if (splitPayments != null && splitPayments.isNotEmpty) {
+          completedOrder['split_payments'] = splitPayments;
+        }
+
+        // Print kitchen ticket if not claimed/printed yet (Case 4: Complete without Kitchen In)
+        await ReceiptService.printKitchenTicket(order: completedOrder);
+
+        ReceiptAutoPrint.instance.markAsPrinted(orderId);
+
+        final full = await ReceiptService.fetchFullOrder(completedOrder);
+        final resolvedName = await ReceiptService.resolveBusinessName();
+
+        return ReceiptLoadPayload(
+          order: ReceiptOrder.fromOrderMap(full),
+          items: ReceiptData.itemsFromOrderMap(full),
+          businessName: resolvedName,
+        );
+      },
     );
 
     if (!mounted) return;
 
-    if (res['success'] != true) {
-      setState(() => _finishWrite(orderId));
-      _showSnackBar(
-        res['message'] as String? ?? 'Could not complete the order.',
-        isError: true,
-      );
-      return;
-    }
-
-    final ticket = await ReceiptService.printKitchenTicket(order: order);
-    if (!mounted) return;
-
-    await ReceiptService.printOrderReceipt(context: context, order: order);
-    if (!mounted) return;
-
-    setState(() {
-      _orders.removeWhere(
-        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
-      );
-      _finishWrite(orderId);
-    });
-    _showSnackBar(ticket == null
-        ? 'Order completed and receipt printed.'
-        : 'Order completed. Kitchen ticket and receipt printed.');
-  }
-
-  /// Marks the kitchen-display ticket for a KitchenIn Quick Sale as Ready.
-  ///
-  /// Only updates kitchen_ticket_status — does NOT change order_status, close
-  /// the order, or print anything. The POS order remains open and the counter
-  /// staff still completes it via the existing flow.
-  Future<void> _markTicketReady(Map<String, dynamic> order) async {
-    final orderId  = AppConstants.parseInt(order['id']);
-    final ticketId = _orderToTicketId[orderId];
-
-    if (ticketId == null) {
-      _showSnackBar('Kitchen ticket not found. Try refreshing.', isError: true);
-      return;
-    }
-
-    if (_busyTicketIds.contains(ticketId)) return;
-    setState(() => _busyTicketIds.add(ticketId));
-
-    final res = await OrderService.instance.markTicketReady(ticketId);
-    if (!mounted) return;
-
-    if (res['success'] != true) {
-      setState(() => _busyTicketIds.remove(ticketId));
-      _showSnackBar(res['message'] as String? ?? 'Could not mark as ready.', isError: true);
-    } else {
-      // Remove from board — ticket has moved to ODS Ready
+    if (receiptDone == true) {
       setState(() {
         _orders.removeWhere(
           (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
         );
-        _orderToTicketId.remove(orderId);
-        _busyTicketIds.remove(ticketId);
+        _finishWrite(orderId);
+        _expandedOrderIds.remove(orderId);
       });
-      _showSnackBar('Ticket marked as ready — now visible in ODS.');
+      _showSnackBar('Order completed ($selectedPaymentMethod) and receipt printed.');
+    } else {
+      setState(() => _finishWrite(orderId));
+    }
+  }
+
+  /// Voids a Quick Sale ticket from Kitchen In (T):
+  /// - Pending status: directly deletes the order/ticket (no Dine-In Void flow)
+  /// - KitchenIn status: executes exact Dine-In table-cart Void functionality
+  Future<void> _voidOrder(Map<String, dynamic> order) async {
+    final orderId = AppConstants.parseInt(order['id']);
+    if (orderId <= 0 || _busyIds.contains(orderId)) return;
+
+    final orderNum = order['order_number'] as String? ?? 'ORD-0000';
+
+    if (_isPending(order)) {
+      setState(() {
+        _busyIds.add(orderId);
+        _voidingIds.add(orderId);
+      });
+
+      final res = await OrderVoidHelper.deletePendingOrder(order: order);
+      if (!mounted) return;
+
+      if (res['success'] == true) {
+        setState(() {
+          _orders.removeWhere(
+            (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+          );
+          _voidingIds.remove(orderId);
+          _expandedOrderIds.remove(orderId);
+          _finishWrite(orderId);
+        });
+        _showSnackBar('Order #$orderNum deleted.');
+      } else {
+        setState(() {
+          _voidingIds.remove(orderId);
+          _finishWrite(orderId);
+        });
+        _showSnackBar(
+          res['message'] as String? ?? 'Could not delete the order.',
+          isError: true,
+        );
+      }
+      return;
+    }
+
+    final confirmed = await OrderVoidHelper.showVoidOrderConfirmDialog(
+      context,
+      orderNumber: orderNum,
+      tableName: order['table_name'] as String?,
+      voidedItems: VoidItemSummary.listFromOrderMap(order),
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() {
+      _busyIds.add(orderId);
+      _voidingIds.add(orderId);
+    });
+
+    final res = await OrderVoidHelper.voidKitchenInOrder(
+      order: order,
+      abortIfDeleteFails: true,
+    );
+    if (!mounted) return;
+
+    if (res['success'] == true) {
+      setState(() {
+        _orders.removeWhere(
+          (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == orderId,
+        );
+        _voidingIds.remove(orderId);
+        _expandedOrderIds.remove(orderId);
+        _finishWrite(orderId);
+      });
+      _showSnackBar('Order #$orderNum has been voided.', isError: true);
+    } else {
+      setState(() {
+        _voidingIds.remove(orderId);
+        _finishWrite(orderId);
+      });
+      _showSnackBar(
+        res['message'] as String? ?? 'Could not void the order.',
+        isError: true,
+      );
     }
   }
 
@@ -365,7 +494,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTopBar(),
+        if (widget.showTopBar) _buildTopBar(),
         Expanded(
           child: _isLoading
               ? const Center(
@@ -463,86 +592,95 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
             ],
           ),
 
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // ODS Mode button
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const OdsScreen(
-                        initialTab: OdsModeTab.quickSale,
+          ValueListenableBuilder<BusinessModuleConfig>(
+            valueListenable: BusinessModuleService.instance.configNotifier,
+            builder: (context, moduleConfig, _) {
+              final isDineIn = moduleConfig.isDineInEnabled;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isDineIn) ...[
+                    // ODS Mode button
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const OdsScreen(
+                              initialTab: OdsModeTab.quickSale,
+                            ),
+                          ),
+                        ).then((_) => _fetchOrders(showSpinner: false));
+                      },
+                      icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
+                      label: Text(
+                        'ODS Mode',
+                        style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF6366F1),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
                       ),
                     ),
-                  ).then((_) => _fetchOrders(showSpinner: false));
-                },
-                icon:  const Icon(Icons.display_settings_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'ODS Mode',
-                  style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF6366F1),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
+                    const SizedBox(width: 10),
+                  ],
 
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const KitchenModeScreen(
-                        initialTab: KitchenModeTab.quickSale,
+                  // Kitchen Mode button
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const KitchenModeScreen(
+                            initialTab: KitchenModeTab.both,
+                          ),
+                        ),
+                      ).then((_) => _fetchOrders(showSpinner: false));
+                    },
+                    icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
+                    label: Text(
+                      'Kitchen Mode',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
                       ),
                     ),
-                  ).then((_) => _fetchOrders(showSpinner: false));
-                },
-                icon: const Icon(Icons.fullscreen_rounded, size: 18, color: Colors.white),
-                label: Text(
-                  'Kitchen Mode',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.posGreen,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      elevation: 0,
+                    ),
                   ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  elevation: 0,
-                ),
-              ),
-              const SizedBox(width: 10),
+                  const SizedBox(width: 10),
 
-              OutlinedButton.icon(
-                onPressed: _fetchOrders,
-                icon: const Icon(
-                  Icons.refresh_rounded,
-                  size: 18,
-                  color: AppConstants.posGreen,
-                ),
-                label: Text(
-                  'Refresh',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppConstants.posTextDark,
+                  OutlinedButton.icon(
+                    onPressed: _fetchOrders,
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      size: 18,
+                      color: AppConstants.posGreen,
+                    ),
+                    label: Text(
+                      'Refresh',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      side: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
                   ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  side: const BorderSide(color: Color(0xFFE5E7EB)),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -629,9 +767,9 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
     final grandTotal = AppConstants.parseDouble(order['grand_total']);
     final createdAt = order['created_at'] as String?;
     final items = order['items'] as List<dynamic>? ?? [];
-    final isBusy       = _busyIds.contains(orderId);
-    final ticketId     = _orderToTicketId[orderId];
-    final isTicketBusy = ticketId != null && _busyTicketIds.contains(ticketId);
+    final isBusy     = _busyIds.contains(orderId);
+    final isVoiding  = _voidingIds.contains(orderId);
+    final isExpanded = _expandedOrderIds.contains(orderId);
 
     final pending = _isPending(order);
     final accent = pending ? _kPendingAccent : _kKitchenAccent;
@@ -679,6 +817,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
               ),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -713,7 +852,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                 ),
                 const SizedBox(width: 10),
 
-                Flexible(
+                Expanded(
                   child: Text(
                     orderNum,
                     maxLines: 1,
@@ -725,8 +864,7 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                     ),
                   ),
                 ),
-
-                const Spacer(),
+                const SizedBox(width: 8),
 
                 // Says out loud that the card is the button, so nobody has to
                 // discover it.
@@ -744,11 +882,12 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                   const SizedBox(width: 10),
                 ],
 
-                if (elapsed.isNotEmpty)
+                // Right-corner controls: elapsed badge + expand/collapse dropdown
+                if (elapsed.isNotEmpty) ...[
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 3,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
                       color: border,
@@ -763,6 +902,43 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 8),
+                ],
+
+                // Expand/collapse icon button
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: ValueKey('kitchen_in_t_expand_btn_$orderId'),
+                    onTap: () {
+                      setState(() {
+                        if (_expandedOrderIds.contains(orderId)) {
+                          _expandedOrderIds.remove(orderId);
+                        } else {
+                          _expandedOrderIds.add(orderId);
+                        }
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: border,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: AnimatedRotation(
+                        turns: isExpanded ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 250),
+                        curve: Curves.easeInOut,
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: deep,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -815,111 +991,162 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
 
-                Text(
-                  'Items (${items.length})',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 8),
-
-                // Identical rendering to Kitchen In and Sales History: the
-                // combo/modifier sub-lines are carried inside product_name.
-                ...items.map((item) {
-                  final it = item as Map<String, dynamic>;
-                  final rawName = it['product_name'] as String? ?? 'Product';
-                  final qty = AppConstants.parseInt(it['quantity'], 1);
-                  final price = AppConstants.parseDouble(it['price']);
-                  final total = price * qty;
-
-                  final nameLines = rawName.split('\n');
-                  final mainName = nameLines.first;
-                  final subLines = nameLines.skip(1).toList();
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                // Expandable items section
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOut,
+                  clipBehavior: Clip.hardEdge,
+                  child: isExpanded
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: accent,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                mainName,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppConstants.posTextDark,
-                                ),
-                              ),
-                            ),
+                            const SizedBox(height: 14),
                             Text(
-                              '× $qty',
-                              style: GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppConstants.posTextMedium,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              formatCurrency(total),
+                              'Items (${items.length})',
                               style: GoogleFonts.inter(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
                                 color: AppConstants.posTextDark,
                               ),
                             ),
-                          ],
-                        ),
-                        if (subLines.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 14, top: 2),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: subLines.map((line) {
-                                final isCombo = line.trimLeft().startsWith('>');
-                                final color = isCombo
-                                    ? const Color(0xFFD97706)
-                                    : const Color(0xFF8B5CF6);
-                                return Text(
-                                  line,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }),
+                            const SizedBox(height: 8),
+                            ...items.map((item) {
+                              final it = item as Map<String, dynamic>;
+                              final rawName = it['product_name'] as String? ?? 'Product';
+                              final qty = AppConstants.parseInt(it['quantity'], 1);
+                              final price = AppConstants.parseDouble(it['price']);
+                              final total = price * qty;
 
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                              final nameLines = rawName.split('\n');
+                              final mainName = nameLines.first;
+                              final subLines = ReceiptItem.buildOrderItemSubLines(it);
+
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            mainName,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppConstants.posTextDark,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          '× $qty',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppConstants.posTextMedium,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          formatCurrency(total),
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppConstants.posTextDark,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (subLines.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 14, top: 2),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: subLines.map((line) {
+                                            final isCombo = line.trimLeft().startsWith('>');
+                                            final color = isCombo
+                                                ? const Color(0xFFD97706)
+                                                : const Color(0xFF8B5CF6);
+                                            return Text(
+                                              line,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: color,
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                            const SizedBox(height: 14),
+                            const Divider(height: 1, color: Color(0xFFF3F4F6)),
+                          ],
+                        )
+                      : const SizedBox(width: double.infinity, height: 0),
+                ),
+
                 const SizedBox(height: 12),
 
+                // Footer: Void (bottom-left) | Total Amount (left of Complete Order) | Complete Order (bottom-right)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
+                    isVoiding
+                        ? const SizedBox(
+                            width: 100,
+                            height: 44,
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                color: AppConstants.posRed,
+                                strokeWidth: 2.5,
+                              ),
+                            ),
+                          )
+                        : OutlinedButton.icon(
+                            key: ValueKey('kitchen_in_t_void_btn_$orderId'),
+                            onPressed: isBusy ? null : () => _voidOrder(order),
+                            icon: const Icon(
+                              Icons.delete_sweep_rounded,
+                              size: 18,
+                              color: AppConstants.posRed,
+                            ),
+                            label: Text(
+                              'Void',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: AppConstants.posRed,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: const Color(0xFFFEF2F2),
+                              side: const BorderSide(color: Color(0xFFFECACA)),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                    const Spacer(),
                     Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.end,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
@@ -939,11 +1166,11 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                         ),
                       ],
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 14),
 
-                    if (isBusy)
+                    if (isBusy && !isVoiding)
                       const SizedBox(
-                        width: 140,
+                        width: 170,
                         height: 44,
                         child: Center(
                           child: CircularProgressIndicator(
@@ -963,7 +1190,8 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                             SizedBox(
                               width: 170,
                               child: ElevatedButton.icon(
-                                onPressed: () => _moveToKitchen(order),
+                                key: ValueKey('kitchen_in_t_move_btn_$orderId'),
+                                onPressed: isBusy ? null : () => _moveToKitchen(order),
                                 icon: const Icon(
                                   Icons.kitchen_rounded,
                                   size: 18,
@@ -992,54 +1220,11 @@ class _KitchenInTScreenState extends State<KitchenInTScreen> {
                             const SizedBox(height: 8),
                           ],
 
-                          // Ready button for KitchenIn (orange) tickets only:
-                          // advances kitchen_ticket_status → Ready without
-                          // touching order_status or printing anything.
-                          if (!pending && ticketId != null)
-                            SizedBox(
-                              width: 170,
-                              child: isTicketBusy
-                                  ? const Center(
-                                      child: SizedBox(
-                                        width: 36, height: 36,
-                                        child: CircularProgressIndicator(
-                                          color: _kKitchenAccent, strokeWidth: 2.5,
-                                        ),
-                                      ),
-                                    )
-                                  : ElevatedButton.icon(
-                                      onPressed: () => _markTicketReady(order),
-                                      icon: const Icon(
-                                        Icons.check_rounded,
-                                        size: 18,
-                                        color: Colors.white,
-                                      ),
-                                      label: Text(
-                                        'Ready',
-                                        style: GoogleFonts.inter(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: _kKitchenAccent,
-                                        padding: const EdgeInsets.symmetric(vertical: 12),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        elevation: 0,
-                                      ),
-                                    ),
-                            ),
-
-                          if (!pending && ticketId != null)
-                            const SizedBox(height: 8),
-
                           SizedBox(
                             width: 170,
                             child: ElevatedButton.icon(
-                              onPressed: () => _completeOrder(order),
+                              key: ValueKey('kitchen_in_t_complete_btn_$orderId'),
+                              onPressed: isBusy ? null : () => _completeOrder(order),
                               icon: const Icon(
                                 Icons.check_circle_rounded,
                                 size: 18,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -6,17 +8,25 @@ import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
 import '../services/kitchen_auto_print.dart';
+import '../services/notification_center.dart';
+import '../services/receipt_auto_print.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../services/cash_float_service.dart';
+import '../widgets/cash_float/open_shift_dialog.dart';
+import '../widgets/cash_float/register_closed_dialog.dart';
+import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
 ///
-/// The choice is not cosmetic. Picking the Primary terminal turns on receipt
-/// and kitchen printing and subscribes this device to the live order feed;
-/// picking a Sub terminal leaves printing off. That is why there is no "skip"
+/// The choice is not cosmetic. Picking the Primary terminal enables live order
+/// auto-printing for orders coming from external devices (pos_subterminal_app and
+/// Smart Ordering); picking a Sub terminal allows direct printing of local orders
+/// while preventing external auto-printing duplicates. That is why there is no "skip"
 /// — an unidentified device would be able to place orders that no report could
-/// attribute, and might print duplicates of tickets the counter already has.
+/// attribute.
 class TerminalSelectionScreen extends StatefulWidget {
   const TerminalSelectionScreen({super.key});
 
@@ -66,12 +76,87 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       _pendingId = terminal.id;
     });
 
+    // Check Cash Register status BEFORE finalizing terminal session / sockets.
+    // Primary Terminal requires an active (or newly opened) Cash Register before
+    // allowing access to /main.
+    final cashStatus = await CashFloatService.instance.checkStatus(terminalId: terminal.id);
+    if (!mounted) return;
+
+    if (!cashStatus.requestSucceeded) {
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            cashStatus.errorMessage ?? 'Unable to verify Cash Register status. Please check your connection.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: AppConstants.posRed,
+        ),
+      );
+      return;
+    }
+
+    if (terminal.isSub && !cashStatus.isOpen) {
+      await TerminalService.instance.clearTerminal();
+      if (!mounted) return;
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      await RegisterClosedDialog.show(context);
+      return;
+    }
+
     await TerminalService.instance.selectTerminal(terminal);
+    if (!mounted) return;
+
+    if (terminal.isPrimary && !cashStatus.isOpen) {
+      setState(() {
+        _isSelecting = false;
+        _pendingId = null;
+      });
+      final opened = await OpenShiftDialog.show(context, barrierDismissible: false);
+      if (opened != true || !CashFloatService.instance.isOpen.value) {
+        // User canceled or failed to open the Cash Register: roll back terminal
+        // selection and block login into the POS app.
+        await TerminalService.instance.clearTerminal();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cash Register must be opened before logging into the POS.',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: AppConstants.posOrange,
+          ),
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _isSelecting = true;
+        _pendingId = terminal.id;
+      });
+    }
 
     // Connect now rather than on the dashboard, so a Primary terminal is
     // already in the business room before the first order can arrive.
     await SocketService.instance.connect();
     KitchenAutoPrint.instance.start();
+    // Companion service: silently prints customer receipts for Sub-terminal
+    // orders on the Primary Terminal. Checks PrintGate.allowed internally.
+    ReceiptAutoPrint.instance.start();
+    unawaited(NotificationCenter.instance.start());
+
+    // Pre-load the floor plan from SQLite and synchronize latest table statuses
+    // once for this session so Dine-In reflects live table states immediately.
+    unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
+
+    // When connecting to the POS terminal, check product_sync_tracking for pending updates
+    unawaited(ProductCatalog.instance.syncPendingUpdates());
 
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/main');
@@ -300,7 +385,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
                     Text(
                       isPrimary
                           ? 'Printing, kitchen tickets and live order alerts'
-                          : 'Creates and updates orders. No printing.',
+                          : 'Order entry station with direct receipt and kitchen printing',
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         color: AppConstants.posTextMedium,

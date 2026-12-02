@@ -32,18 +32,13 @@
   var PRODUCT_TYPES = [
     {
       value: 'normal',
-      label: 'Normal Product',
+      label: 'Product',
       hint: 'A single item with one price.',
     },
     {
       value: 'combo',
       label: 'Combo Product',
-      hint: 'A bundle sold at its own price. Pick the products inside it.',
-    },
-    {
-      value: 'modifier',
-      label: 'Modifier Product',
-      hint: 'An item with optional extras, each with its own price.',
+      hint: 'A bundle sold at its own price.',
     },
   ];
 
@@ -56,6 +51,55 @@
     { value: 'InStock', label: 'In Stock' },
     { value: 'OutOfStock', label: 'Out of Stock' },
   ];
+
+  var TRACK_STOCK_OPTIONS = [
+    { value: 'false', label: 'Disabled (Unlimited Stock)' },
+    { value: 'true', label: 'Enabled (Track Stock Quantity)' },
+  ];
+
+  var WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  var WEEKDAY_ALIASES = {
+    mon: 'Mon', monday: 'Mon', '1': 'Mon',
+    tue: 'Tue', tues: 'Tue', tuesday: 'Tue', '2': 'Tue',
+    wed: 'Wed', weds: 'Wed', wednesday: 'Wed', '3': 'Wed',
+    thu: 'Thu', thur: 'Thu', thurs: 'Thu', thursday: 'Thu', '4': 'Thu',
+    fri: 'Fri', friday: 'Fri', '5': 'Fri',
+    sat: 'Sat', saturday: 'Sat', '6': 'Sat',
+    sun: 'Sun', sunday: 'Sun', '7': 'Sun', '0': 'Sun',
+  };
+
+  function normalizeDaysList(raw) {
+    if (!raw) return [];
+    var tokens = Array.isArray(raw) ? raw : String(raw).split(/[,;|]+/);
+    var seen = {};
+    tokens.forEach(function (t) {
+      var mapped = WEEKDAY_ALIASES[String(t || '').trim().toLowerCase()];
+      if (mapped) seen[mapped] = true;
+    });
+    return WEEKDAYS.filter(function (d) { return seen[d]; });
+  }
+
+  function normalizeDaysCsv(raw) {
+    var list = normalizeDaysList(raw);
+    return list.length ? list.join(',') : null;
+  }
+
+  function toYmdValue(raw) {
+    if (!raw) return '';
+    var s = String(raw).trim();
+    var m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : '';
+  }
+
+  function toTimeInputValue(raw) {
+    if (!raw) return '';
+    var s = String(raw).trim();
+    var m = s.match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return '';
+    var hh = m[1].length < 2 ? '0' + m[1] : m[1];
+    return hh + ':' + m[2];
+  }
 
   /**
    * Every column the product form writes, in the order it is presented.
@@ -70,7 +114,8 @@
     { key: 'subtitle', label: 'Subtitle', type: 'text', maxlength: 255, placeholder: 'Serves one' },
     { key: 'sku', label: 'SKU', type: 'text', maxlength: 100, placeholder: 'SKU-001' },
     { key: 'brand', label: 'Brand', type: 'text', maxlength: 100, placeholder: 'House' },
-    { key: 'stock', label: 'Stock', type: 'number', step: '1', min: '0', placeholder: '0' },
+    { key: 'track_stock', label: 'Track Stock', type: 'select', options: TRACK_STOCK_OPTIONS, def: 'false' },
+    { key: 'stock', label: 'Stock Quantity', type: 'number', step: '1', min: '0', placeholder: '0' },
     { key: 'status', label: 'Status', type: 'select', options: STATUSES, def: 'Active' },
     { key: 'stock_status', label: 'Availability', type: 'select', options: STOCK_STATUSES, def: 'InStock' },
     { key: 'image_url', label: 'Image', type: 'image' },
@@ -85,6 +130,7 @@
       subtitle: '',
       sku: '',
       brand: '',
+      track_stock: 'false',
       stock: '',
       status: 'Active',
       stock_status: 'InStock',
@@ -92,29 +138,127 @@
       product_type: productType || 'normal',
       modifiers: [],
       combo_item_ids: [],
+      serving_start_date: '',
+      serving_end_date: '',
+      serving_start_time: '',
+      serving_end_time: '',
+      serving_days: '',
+      serving_sequence: '',
+      // Tracks how many image uploads are currently in flight for this draft.
+      // The submit handler blocks until this reaches 0, preventing a race where
+      // the user clicks Save before the upload XHR has come back.
+      _uploading: 0,
     };
+  }
+
+  /** Normalises image URLs to clean relative paths so they resolve consistently in the portal. */
+  function normalizeImageUrl(url) {
+    if (!url) return '';
+    var str = String(url).trim();
+    if (!str) return '';
+    var match = str.match(/\/uploads\/[^?#\s]+/);
+    if (match) {
+      return match[0];
+    }
+    return str;
   }
 
   /** Reads an API product row back into the shape the form edits. */
   function fromApi(row) {
-    var draft = emptyProduct(row.product_type);
+    var normalizedType = row.product_type === 'combo' ? 'combo' : 'normal';
+    var draft = emptyProduct(normalizedType);
     draft.name = row.name || '';
     draft.price = row.price === null || row.price === undefined ? '' : String(row.price);
     draft.category_id = row.category_id === null || row.category_id === undefined ? '' : String(row.category_id);
     draft.subtitle = row.subtitle || '';
     draft.sku = row.sku || '';
     draft.brand = row.brand || '';
-    draft.stock = row.stock === null || row.stock === undefined ? '' : String(row.stock);
+    var isTracked = row.track_stock === true || row.track_stock === 1 || row.track_stock === '1' || row.track_stock === 'true';
+    draft.track_stock = isTracked ? 'true' : 'false';
+    draft.stock = isTracked && row.stock !== null && row.stock !== undefined ? String(row.stock) : '';
     draft.status = row.status === 'Inactive' ? 'Inactive' : 'Active';
     draft.stock_status = row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
-    draft.image_url = row.image_url || '';
+    draft.image_url = normalizeImageUrl(row.image_url || '');
     draft.modifiers = (row.modifiers || []).map(function (m) {
       return { name: m.name || '', price: m.price === null || m.price === undefined ? '' : String(m.price) };
     });
     draft.combo_item_ids = (row.combo_items || []).map(function (c) {
       return c.id;
     });
+    draft.serving_start_date = toYmdValue(row.serving_start_date);
+    draft.serving_end_date = toYmdValue(row.serving_end_date);
+    draft.serving_start_time = toTimeInputValue(row.serving_start_time);
+    draft.serving_end_time = toTimeInputValue(row.serving_end_time);
+    draft.serving_days = normalizeDaysList(row.serving_days).join(',');
+    draft.serving_sequence = row.serving_sequence === null || row.serving_sequence === undefined ? '' : String(row.serving_sequence);
     return draft;
+  }
+
+  // ── Field rendering ───────────────────────────────────
+
+  /**
+   * Renders one form control for a field definition and draft value.
+   *
+   * The image field gets a preview box below it. When editing an existing
+   * product the existing image_url is shown immediately. When the user picks a
+   * new file, products.js shows a local FileReader preview instantly and then
+   * replaces it with the server URL once the upload completes.
+   */
+  function fieldControl(field, draft, compact) {
+    var value = draft[field.key];
+    var attrs = 'data-field="' + field.key + '"';
+
+    if (field.type === 'category') {
+      // category options are injected by products.js — this placeholder is
+      // replaced before the DOM is painted.
+      return '<select ' + attrs + '></select>';
+    }
+
+    if (field.type === 'select') {
+      var opts = (field.options || []).map(function (o) {
+        return '<option value="' + o.value + '"' +
+          (o.value === (value || field.def) ? ' selected' : '') +
+          '>' + escHtml(o.label) + '</option>';
+      }).join('');
+      return '<select ' + attrs + '>' + opts + '</select>';
+    }
+
+    if (field.type === 'image') {
+      var previewSrc = normalizeImageUrl(value);
+      return (
+        '<div class="image-field">' +
+          '<input type="file" accept="image/*" ' + attrs + ' data-role="image-file" />' +
+          '<span class="image-state" data-role="image-state">' +
+            (previewSrc ? 'Uploaded' : (compact ? 'None' : 'No image selected')) +
+          '</span>' +
+        '</div>' +
+        // Preview box is hidden by default (CSS display:none) and shown once a
+        // URL is set. Always rendered so products.js can find it by selector.
+        '<div class="image-preview-wrap' + (previewSrc ? ' show' : '') + '" data-role="image-preview-wrap">' +
+          '<img class="image-preview-thumb" data-role="image-preview"' +
+            (previewSrc ? ' src="' + escHtml(previewSrc) + '"' : '') +
+            ' alt="Product image preview"' +
+            ' onerror="this.onerror=null; var w = this.closest(\'.image-preview-wrap\'); if (w) w.classList.remove(\'show\');"' +
+            ' />' +
+        '</div>'
+      );
+    }
+
+    return '<input type="' + (field.type === 'number' ? 'number' : 'text') + '" ' + attrs +
+      (field.step ? ' step="' + field.step + '"' : '') +
+      (field.min  ? ' min="'  + field.min  + '"' : '') +
+      (field.maxlength ? ' maxlength="' + field.maxlength + '"' : '') +
+      (field.placeholder ? ' placeholder="' + escHtml(field.placeholder) + '"' : '') +
+      ' value="' + escHtml(value === null || value === undefined ? '' : value) + '" />';
+  }
+
+  /** Minimal HTML escaper — enough for attribute values and text nodes. */
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   // ── Validation ────────────────────────────────────────
@@ -141,29 +285,33 @@
       errors.push('Price cannot be negative.');
     }
 
+    var isTracked = draft.track_stock === true || draft.track_stock === 'true' || draft.track_stock === 1 || draft.track_stock === '1';
     var stockText = String(draft.stock === null || draft.stock === undefined ? '' : draft.stock).trim();
-    if (stockText !== '' && (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0)) {
-      errors.push('Stock must be a whole number of zero or more.');
+    if (isTracked) {
+      if (stockText === '') {
+        errors.push('Stock quantity is required when stock tracking is enabled.');
+      } else if (isNaN(parseInt(stockText, 10)) || parseInt(stockText, 10) < 0) {
+        errors.push('Stock must be a whole number of zero or more.');
+      }
     }
 
-    if (draft.product_type === 'modifier') {
-      var named = (draft.modifiers || []).filter(function (m) {
-        return String(m.name || '').trim() !== '';
-      });
-      // Matches the POS: a modifier product with no extras is a normal product
-      // that will never show its customisation dialog.
-      if (named.length === 0) {
-        errors.push('Add at least one modifier with a valid name.');
-      }
-      var badPrice = named.some(function (m) {
-        var text = String(m.price === null || m.price === undefined ? '' : m.price).trim();
-        return text !== '' && isNaN(parseFloat(text));
-      });
-      if (badPrice) errors.push('Every modifier price must be a number.');
+    if (draft._uploading > 0) {
+      errors.push('Image is still uploading — please wait a moment before saving.');
     }
 
     if (draft.product_type === 'combo' && (draft.combo_item_ids || []).length === 0) {
       errors.push('Select at least one product for the combo.');
+    }
+
+    var startDate = String(draft.serving_start_date || '').trim();
+    var endDate = String(draft.serving_end_date || '').trim();
+    if (startDate && endDate && startDate > endDate) {
+      errors.push('Serving end date cannot be earlier than serving start date.');
+    }
+
+    var seqText = String(draft.serving_sequence === null || draft.serving_sequence === undefined ? '' : draft.serving_sequence).trim();
+    if (seqText !== '' && (!/^-?\d+$/.test(seqText) || parseInt(seqText, 10) < 0)) {
+      errors.push('Serving sequence must be a whole number of zero or more.');
     }
 
     return errors;
@@ -177,6 +325,7 @@
    * switched between types carry the leftovers of the one before it.
    */
   function toPayload(draft) {
+    var isTracked = draft.track_stock === true || draft.track_stock === 'true' || draft.track_stock === 1 || draft.track_stock === '1';
     var body = {
       name: String(draft.name || '').trim(),
       subtitle: String(draft.subtitle || '').trim() || null,
@@ -186,27 +335,21 @@
       sku: String(draft.sku || '').trim() || null,
       brand: String(draft.brand || '').trim() || null,
       price: parseFloat(draft.price),
-      stock: String(draft.stock || '').trim() === '' ? 0 : parseInt(draft.stock, 10),
+      track_stock: isTracked,
+      stock: isTracked ? (String(draft.stock || '').trim() === '' ? 0 : Math.max(0, parseInt(draft.stock, 10) || 0)) : 0,
       status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
       stock_status: draft.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
       image_url: String(draft.image_url || '').trim() || null,
-      product_type: ['normal', 'modifier', 'combo'].indexOf(draft.product_type) >= 0
-        ? draft.product_type
-        : 'normal',
+      product_type: draft.product_type === 'combo' ? 'combo' : 'normal',
+      serving_start_date: String(draft.serving_start_date || '').trim() || null,
+      serving_end_date: String(draft.serving_end_date || '').trim() || null,
+      serving_start_time: String(draft.serving_start_time || '').trim() || null,
+      serving_end_time: String(draft.serving_end_time || '').trim() || null,
+      serving_days: normalizeDaysCsv(draft.serving_days),
+      serving_sequence: String(draft.serving_sequence === null || draft.serving_sequence === undefined ? '' : draft.serving_sequence).trim() === ''
+        ? null
+        : parseInt(draft.serving_sequence, 10),
     };
-
-    if (body.product_type === 'modifier') {
-      body.modifiers = (draft.modifiers || [])
-        .filter(function (m) {
-          return String(m.name || '').trim() !== '';
-        })
-        .map(function (m) {
-          return {
-            name: String(m.name).trim(),
-            price: parseFloat(m.price) || 0,
-          };
-        });
-    }
 
     if (body.product_type === 'combo') {
       body.combo_item_ids = (draft.combo_item_ids || []).map(function (id) {
@@ -256,10 +399,15 @@
     var token = global.Portal.Session.token();
     if (token) headers.Authorization = 'Bearer ' + token;
 
-    return fetch('/api/upload', { method: 'POST', headers: headers, body: data })
+    return fetch('/api/upload', {
+      method: 'POST',
+      headers: headers,
+      body: data,
+      credentials: 'same-origin',
+    })
       .then(function (response) {
         return response.json().catch(function () {
-          throw new Error('The server returned an unreadable response.');
+          throw new Error('The server returned an unreadable response (HTTP ' + response.status + ').');
         });
       })
       .then(function (payload) {
@@ -267,24 +415,30 @@
           throw new Error((payload && payload.message) || 'Image upload failed.');
         }
         // The endpoint returns both an absolute `imageUrl` and a relative
-        // `path`. The absolute one is stored, matching what the POS persists,
-        // so a product image resolves the same from either client.
-        return payload.imageUrl || payload.path || '';
+        // `path`. The relative path (/uploads/...) is preferred and stored,
+        // ensuring product images resolve cleanly regardless of domain/IP.
+        return payload.path || normalizeImageUrl(payload.imageUrl) || '';
       });
   }
+
 
   global.Portal.ProductForm = {
     PRODUCT_TYPES: PRODUCT_TYPES,
     STATUSES: STATUSES,
     STOCK_STATUSES: STOCK_STATUSES,
+    TRACK_STOCK_OPTIONS: TRACK_STOCK_OPTIONS,
     FIELDS: FIELDS,
+    WEEKDAYS: WEEKDAYS,
+    normalizeDaysList: normalizeDaysList,
     emptyProduct: emptyProduct,
     fromApi: fromApi,
+    fieldControl: fieldControl,
     validate: validate,
     toPayload: toPayload,
     emptyCategory: emptyCategory,
     validateCategory: validateCategory,
     categoryToPayload: categoryToPayload,
     uploadImage: uploadImage,
+    normalizeImageUrl: normalizeImageUrl,
   };
 })(window);
