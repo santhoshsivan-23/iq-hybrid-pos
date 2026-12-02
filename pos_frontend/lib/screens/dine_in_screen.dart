@@ -2267,7 +2267,14 @@ class _DineInScreenState extends State<DineInScreen>
               final label = m.quantity > 1
                   ? '${m.modifierName} x${m.quantity}'
                   : m.modifierName;
-              nestedMods.add(ReceiptSubItem(id: k, name: label));
+              nestedMods.add(
+                ReceiptSubItem(
+                  id: k,
+                  name: label,
+                  price: m.unitPrice * m.quantity,
+                  quantity: m.quantity,
+                ),
+              );
             }
             combos.add(
               ReceiptSubItem(
@@ -2288,17 +2295,33 @@ class _DineInScreenState extends State<DineInScreen>
           final label = m.quantity > 1
               ? '${m.modifierName} (x${m.quantity})'
               : m.modifierName;
-          mods.add(ReceiptSubItem(id: k, name: label));
+          mods.add(
+            ReceiptSubItem(
+              id: k,
+              name: label,
+              price: m.unitPrice * m.quantity,
+              quantity: m.quantity,
+            ),
+          );
         }
       } else if (i.selectedModifiers.isNotEmpty) {
-        final counts = <String, int>{};
+        final counts = <String, ({int qty, double totalPrice})>{};
         for (final m in i.selectedModifiers) {
-          counts[m.name] = (counts[m.name] ?? 0) + 1;
+          final prev = counts[m.name];
+          counts[m.name] = (
+            qty: (prev?.qty ?? 0) + 1,
+            totalPrice: (prev?.totalPrice ?? 0.0) + m.price,
+          );
         }
         var k = 0;
-        counts.forEach((name, qty) {
+        counts.forEach((name, info) {
           mods.add(
-            ReceiptSubItem(id: k++, name: qty > 1 ? '$name (x$qty)' : name),
+            ReceiptSubItem(
+              id: k++,
+              name: info.qty > 1 ? '$name (x${info.qty})' : name,
+              price: info.totalPrice,
+              quantity: info.qty,
+            ),
           );
         });
       }

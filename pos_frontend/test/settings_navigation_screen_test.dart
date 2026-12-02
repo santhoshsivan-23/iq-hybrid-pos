@@ -97,7 +97,7 @@ void main() {
   }
 
   group('Settings & POS Configuration - Card-Based Navigation & Category Separation', () {
-    testWidgets('renders right-side navigation section with all 5 category cards on wide screen', (tester) async {
+    testWidgets('renders right-side navigation section with all 6 category cards on wide screen', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
@@ -109,9 +109,10 @@ void main() {
       expect(find.text('Settings Categories'), findsOneWidget);
       expect(find.text('Select a section to configure'), findsOneWidget);
 
-      // Verify all 5 categories are present in the navigation section
+      // Verify all 6 categories are present in the navigation section
       expect(find.byKey(const ValueKey('nav_card_syncSettings')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_gridLayout')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nav_card_printReceiptSettings')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_floorTableManagement')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_smartOrdering')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_emailSettings')), findsOneWidget);
@@ -159,11 +160,30 @@ void main() {
       expect(find.text('ODS Card Grid (Order Display System)'), findsOneWidget);
       expect(find.text('KDS Card Grid (Kitchen Display System)'), findsOneWidget);
 
-      // Sync settings & Tax should NOT be visible
+      // Sync settings, Receipt & Tax should NOT be visible
       expect(find.text('Sync Settings Now'), findsNothing);
+      expect(find.text('Save Print Receipt Settings'), findsNothing);
       expect(find.text('Tax Percentage Settings'), findsNothing);
       expect(find.text('Round-Off Settings'), findsNothing);
       expect(find.text('Report Email'), findsNothing);
+    });
+
+    testWidgets('clicking Print Receipt Settings displays Receipt, Label, and Barcode Label settings cards', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(createSettingsScreenWidget());
+      await settle(tester);
+
+      final navCard = find.byKey(const ValueKey('nav_card_printReceiptSettings'));
+      await tester.tap(navCard);
+      await settle(tester);
+
+      expect(find.text('Save Print Receipt Settings'), findsOneWidget);
+      expect(find.text('Label Printing Settings'), findsOneWidget);
+      expect(find.text('Barcode Label Printing Settings'), findsOneWidget);
+      expect(find.text('Save Grid Layout'), findsNothing);
     });
 
     testWidgets('clicking Floor & Table Management displays floor management and floor plan cards', (tester) async {
@@ -252,6 +272,7 @@ void main() {
       // Top scrollable strip chips are visible
       expect(find.byKey(const ValueKey('nav_card_syncSettings')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_gridLayout')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nav_card_printReceiptSettings')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_floorTableManagement')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_smartOrdering')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_emailSettings')), findsOneWidget);

@@ -135,7 +135,7 @@ void main() {
 
   group('Settings & POS Configuration — Print Receipt Settings card', () {
     testWidgets(
-        'renders Print Receipt Settings under Grid Layout below Product Grid card, enforces User Name -> User Role dependency, and saves locally',
+        'renders Print Receipt Settings in its own category separated from Grid Layout, enforces User Name -> User Role dependency, and saves locally',
         (tester) async {
       var httpPostCount = 0;
       final client = MockClient((request) async {
@@ -156,22 +156,22 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: SettingsScreen(initialCategory: SettingsCategory.gridLayout),
+            body: SettingsScreen(initialCategory: SettingsCategory.printReceiptSettings),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Still preserves existing navigation categories (no new category added)
+      // Print Receipt Settings has its own dedicated navigation category
       expect(find.byKey(const ValueKey('nav_card_gridLayout')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nav_card_printReceiptSettings')), findsOneWidget);
       expect(find.byKey(const ValueKey('nav_card_syncSettings')), findsOneWidget);
 
-      // Print Receipt Settings card appears below Product, ODS & KDS Grid Layout Settings
-      expect(find.text('Save Grid Layout'), findsOneWidget);
-      expect(find.text('Print Receipt Settings'), findsOneWidget);
-      final gridSaveTop = tester.getTopLeft(find.text('Save Grid Layout')).dy;
-      final printTop = tester.getTopLeft(find.text('Print Receipt Settings')).dy;
-      expect(printTop, greaterThan(gridSaveTop));
+      // Print Receipt Settings card appears alongside Label Printing Settings and Barcode Label Printing Settings, NOT inside Grid Layout
+      expect(find.text('Save Grid Layout'), findsNothing);
+      expect(find.text('Print Receipt Settings'), findsWidgets);
+      expect(find.text('Label Printing Settings'), findsOneWidget);
+      expect(find.text('Barcode Label Printing Settings'), findsOneWidget);
 
       // User Role toggle starts disabled while User Name is OFF
       final userNameSwitch = find.byKey(const Key('receipt_setting_user_name_switch'));

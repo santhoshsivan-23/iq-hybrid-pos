@@ -10,6 +10,7 @@ import '../printing/label_printer_commands.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import 'printer_service.dart';
+import 'settings_service.dart';
 
 // ══════════════════════════════════════════════════════
 //  BARCODE LABEL PRINT SERVICE
@@ -196,6 +197,8 @@ class BarcodeLabelPrintService {
       }
     }
 
+    final barcodeCfg =
+        await SettingsService.instance.getBarcodeLabelPrintingSettings();
     final size = labelSize ?? target.resolvedLabelSize;
     final batches = <List<BarcodeStickerLabel>>[];
     for (var i = 0; i < stickers.length; i += kBarcodeBatchSize) {
@@ -211,6 +214,7 @@ class BarcodeLabelPrintService {
         batch,
         widthMm: size.widthMm,
         heightMm: size.heightMm,
+        showProductPrice: barcodeCfg.showProductPrice,
       );
       try {
         await _send(target, bytes);

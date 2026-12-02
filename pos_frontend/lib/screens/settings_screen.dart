@@ -40,10 +40,11 @@ class _CardFeedback {
   const _CardFeedback(this.message, {this.isError = false});
 }
 
-/// The 5 settings categories selectable from the right-side navigation section.
+/// The 6 settings categories selectable from the right-side navigation section.
 enum SettingsCategory {
   syncSettings,
   gridLayout,
+  printReceiptSettings,
   floorTableManagement,
   smartOrdering,
   emailSettings,
@@ -81,22 +82,29 @@ const List<_SettingsNavOption> _kSettingsCategories = [
     icon: Icons.grid_view_rounded,
   ),
   _SettingsNavOption(
-    category: SettingsCategory.floorTableManagement,
+    category: SettingsCategory.printReceiptSettings,
     index: 3,
+    title: 'Print Receipt Settings',
+    subtitle: 'Receipt fields, label & barcode label settings',
+    icon: Icons.receipt_long_rounded,
+  ),
+  _SettingsNavOption(
+    category: SettingsCategory.floorTableManagement,
+    index: 4,
     title: 'Floor & Table Management',
     subtitle: 'Dining floors, table layout & floor plan mode',
     icon: Icons.table_restaurant_rounded,
   ),
   _SettingsNavOption(
     category: SettingsCategory.smartOrdering,
-    index: 4,
+    index: 5,
     title: 'Smart Ordering & Customer Settings',
     subtitle: 'Table QR ordering, URL & customer auth',
     icon: Icons.phone_android_rounded,
   ),
   _SettingsNavOption(
     category: SettingsCategory.emailSettings,
-    index: 5,
+    index: 6,
     title: 'Email Configuration',
     subtitle: 'Report recipient email & automated notifications',
     icon: Icons.mark_email_read_outlined,
@@ -297,6 +305,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _draftReceiptShowProductWithModifier !=
           _savedReceiptShowProductWithModifier;
 
+  // Label Printing Settings (local terminal 30x50 mm label options)
+  bool _isLoadingLabelPrinting = true;
+  bool _isSavingLabelPrinting = false;
+  bool _savedLabelShowModifiers = true;
+  bool _savedLabelShowModifierPrice = false;
+  bool _draftLabelShowModifiers = true;
+  bool _draftLabelShowModifierPrice = false;
+  _CardFeedback? _labelPrintingFeedback;
+
+  bool get _isLabelPrintingDirty =>
+      _draftLabelShowModifiers != _savedLabelShowModifiers ||
+      _draftLabelShowModifierPrice != _savedLabelShowModifierPrice;
+
+  // Barcode Label Printing Settings (local terminal barcode label options)
+  bool _isLoadingBarcodeLabelPrinting = true;
+  bool _isSavingBarcodeLabelPrinting = false;
+  bool _savedBarcodeLabelShowPrice = false;
+  bool _draftBarcodeLabelShowPrice = false;
+  _CardFeedback? _barcodeLabelPrintingFeedback;
+
+  bool get _isBarcodeLabelPrintingDirty =>
+      _draftBarcodeLabelShowPrice != _savedBarcodeLabelShowPrice;
+
   @override
   void initState() {
     super.initState();
@@ -306,6 +337,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSyncSettingsStatus();
     _loadGridSettings();
     _loadPrintReceiptSettings();
+    _loadLabelPrintingSettings();
+    _loadBarcodeLabelPrintingSettings();
     _loadViewOrdersSettings();
     _loadFloors();
     _loadTaxSettings();
@@ -319,6 +352,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _onExternalSettingsSync() {
     _loadSyncSettingsStatus();
     _loadPrintReceiptSettings();
+    _loadLabelPrintingSettings();
+    _loadBarcodeLabelPrintingSettings();
     _loadRoundOffSettings();
     _loadPointsSettings();
     _loadViewOrdersSettings();
@@ -618,6 +653,89 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         _printReceiptFeedback = const _CardFeedback(
           'Could not save Print Receipt settings. Please try again.',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  // ══════════════════════════════════════════════════
+  //  LABEL PRINTING SETTINGS & BARCODE LABEL PRINTING SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Future<void> _loadLabelPrintingSettings() async {
+    final cfg = await SettingsService.instance.getLabelPrintingSettings();
+    if (!mounted) return;
+    setState(() {
+      _savedLabelShowModifiers = cfg.showModifiers;
+      _savedLabelShowModifierPrice = cfg.showModifierPrice;
+      _draftLabelShowModifiers = cfg.showModifiers;
+      _draftLabelShowModifierPrice = cfg.showModifierPrice;
+      _isLoadingLabelPrinting = false;
+    });
+  }
+
+  Future<void> _saveLabelPrintingSettings() async {
+    setState(() {
+      _isSavingLabelPrinting = true;
+      _labelPrintingFeedback = null;
+    });
+
+    final ok = await SettingsService.instance.setLabelPrintingSettings(
+      showModifiers: _draftLabelShowModifiers,
+      showModifierPrice: _draftLabelShowModifierPrice,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSavingLabelPrinting = false;
+      if (ok) {
+        _savedLabelShowModifiers = _draftLabelShowModifiers;
+        _savedLabelShowModifierPrice = _draftLabelShowModifierPrice;
+        _labelPrintingFeedback = const _CardFeedback(
+          'Label Printing settings saved locally on this terminal.',
+        );
+      } else {
+        _labelPrintingFeedback = const _CardFeedback(
+          'Could not save Label Printing settings. Please try again.',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  Future<void> _loadBarcodeLabelPrintingSettings() async {
+    final cfg =
+        await SettingsService.instance.getBarcodeLabelPrintingSettings();
+    if (!mounted) return;
+    setState(() {
+      _savedBarcodeLabelShowPrice = cfg.showProductPrice;
+      _draftBarcodeLabelShowPrice = cfg.showProductPrice;
+      _isLoadingBarcodeLabelPrinting = false;
+    });
+  }
+
+  Future<void> _saveBarcodeLabelPrintingSettings() async {
+    setState(() {
+      _isSavingBarcodeLabelPrinting = true;
+      _barcodeLabelPrintingFeedback = null;
+    });
+
+    final ok = await SettingsService.instance.setBarcodeLabelPrintingSettings(
+      showProductPrice: _draftBarcodeLabelShowPrice,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _isSavingBarcodeLabelPrinting = false;
+      if (ok) {
+        _savedBarcodeLabelShowPrice = _draftBarcodeLabelShowPrice;
+        _barcodeLabelPrintingFeedback = const _CardFeedback(
+          'Barcode Label Printing settings saved locally on this terminal.',
+        );
+      } else {
+        _barcodeLabelPrintingFeedback = const _CardFeedback(
+          'Could not save Barcode Label Printing settings. Please try again.',
           isError: true,
         );
       }
@@ -1646,9 +1764,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             _buildProductGridSettingsCard(),
             const SizedBox(height: 24),
+            _buildViewOrdersSettingsCard(),
+          ],
+        );
+      case SettingsCategory.printReceiptSettings:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             _buildPrintReceiptSettingsCard(),
             const SizedBox(height: 24),
-            _buildViewOrdersSettingsCard(),
+            _buildLabelPrintingSettingsCard(),
+            const SizedBox(height: 24),
+            _buildBarcodeLabelPrintingSettingsCard(),
           ],
         );
       case SettingsCategory.floorTableManagement:
@@ -1678,10 +1805,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ── ACTIVE CATEGORY HEADER BANNER ──
   Widget _buildActiveCategoryHeaderBanner() {
-    final activeMeta = _visibleCategories.firstWhere(
+    final visible = _visibleCategories;
+    final activeIdx = visible.indexWhere(
       (opt) => opt.category == _effectiveActiveCategory,
-      orElse: () => _visibleCategories.first,
     );
+    final activePos = activeIdx >= 0 ? activeIdx + 1 : 1;
+    final activeMeta = activeIdx >= 0 ? visible[activeIdx] : visible.first;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
@@ -1732,7 +1861,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               borderRadius: BorderRadius.circular(6),
             ),
             child: Text(
-              'Section ${activeMeta.index} of 5',
+              'Section $activePos of ${visible.length}',
               style: const TextStyle(
                 fontFamily: 'Inter',
                 fontSize: 11.5,
@@ -1808,9 +1937,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // Scrollable list of category cards
         Expanded(
           child: ListView.separated(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             itemCount: _visibleCategories.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            separatorBuilder: (_, _) => const SizedBox(height: 7),
             itemBuilder: (context, index) {
               final option = _visibleCategories[index];
               return _buildNavCard(option);
@@ -1990,7 +2119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         borderRadius: BorderRadius.circular(14),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           decoration: BoxDecoration(
             color: isSelected ? const Color(0xFFF0FDF4) : Colors.white,
             borderRadius: BorderRadius.circular(14),
@@ -3503,6 +3632,166 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 3B — LABEL PRINTING SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildLabelPrintingSettingsCard() {
+    return Container(
+      key: const Key('label_printing_settings_card'),
+      child: _configCard(
+        icon: Icons.label_outline_rounded,
+        title: 'Label Printing Settings',
+        subtitle:
+            'Configure thermal product label layout, modifier visibility, and independent modifier pricing.',
+        child: _isLoadingLabelPrinting
+            ? _cardLoader()
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildReceiptToggleTile(
+                    switchKey: const Key('label_setting_show_modifiers_switch'),
+                    title: 'Show Modifiers',
+                    subtitle: _draftLabelShowModifiers
+                        ? 'Enabled · Product modifiers print left-aligned below the centered product name (overflow continues onto CONT labels).'
+                        : 'Disabled · Product modifiers are hidden on product labels.',
+                    value: _draftLabelShowModifiers,
+                    onChanged: (val) => setState(() {
+                      _draftLabelShowModifiers = val;
+                      _labelPrintingFeedback = null;
+                    }),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildReceiptToggleTile(
+                    switchKey:
+                        const Key('label_setting_show_modifier_price_switch'),
+                    title: 'Show Modifier Price',
+                    subtitle: _draftLabelShowModifierPrice
+                        ? 'Enabled · Modifier prices are printed alongside modifier names (independent of Show Modifiers).'
+                        : 'Disabled · Modifier names are printed without prices.',
+                    value: _draftLabelShowModifierPrice,
+                    onChanged: (val) => setState(() {
+                      _draftLabelShowModifierPrice = val;
+                      _labelPrintingFeedback = null;
+                    }),
+                  ),
+                ],
+              ),
+        footer: _isLoadingLabelPrinting
+            ? null
+            : _cardFooter(
+                isDirty: _isLabelPrintingDirty,
+                isSaving: _isSavingLabelPrinting,
+                onSave: _saveLabelPrintingSettings,
+                feedback: _labelPrintingFeedback,
+                label: 'Save Label Printing Settings',
+              ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════════════
+  //  CARD 3C — BARCODE LABEL PRINTING SETTINGS
+  // ══════════════════════════════════════════════════
+
+  Widget _buildBarcodeLabelPrintingSettingsCard() {
+    return Container(
+      key: const Key('barcode_label_printing_settings_card'),
+      child: _configCard(
+        icon: Icons.qr_code_2_rounded,
+        title: 'Barcode Label Printing Settings',
+        subtitle:
+            'Configure thermal barcode label layout and product price visibility without SKU or modifiers.',
+        child: _isLoadingBarcodeLabelPrinting
+            ? _cardLoader()
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildReceiptToggleTile(
+                    switchKey:
+                        const Key('barcode_label_setting_show_price_switch'),
+                    title: 'Show Product Price',
+                    subtitle: _draftBarcodeLabelShowPrice
+                        ? 'Enabled · Prints the product price centered below the barcode.'
+                        : 'Disabled · Barcode label shows only the product name and barcode.',
+                    value: _draftBarcodeLabelShowPrice,
+                    onChanged: (val) => setState(() {
+                      _draftBarcodeLabelShowPrice = val;
+                      _barcodeLabelPrintingFeedback = null;
+                    }),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Text(
+                          'Barcode Label Preview',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextMedium,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Cold Coffee',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '||||| ||| |||| ||| |||||',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.robotoMono(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.5,
+                            color: AppConstants.posTextDark,
+                          ),
+                        ),
+                        if (_draftBarcodeLabelShowPrice) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Rs 150.00',
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+        footer: _isLoadingBarcodeLabelPrinting
+            ? null
+            : _cardFooter(
+                isDirty: _isBarcodeLabelPrintingDirty,
+                isSaving: _isSavingBarcodeLabelPrinting,
+                onSave: _saveBarcodeLabelPrintingSettings,
+                feedback: _barcodeLabelPrintingFeedback,
+                label: 'Save Barcode Label Printing Settings',
+              ),
       ),
     );
   }

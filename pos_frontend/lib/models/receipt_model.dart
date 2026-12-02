@@ -27,11 +27,15 @@ enum PrintDocument { receipt, kitchenTicket, voidTicket }
 class ReceiptSubItem {
   final int id;
   final String name;
+  final double price;
+  final int quantity;
   final List<ReceiptSubItem> modifiers;
 
   const ReceiptSubItem({
     required this.id,
     required this.name,
+    this.price = 0.0,
+    this.quantity = 1,
     this.modifiers = const [],
   });
 }
@@ -159,8 +163,19 @@ class ReceiptItem {
           for (final m in rawCiMods) {
             if (m is! Map) continue;
             final label = _formatOrderModifierLabel(m);
+            final qty = AppConstants.parseInt(m['quantity'], 1);
+            final unitPrice = AppConstants.parseDouble(
+              m['unit_price'] ?? m['price'],
+            );
             if (label.isNotEmpty) {
-              ciMods.add(ReceiptSubItem(id: ciMods.length, name: label));
+              ciMods.add(
+                ReceiptSubItem(
+                  id: ciMods.length,
+                  name: label,
+                  price: unitPrice * qty,
+                  quantity: qty < 1 ? 1 : qty,
+                ),
+              );
             }
           }
         }
@@ -217,8 +232,19 @@ class ReceiptItem {
         if (m is! Map) continue;
         if (m['included_product_id'] != null) continue;
         final label = _formatOrderModifierLabel(m);
+        final qty = AppConstants.parseInt(m['quantity'], 1);
+        final unitPrice = AppConstants.parseDouble(
+          m['unit_price'] ?? m['price'],
+        );
         if (label.isNotEmpty) {
-          modifiers.add(ReceiptSubItem(id: modifiers.length, name: label));
+          modifiers.add(
+            ReceiptSubItem(
+              id: modifiers.length,
+              name: label,
+              price: unitPrice * qty,
+              quantity: qty < 1 ? 1 : qty,
+            ),
+          );
         }
       }
     }

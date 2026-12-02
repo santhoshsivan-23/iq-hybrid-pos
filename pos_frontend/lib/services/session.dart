@@ -12,6 +12,7 @@ import 'notification_center.dart';
 import 'printer_service.dart';
 import 'product_lookup_service.dart';
 import 'receipt_auto_print.dart';
+import 'settings_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
 
@@ -72,9 +73,11 @@ Future<void> startActiveTerminalServices() async {
   ReceiptAutoPrint.instance.start();
   unawaited(NotificationCenter.instance.start());
 
-  // Pre-load the floor plan and product catalogue strictly from SQLite / local storage.
+  // Pre-load the floor plan, product catalogue, and local label settings from SQLite / local storage.
   unawaited(FloorPlanState.instance.ensureLoaded());
   unawaited(ProductCatalog.instance.ensureLoaded());
+  unawaited(SettingsService.instance.getLabelPrintingSettings());
+  unawaited(SettingsService.instance.getBarcodeLabelPrintingSettings());
 }
 
 /// Tears down everything a signed-in session owns while keeping previously

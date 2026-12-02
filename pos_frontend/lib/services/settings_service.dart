@@ -35,6 +35,28 @@ class OrderReceiptDisplaySettings {
   bool get effectiveShowUserRole => showUserName && showUserRole;
 }
 
+/// Local terminal configuration for thermal product labels (`30×50 mm` /
+/// `40×30 mm` USB label printers). Stored independently of Order/Kitchen receipts.
+class LabelPrintingSettings {
+  final bool showModifiers;
+  final bool showModifierPrice;
+
+  const LabelPrintingSettings({
+    this.showModifiers = true,
+    this.showModifierPrice = false,
+  });
+}
+
+/// Local terminal configuration for thermal barcode labels.
+/// Stored independently of Order/Kitchen receipts and Order product labels.
+class BarcodeLabelPrintingSettings {
+  final bool showProductPrice;
+
+  const BarcodeLabelPrintingSettings({
+    this.showProductPrice = false,
+  });
+}
+
 class SettingsService {
   SettingsService._();
   static final SettingsService instance = SettingsService._();
@@ -97,6 +119,14 @@ class SettingsService {
       'configured_receipt_show_customer_name';
   static const String prefReceiptShowProductWithModifierKey =
       'configured_receipt_show_product_with_modifier';
+
+  // ── Label Printing & Barcode Label Printing Configuration Keys (Local Only) ─
+  static const String prefLabelShowModifiersKey =
+      'configured_label_show_modifiers';
+  static const String prefLabelShowModifierPriceKey =
+      'configured_label_show_modifier_price';
+  static const String prefBarcodeLabelShowPriceKey =
+      'configured_barcode_label_show_price';
 
   // ── Round-Off Configuration Keys ─────────────────────────────────
   static const String prefRoundOffEnabledKey = 'configured_round_off_enabled';
@@ -3218,6 +3248,83 @@ class SettingsService {
         showProductWithModifier,
       );
     }
+    syncRevision.value++;
+    return true;
+  }
+
+  /// Reads the local Label Printing toggles (SQLite first, then SharedPreferences).
+  /// `showModifiers` defaults to `true`; `showModifierPrice` defaults to `false`.
+  /// Both options are stored and evaluated independently.
+  Future<LabelPrintingSettings> getLabelPrintingSettings() async {
+    final showModifiers = await _readLocalBool(
+      'label_show_modifiers',
+      prefLabelShowModifiersKey,
+      defaultValue: true,
+    );
+    final showModifierPrice = await _readLocalBool(
+      'label_show_modifier_price',
+      prefLabelShowModifierPriceKey,
+      defaultValue: false,
+    );
+    return LabelPrintingSettings(
+      showModifiers: showModifiers,
+      showModifierPrice: showModifierPrice,
+    );
+  }
+
+  /// Persists Label Printing toggles locally without modifying Order Receipt settings.
+  Future<bool> setLabelPrintingSettings({
+    required bool showModifiers,
+    required bool showModifierPrice,
+  }) async {
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {}
+
+    await _writeLocalBool(
+      prefs,
+      'label_show_modifiers',
+      prefLabelShowModifiersKey,
+      showModifiers,
+    );
+    await _writeLocalBool(
+      prefs,
+      'label_show_modifier_price',
+      prefLabelShowModifierPriceKey,
+      showModifierPrice,
+    );
+    syncRevision.value++;
+    return true;
+  }
+
+  /// Reads the local Barcode Label Printing toggles (SQLite first, then SharedPreferences).
+  Future<BarcodeLabelPrintingSettings> getBarcodeLabelPrintingSettings() async {
+    final showProductPrice = await _readLocalBool(
+      'barcode_label_show_price',
+      prefBarcodeLabelShowPriceKey,
+      defaultValue: false,
+    );
+    return BarcodeLabelPrintingSettings(
+      showProductPrice: showProductPrice,
+    );
+  }
+
+  /// Persists Barcode Label Printing toggles locally without modifying receipt or label settings.
+  Future<bool> setBarcodeLabelPrintingSettings({
+    required bool showProductPrice,
+  }) async {
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {}
+
+    await _writeLocalBool(
+      prefs,
+      'barcode_label_show_price',
+      prefBarcodeLabelShowPriceKey,
+      showProductPrice,
+    );
     syncRevision.value++;
     return true;
   }

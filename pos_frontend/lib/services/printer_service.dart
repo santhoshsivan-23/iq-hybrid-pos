@@ -1617,8 +1617,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       );
     }
 
+    final labelCfg = await SettingsService.instance.getLabelPrintingSettings();
     final sampleReceipt = buildSampleProductLabelReceipt(printer);
-    final labels = buildProductLabelsFromReceipt(sampleReceipt);
+    final labels = buildProductLabelsFromReceipt(
+      sampleReceipt,
+      showModifiers: labelCfg.showModifiers,
+      showModifierPrice: labelCfg.showModifierPrice,
+    );
     final size = printer.resolvedLabelSize;
     final bytes = buildProductLabelsBytes(
       labels,
@@ -1672,11 +1677,16 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       );
     }
 
+    final labelCfg = await SettingsService.instance.getLabelPrintingSettings();
     final labelPayload = receiptData.copyWith(
       items: resolved.items,
       document: PrintDocument.receipt,
     );
-    final labels = buildProductLabelsFromReceipt(labelPayload);
+    final labels = buildProductLabelsFromReceipt(
+      labelPayload,
+      showModifiers: labelCfg.showModifiers,
+      showModifierPrice: labelCfg.showModifierPrice,
+    );
     if (labels.isEmpty) {
       return const PrintResult(success: false, error: 'No product labels to print.');
     }
@@ -1689,7 +1699,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         final effectivePayload = labelPayload.businessName?.trim().isNotEmpty == true
             ? labelPayload
             : labelPayload.copyWith(businessName: printer.businessName);
-        final effectiveLabels = buildProductLabelsFromReceipt(effectivePayload);
+        final effectiveLabels = buildProductLabelsFromReceipt(
+          effectivePayload,
+          showModifiers: labelCfg.showModifiers,
+          showModifierPrice: labelCfg.showModifierPrice,
+        );
         final size = printer.resolvedLabelSize;
         final bytes = buildProductLabelsBytes(
           effectiveLabels,
