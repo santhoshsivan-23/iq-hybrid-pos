@@ -141,7 +141,7 @@ class _TopNotificationBannerState extends State<_TopNotificationBanner>
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     final screenWidth = media.size.width;
-    final bannerWidth = (screenWidth * 0.80).clamp(460.0, 820.0);
+    final bannerWidth = (screenWidth * 0.88).clamp(460.0, 860.0);
 
     return Positioned(
       top: media.padding.top + 16,
@@ -199,21 +199,21 @@ class _TopNotificationBannerState extends State<_TopNotificationBanner>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Flexible(
-                              child: Text(
-                                'Report Generated & Saved Successfully',
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
+                            Text(
+                              'Report Generated & Saved Successfully',
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 2,
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
                               ),
                             ),
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
@@ -224,7 +224,7 @@ class _TopNotificationBannerState extends State<_TopNotificationBanner>
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                'Reports/',
+                                'Analytics Report/',
                                 style: GoogleFonts.inter(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,

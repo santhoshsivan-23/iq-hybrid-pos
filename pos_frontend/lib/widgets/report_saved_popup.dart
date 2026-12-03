@@ -302,10 +302,18 @@ class ReportSavedPopup extends StatelessWidget {
   }
 
   String _formatSavedLocation(String path) {
-    if (path.isEmpty) return 'Reports/';
+    if (path.isEmpty) return 'Analytics Report/';
     final normalized = path.replaceAll('\\', '/');
     final lastSlash = normalized.lastIndexOf('/');
     final dir = lastSlash != -1 ? normalized.substring(0, lastSlash) : normalized;
+    if (dir.contains('Analytics Report')) {
+      final idx = dir.indexOf('Analytics Report');
+      return '${dir.substring(idx)}/';
+    }
+    if (dir.contains('IQ POS')) {
+      final idx = dir.indexOf('IQ POS');
+      return '${dir.substring(idx)}/';
+    }
     if (dir.contains('Reports')) {
       final idx = dir.indexOf('Reports');
       return '${dir.substring(idx)}/';

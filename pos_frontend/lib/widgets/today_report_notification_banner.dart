@@ -15,14 +15,12 @@ import '../services/today_report_storage.dart';
 class TodayReportNotificationBanner extends StatelessWidget {
   final SavedTodayReportData report;
   final VoidCallback onView;
-  final VoidCallback onViewPdf;
   final VoidCallback onClose;
 
   const TodayReportNotificationBanner({
     super.key,
     required this.report,
     required this.onView,
-    required this.onViewPdf,
     required this.onClose,
   });
 
@@ -156,30 +154,6 @@ class TodayReportNotificationBanner extends StatelessWidget {
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
-                      vertical: 8,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  key: const Key('today_report_banner_view_pdf_btn'),
-                  onPressed: onViewPdf,
-                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 15),
-                  label: Text(
-                    'View PDF',
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Color(0xFF475569)),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
                       vertical: 8,
                     ),
                     shape: RoundedRectangleBorder(

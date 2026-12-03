@@ -63,7 +63,7 @@ void main() {
 
       // Verify Banner Title and Location
       expect(find.text('Report Generated & Saved Successfully'), findsOneWidget);
-      expect(find.text('Reports/'), findsOneWidget);
+      expect(find.text('Analytics Report/'), findsOneWidget);
 
       // Verify Filename text
       expect(

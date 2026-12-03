@@ -72,16 +72,16 @@ class ExportStorage {
   /// `IQ POS/Table QR Codes`, as path segments.
   static const List<String> tableQrPdfPath = [appFolder, tableQrPdfFolder];
 
-  /// The analytics report PDF folder inside it.
+  /// The analytics / report PDF folder inside [appFolder].
   static const String reportsFolder = 'Reports';
 
   /// `IQ POS/Reports`, as path segments.
   static const List<String> reportsPath = [appFolder, reportsFolder];
 
-  /// The background-generated PDF reports folder inside [appFolder].
-  static const String todaysReportsFolder = "Today's Reports";
+  /// The background-generated PDF reports folder inside [appFolder] (`IQ POS/Reports`).
+  static const String todaysReportsFolder = reportsFolder;
 
-  /// `IQ POS/Today's Reports`, as path segments.
+  /// `IQ POS/Reports`, as path segments.
   static const List<String> todaysReportsPath = [appFolder, todaysReportsFolder];
 
   /// The temporary frontend JSON report-data folder inside [appFolder].
@@ -172,7 +172,7 @@ class ExportStorage {
     return Directory(p.joinAll([root, ...reportsPath]));
   }
 
-  /// Resolves `IQ POS/Today's Reports` without creating it on disk.
+  /// Resolves `IQ POS/Reports` without creating it on disk.
   Future<Directory> resolveTodaysReportsDirectory() async {
     final root = rootOverride ?? (await getApplicationDocumentsDirectory()).path;
     return Directory(p.joinAll([root, ...todaysReportsPath]));
@@ -185,7 +185,7 @@ class ExportStorage {
   }
 
   /// Best-effort mirror of a background-generated report PDF into Android shared
-  /// Downloads so it appears under `Downloads/IQ POS/Today's Reports`.
+  /// Downloads so it appears under `Downloads/IQ POS/Reports`.
   Future<void> mirrorTodayReportPdfToSharedStorage({
     required Uint8List bytes,
     required String fileName,

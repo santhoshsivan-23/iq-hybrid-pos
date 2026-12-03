@@ -43,6 +43,7 @@
     'Status',
     'Availability',
     'Image',
+    'Sequence',
   ];
 
   var PREVIEW_PAGE_SIZE = 100;
@@ -307,7 +308,7 @@
       var rowsHtml = '';
       if (pageRows.length === 0) {
         rowsHtml =
-          '<tr><td colspan="14" style="text-align:center;padding:24px;color:var(--text-med);">No rows match the selected filter.</td></tr>';
+          '<tr><td colspan="15" style="text-align:center;padding:24px;color:var(--text-med);">No rows match the selected filter.</td></tr>';
       } else {
         rowsHtml = pageRows
           .map(function (r) {
@@ -337,6 +338,7 @@
                 '<td><code>' + escapeHtml(r.status) + '</code></td>' +
                 '<td><code>' + escapeHtml(r.availability) + '</code></td>' +
                 '<td class="portal-xl-img-cell" title="' + escapeHtml(r.image || '') + '">' + escapeHtml(r.image || '—') + '</td>' +
+                '<td>' + escapeHtml(r.sequence === '' || r.sequence === undefined || r.sequence === null ? '—' : r.sequence) + '</td>' +
                 '<td class="portal-xl-err-cell">' + escapeHtml(r.error_message || '—') + '</td>' +
               '</tr>'
             );
@@ -382,7 +384,7 @@
             '<thead><tr>' +
               '<th>Row</th><th>Result</th><th>Product Name</th><th>Price</th><th>Category</th>' +
               '<th>Subtitle</th><th>SKU</th><th>Brand</th><th>Track Stock</th><th>Stock Qty</th>' +
-              '<th>Status</th><th>Availability</th><th>Image</th><th>Validation Error</th>' +
+              '<th>Status</th><th>Availability</th><th>Image</th><th>Sequence</th><th>Validation Error</th>' +
             '</tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
           '</table>' +

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -15,7 +16,7 @@ import '../utils/api_error_helper.dart';
 import '../widgets/api_error_toaster.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/thermal_receipt_preview.dart';
-import '../widgets/today_report_notification_banner.dart';
+import 'pdf_viewer_screen.dart';
 
 enum _ReportOption {
   todaysReport,
@@ -263,11 +264,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
       _formatDateYMD(start),
       _formatDateYMD(end),
     );
-  }
-
-  SavedTodayReportData? get _currentViewedBgReport {
-    final key = _entryKeyFor(_selectedOption, _startDate, _endDate);
-    return _viewedBgReportsByKey[key];
   }
 
   void _clearSyncDataForOption(_ReportOption option) {
@@ -865,183 +861,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
     _displayViewedBackgroundReport(saved);
   }
 
-  Future<void> _onViewReportPressed(List<BgReportEntry> readyEntries) async {
-    if (readyEntries.isEmpty) return;
-    if (readyEntries.length == 1) {
-      await _viewBackgroundReportEntry(readyEntries.first);
-      return;
-    }
-    final chosen = await showDialog<BgReportEntry>(
+  Future<void> _openSavedPdfReportsDialog() async {
+    await showDialog<void>(
       context: context,
-      builder: (ctx) => _buildReadyReportsChooserDialog(ctx, readyEntries),
-    );
-    if (chosen == null || !mounted) return;
-    await _viewBackgroundReportEntry(chosen);
-  }
-
-  Widget _buildReadyReportsChooserDialog(
-    BuildContext ctx,
-    List<BgReportEntry> readyEntries,
-  ) {
-    return AlertDialog(
-      key: const Key('reports_ready_chooser_dialog'),
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: AppConstants.posGreenLight,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppConstants.posGreenBorder),
-            ),
-            child: const Icon(
-              Icons.assignment_turned_in_rounded,
-              color: AppConstants.posGreenDark,
-              size: 19,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Ready Background Reports',
-              style: GoogleFonts.inter(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: AppConstants.posTextDark,
-              ),
-            ),
-          ),
-        ],
+      builder: (_) => _SavedPdfReportsDialog(
+        onPreviewJsonReport: (entry) =>
+            unawaited(_viewBackgroundReportEntry(entry)),
       ),
-      content: SizedBox(
-        width: 520,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 380),
-          child: ListView.separated(
-            shrinkWrap: true,
-            itemCount: readyEntries.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (_, idx) {
-              final entry = readyEntries[idx];
-              final completed = entry.completedReport!;
-              final rangeText = entry.startDate == entry.endDate
-                  ? entry.startDate
-                  : '${entry.startDate} to ${entry.endDate}';
-              return Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF9FAFB),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppConstants.posBorder),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            entry.reportType.displayName,
-                            style: GoogleFonts.inter(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppConstants.posTextDark,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppConstants.posGreenLight,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: AppConstants.posGreenBorder,
-                            ),
-                          ),
-                          child: Text(
-                            rangeText,
-                            style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppConstants.posGreenDark,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      completed.pdfFileName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        color: AppConstants.posTextLight,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        OutlinedButton.icon(
-                          key: Key('ready_chooser_pdf_${entry.key}'),
-                          onPressed: () =>
-                              TodayReportNotificationBanner.openLocalPdf(
-                            ctx,
-                            report: completed,
-                          ),
-                          icon: const Icon(
-                            Icons.picture_as_pdf_rounded,
-                            size: 15,
-                          ),
-                          label: const Text('View PDF'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppConstants.posGreenDark,
-                            side: const BorderSide(
-                              color: AppConstants.posGreenBorder,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          key: Key('ready_chooser_view_${entry.key}'),
-                          onPressed: () => Navigator.of(ctx).pop(entry),
-                          icon: const Icon(Icons.visibility_rounded, size: 15),
-                          label: const Text('View Report'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppConstants.posGreen,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('Close'),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _openLocalPdfFromEntry(SavedTodayReportData? report) {
-    return TodayReportNotificationBanner.openLocalPdf(
-      context,
-      report: report,
     );
   }
 
@@ -1630,8 +1456,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final currentType = _toPosReportType(_selectedOption);
     final currentBgEntry = bg.entryFor(currentType, _startDate, _endDate);
     final currentEntryGenerating = currentBgEntry?.isGenerating ?? false;
-    final readyEntries = bg.readyEntries;
-    final currentViewedReport = _currentViewedBgReport;
 
     final titleBlock = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1763,57 +1587,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ),
             ),
           ),
-          if (currentViewedReport != null)
-            SizedBox(
-              height: 40,
-              child: OutlinedButton.icon(
-                key: const Key('reports_header_view_pdf_btn'),
-                onPressed: () => _openLocalPdfFromEntry(currentViewedReport),
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 17),
-                label: Text(
-                  'View PDF',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
+          SizedBox(
+            height: 40,
+            child: ElevatedButton.icon(
+              key: const Key('reports_view_report_btn'),
+              onPressed: _openSavedPdfReportsDialog,
+              icon: const Icon(Icons.visibility_rounded, size: 17),
+              label: Text(
+                'View Report',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
                 ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppConstants.posGreenDark,
-                  side: const BorderSide(color: AppConstants.posGreenBorder),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF0F172A),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
               ),
             ),
-          if (readyEntries.isNotEmpty)
-            SizedBox(
-              height: 40,
-              child: ElevatedButton.icon(
-                key: const Key('reports_view_report_btn'),
-                onPressed: () => _onViewReportPressed(readyEntries),
-                icon: const Icon(Icons.visibility_rounded, size: 17),
-                label: Text(
-                  readyEntries.length > 1
-                      ? 'View Report (${readyEntries.length})'
-                      : 'View Report',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF0F172A),
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-            ),
+          ),
         ],
       ),
     );
@@ -2014,34 +1811,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  ElevatedButton.icon(
-                    key: const Key('reports_ready_card_view_btn'),
-                    onPressed: () =>
-                        unawaited(_viewBackgroundReportEntry(activeEntry)),
-                    icon: const Icon(Icons.visibility_rounded, size: 16),
-                    label: const Text('View Report'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppConstants.posGreen,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('reports_ready_card_view_pdf_btn'),
-                    onPressed: () => _openLocalPdfFromEntry(completed),
-                    icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
-                    label: const Text('View PDF'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppConstants.posGreenDark,
-                      side: const BorderSide(color: AppConstants.posGreenBorder),
-                    ),
-                  ),
-                ],
+              ElevatedButton.icon(
+                key: const Key('reports_ready_card_view_btn'),
+                onPressed: () =>
+                    unawaited(_viewBackgroundReportEntry(activeEntry)),
+                icon: const Icon(Icons.visibility_rounded, size: 16),
+                label: const Text('View Report'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.posGreen,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                ),
               ),
             ],
           ),
@@ -2185,6 +1965,432 @@ class _ReportsScreenState extends State<ReportsScreen> {
       paperSize: _headerInfo.paperSize,
       scrollController: _receiptScrollController,
       logoBytes: _headerInfo.logoBytes,
+    );
+  }
+}
+
+/// Modal dialog opened by the permanent **View Report** button on [ReportsScreen].
+///
+/// Groups all locally downloaded PDFs under the four report categories:
+/// - Today's Report
+/// - Product Report
+/// - Category Report
+/// - Hourly Report
+/// showing newest generated PDFs first with date range and generation date/time,
+/// and opens any selected PDF inside [PdfViewerScreen].
+class _SavedPdfReportsDialog extends StatefulWidget {
+  final ValueChanged<BgReportEntry>? onPreviewJsonReport;
+
+  const _SavedPdfReportsDialog({
+    this.onPreviewJsonReport,
+  });
+
+  @override
+  State<_SavedPdfReportsDialog> createState() => _SavedPdfReportsDialogState();
+}
+
+class _SavedPdfReportsDialogState extends State<_SavedPdfReportsDialog> {
+  bool _isLoading = true;
+  List<SavedPdfReportItem> _items = const [];
+  String _bgFingerprint = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _bgFingerprint = _computeBgFingerprint();
+    TodayReportBackgroundService.instance.addListener(_onBackgroundUpdated);
+    unawaited(_loadReports());
+  }
+
+  @override
+  void dispose() {
+    TodayReportBackgroundService.instance.removeListener(_onBackgroundUpdated);
+    super.dispose();
+  }
+
+  String _computeBgFingerprint() {
+    final ready = TodayReportBackgroundService.instance.readyEntries;
+    return '${ready.length}|${ready.map((e) => e.updatedAt.millisecondsSinceEpoch).join(',')}';
+  }
+
+  void _onBackgroundUpdated() {
+    final next = _computeBgFingerprint();
+    if (next == _bgFingerprint) return;
+    _bgFingerprint = next;
+    unawaited(_loadReports());
+  }
+
+  Future<void> _loadReports() async {
+    try {
+      final list = await TodayReportStorage.instance.listSavedPdfReports();
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _isLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+    }
+  }
+
+  IconData _iconForType(PosReportType type) {
+    switch (type) {
+      case PosReportType.today:
+        return Icons.today_rounded;
+      case PosReportType.products:
+        return Icons.inventory_2_rounded;
+      case PosReportType.category:
+        return Icons.category_rounded;
+      case PosReportType.hourly:
+        return Icons.schedule_rounded;
+    }
+  }
+
+  BgReportEntry? _matchingReadyEntry(SavedPdfReportItem item) {
+    for (final entry in TodayReportBackgroundService.instance.readyEntries) {
+      final completed = entry.completedReport;
+      if (completed != null && completed.pdfPath == item.filePath) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _openPdf(SavedPdfReportItem item) async {
+    if (!File(item.filePath).existsSync()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'PDF file "${item.fileName}" could not be found on disk.',
+            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: AppConstants.posRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await _loadReports();
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PdfViewerScreen(
+          filePath: item.filePath,
+          title: item.fileName,
+        ),
+      ),
+    );
+    if (mounted) {
+      await _loadReports();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context).size;
+    final dialogWidth = (media.width * 0.72).clamp(440.0, 760.0);
+    final maxBodyHeight = (media.height * 0.65).clamp(280.0, 560.0);
+
+    final Map<PosReportType, List<SavedPdfReportItem>> grouped = {
+      for (final type in PosReportType.values) type: <SavedPdfReportItem>[],
+    };
+    for (final item in _items) {
+      grouped[item.reportType]!.add(item);
+    }
+
+    return AlertDialog(
+      key: const Key('reports_saved_pdf_dialog'),
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      titlePadding: const EdgeInsets.fromLTRB(22, 18, 16, 12),
+      contentPadding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+      title: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: AppConstants.posGreenLight,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppConstants.posGreenBorder),
+            ),
+            child: const Icon(
+              Icons.picture_as_pdf_rounded,
+              color: AppConstants.posGreenDark,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Saved PDF Reports',
+                  style: GoogleFonts.inter(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                Text(
+                  'IQ POS/Reports  •  ${_items.length} ${_items.length == 1 ? 'report' : 'reports'} saved',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppConstants.posTextLight,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const Key('saved_pdf_dialog_close_btn'),
+            tooltip: 'Close',
+            onPressed: () => Navigator.of(context).pop(),
+            icon: const Icon(Icons.close_rounded, color: AppConstants.posTextLight),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: dialogWidth,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxBodyHeight),
+          child: _isLoading
+              ? const SizedBox(
+                  height: 180,
+                  child: Center(
+                    child: CircularProgressIndicator(color: AppConstants.posGreen),
+                  ),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: List.generate(PosReportType.values.length, (catIdx) {
+                    final type = PosReportType.values[catIdx];
+                    final catItems = grouped[type] ?? const <SavedPdfReportItem>[];
+                    return Container(
+                      key: Key('saved_pdf_category_${type.apiValue}'),
+                      margin: catIdx == PosReportType.values.length - 1
+                          ? EdgeInsets.zero
+                          : const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppConstants.posBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                _iconForType(type),
+                                size: 18,
+                                color: AppConstants.posGreenDark,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  type.displayName,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppConstants.posTextDark,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: catItems.isNotEmpty
+                                      ? AppConstants.posGreenLight
+                                      : Colors.white,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: catItems.isNotEmpty
+                                        ? AppConstants.posGreenBorder
+                                        : AppConstants.posBorder,
+                                  ),
+                                ),
+                                child: Text(
+                                  '${catItems.length} ${catItems.length == 1 ? 'PDF' : 'PDFs'}',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: catItems.isNotEmpty
+                                        ? AppConstants.posGreenDark
+                                        : AppConstants.posTextLight,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          if (catItems.isEmpty)
+                            Text(
+                              'No PDF reports saved in ${type.displayName} yet.',
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: AppConstants.posTextLight,
+                              ),
+                            )
+                          else
+                            Column(
+                              children: List.generate(catItems.length, (idx) {
+                                final item = catItems[idx];
+                                final readyEntry = _matchingReadyEntry(item);
+                                return Container(
+                                  key: Key('saved_pdf_item_${type.apiValue}_$idx'),
+                                  margin: idx == catItems.length - 1
+                                      ? EdgeInsets.zero
+                                      : const EdgeInsets.only(bottom: 8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: AppConstants.posBorder),
+                                  ),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () => _openPdf(item),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 34,
+                                            height: 34,
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFFEF2F2),
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                            child: const Icon(
+                                              Icons.picture_as_pdf_rounded,
+                                              color: Color(0xFFEF4444),
+                                              size: 18,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.dateRangeLabel,
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppConstants.posTextDark,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  'Generated: ${item.generatedAtLabel}',
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: AppConstants.posGreenDark,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  item.fileName,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: GoogleFonts.inter(
+                                                    fontSize: 11,
+                                                    color: AppConstants.posTextLight,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: [
+                                              if (readyEntry != null &&
+                                                  widget.onPreviewJsonReport != null)
+                                                OutlinedButton(
+                                                  key: Key(
+                                                    'saved_pdf_data_${type.apiValue}_$idx',
+                                                  ),
+                                                  onPressed: () {
+                                                    Navigator.of(context).pop();
+                                                    widget.onPreviewJsonReport!(
+                                                      readyEntry,
+                                                    );
+                                                  },
+                                                  style: OutlinedButton.styleFrom(
+                                                    foregroundColor:
+                                                        AppConstants.posGreenDark,
+                                                    side: const BorderSide(
+                                                      color: AppConstants
+                                                          .posGreenBorder,
+                                                    ),
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                      vertical: 8,
+                                                    ),
+                                                  ),
+                                                  child: const Text('View Data'),
+                                                ),
+                                              ElevatedButton.icon(
+                                                key: Key(
+                                                  'saved_pdf_open_${type.apiValue}_$idx',
+                                                ),
+                                                onPressed: () => _openPdf(item),
+                                                icon: const Icon(
+                                                  Icons.open_in_new_rounded,
+                                                  size: 14,
+                                                ),
+                                                label: const Text('Open PDF'),
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor:
+                                                      AppConstants.posGreen,
+                                                  foregroundColor: Colors.white,
+                                                  elevation: 0,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 8,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
+                  ),
+                ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+      ],
     );
   }
 }

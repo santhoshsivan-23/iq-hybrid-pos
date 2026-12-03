@@ -24,6 +24,7 @@ const TEMPLATE_COLUMNS_DISPLAY = [
   'Status',
   'Availability',
   'Image',
+  'Sequence',
 ];
 
 const PREVIEW_PAGE_SIZE = 100;
@@ -566,13 +567,14 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
                     <th>Status</th>
                     <th>Availability</th>
                     <th>Image</th>
+                    <th>Sequence</th>
                     <th>Validation Error</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedPreviewRows.length === 0 ? (
                     <tr>
-                      <td colSpan={14} style={{ textAlign: 'center', padding: 24, color: '#64748b' }}>
+                      <td colSpan={15} style={{ textAlign: 'center', padding: 24, color: '#64748b' }}>
                         No rows match the selected filter.
                       </td>
                     </tr>
@@ -608,6 +610,9 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
                           <td><code>{r.availability}</code></td>
                           <td className="prd-xl-img-cell" title={r.image || ''}>
                             {r.image || '—'}
+                          </td>
+                          <td>
+                            {r.sequence === '' || r.sequence == null ? '—' : r.sequence}
                           </td>
                           <td className="prd-xl-err-cell">
                             {r.error_message || '—'}

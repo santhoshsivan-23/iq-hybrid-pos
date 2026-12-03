@@ -19,6 +19,7 @@ const TEMPLATE_COLUMNS = [
   'Status',
   'Availability',
   'Image',
+  'Sequence',
 ];
 
 const ERROR_EXPORT_COLUMNS = [...TEMPLATE_COLUMNS, 'Error Message'];
@@ -45,6 +46,8 @@ const HEADER_KEY_ALIASES = {
   availability: 'availability',
   image: 'image',
   'image url': 'image',
+  sequence: 'sequence',
+  'serving sequence': 'sequence',
 };
 
 const TEXT_FIELDS = new Set([
@@ -132,7 +135,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
 
   const aoa = [TEMPLATE_COLUMNS];
   for (let i = 0; i < parsedCount; i += 1) {
-    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '']);
+    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', '']);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -148,6 +151,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
     { wch: 12 }, // Status
     { wch: 14 }, // Availability
     { wch: 36 }, // Image
+    { wch: 12 }, // Sequence
   ];
 
   const wb = XLSX.utils.book_new();
@@ -174,6 +178,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
       row.status ?? '',
       row.availability ?? '',
       row.image ?? '',
+      row.sequence ?? '',
       row.error_message ?? row.error ?? '',
     ]);
   }
@@ -191,6 +196,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
     { wch: 12 },
     { wch: 14 },
     { wch: 32 },
+    { wch: 12 },
     { wch: 48 },
   ];
 
@@ -225,7 +231,8 @@ function isBlankUntouchedTemplateRow(rec) {
     String(rec.sku ?? '').trim() === '' &&
     String(rec.brand ?? '').trim() === '' &&
     String(rec.stock_quantity ?? '').trim() === '' &&
-    String(rec.image ?? '').trim() === '';
+    String(rec.image ?? '').trim() === '' &&
+    String(rec.sequence ?? '').trim() === '';
 
   if (!userTextEmpty) return false;
 
@@ -318,7 +325,7 @@ function parseExcelBufferToRawRows(buffer, originalFilename = '') {
   const mappedFields = new Set(colIndexToField.values());
   if (!mappedFields.has('product_name') || !mappedFields.has('price')) {
     const err = new Error(
-      'Invalid Excel headers. Please use the Example Template columns: Product Name, Price, Category, Subtitle, SKU, Brand, Track Stock, Stock Quantity, Status, Availability, Image.'
+      'Invalid Excel headers. Please use the Example Template columns: Product Name, Price, Category, Subtitle, SKU, Brand, Track Stock, Stock Quantity, Status, Availability, Image, Sequence.'
     );
     err.statusCode = 400;
     throw err;
@@ -339,6 +346,7 @@ function parseExcelBufferToRawRows(buffer, originalFilename = '') {
       status: '',
       availability: '',
       image: '',
+      sequence: '',
     };
 
     for (const [colIdx, fieldKey] of colIndexToField.entries()) {
@@ -410,23 +418,55 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
   }
   const generalCategory = categoryByNormalizedName.get('general') || null;
 
-  // Preload existing products for duplicate prevention in O(1) per row
+  // Search products table using the indexed `sku` column (`uniq_products_sku` /
+  // `idx_products_sku`) for every SKU present in the uploaded batch.
+  const candidateSkus = [];
+  const seenCandidateSkus = new Set();
+  for (const raw of rawRows) {
+    const skuVal = normalizeSkuValue(raw?.sku);
+    if (skuVal && skuVal.length <= 50) {
+      const skuKey = skuVal.toLowerCase();
+      if (!seenCandidateSkus.has(skuKey)) {
+        seenCandidateSkus.add(skuKey);
+        candidateSkus.push(skuVal);
+      }
+    }
+  }
+
+  const existingSkuMap = new Map();
+  const SKU_LOOKUP_CHUNK = 500;
+  for (let i = 0; i < candidateSkus.length; i += SKU_LOOKUP_CHUNK) {
+    const skuChunk = candidateSkus.slice(i, i + SKU_LOOKUP_CHUNK);
+    const placeholders = skuChunk.map(() => '?').join(', ');
+    const [skuRows] = await db.execute(
+      `SELECT id, business_id, name, sku
+         FROM products
+        WHERE sku IN (${placeholders})`,
+      skuChunk
+    );
+    for (const row of skuRows) {
+      const skuNorm = normalizeSkuValue(row.sku);
+      if (!skuNorm) continue;
+      const key = skuNorm.toLowerCase();
+      if (!existingSkuMap.has(key) || String(row.business_id || '').trim() === cleanBizId) {
+        existingSkuMap.set(key, {
+          id: Number(row.id),
+          business_id: row.business_id != null ? String(row.business_id).trim() : '',
+          name: String(row.name || '').trim(),
+          sku: skuNorm,
+        });
+      }
+    }
+  }
+
+  // Preload existing (name, category_id) for repeat-upload duplicate skipping
   const [existingRows] = await db.execute(
-    'SELECT id, name, sku, category_id FROM products WHERE business_id = ?',
+    'SELECT id, name, category_id FROM products WHERE business_id = ?',
     [cleanBizId]
   );
 
-  const existingSkuMap = new Map();
   const existingNameCatMap = new Map();
   for (const prod of existingRows) {
-    const skuNorm = normalizeSkuValue(prod.sku);
-    if (skuNorm) {
-      existingSkuMap.set(skuNorm.toLowerCase(), {
-        id: Number(prod.id),
-        name: String(prod.name || '').trim(),
-        sku: skuNorm,
-      });
-    }
     const prodNameNorm = String(prod.name || '').trim().toLowerCase();
     if (prodNameNorm) {
       const catKey = prod.category_id != null ? Number(prod.category_id) : 0;
@@ -474,6 +514,7 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
     const normAvail = rawAvailInput.trim().toLowerCase() || 'instock';
 
     const rawImageStr = raw.image !== undefined && raw.image !== null ? String(raw.image).trim() : '';
+    const rawSequenceStr = raw.sequence !== undefined && raw.sequence !== null ? String(raw.sequence).trim() : '';
 
     const rowErrors = [];
     let categoryNotFoundError = null;
@@ -638,28 +679,59 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
       }
     }
 
-    // 10. Duplicate detection (only if core validations passed)
-    let skipReason = null;
-    if (rowErrors.length === 0) {
-      const normalizedSku = normalizeSkuValue(rawSkuStr);
-      if (normalizedSku) {
-        const skuKey = normalizedSku.toLowerCase();
-        if (existingSkuMap.has(skuKey)) {
-          skipReason = formatProductError(
+    // 10. Optional Sequence validation (empty allowed -> null; numbers only)
+    let parsedSequence = null;
+    if (rawSequenceStr !== '') {
+      if (!isStrictNonNegativeIntString(rawSequenceStr)) {
+        rowErrors.push(
+          formatProductError(
             trimmedName,
             rowNumber,
-            `Skipped duplicate SKU "${normalizedSku}" (already exists on "${existingSkuMap.get(skuKey).name}").`
+            `Sequence "${rawSequenceStr}" must contain numbers only.`
+          )
+        );
+      } else {
+        const seqNum = parseInt(rawSequenceStr, 10);
+        if (!Number.isSafeInteger(seqNum) || seqNum > 2147483647) {
+          rowErrors.push(
+            formatProductError(
+              trimmedName,
+              rowNumber,
+              `Sequence "${rawSequenceStr}" is out of range.`
+            )
           );
-        } else if (batchSkuSet.has(skuKey)) {
-          skipReason = formatProductError(
-            trimmedName,
-            rowNumber,
-            `Skipped duplicate SKU "${normalizedSku}" (already appears at row ${batchSkuSet.get(skuKey)}).`
-          );
+        } else {
+          parsedSequence = seqNum;
         }
       }
+    }
 
-      if (!skipReason && trimmedName) {
+    // 11. Indexed SKU uniqueness check -> treat existing/duplicate SKU as an error as usual
+    const normalizedSku = normalizeSkuValue(rawSkuStr);
+    if (normalizedSku && rawSkuStr.length <= 50) {
+      const skuKey = normalizedSku.toLowerCase();
+      if (existingSkuMap.has(skuKey)) {
+        const existingMatch = existingSkuMap.get(skuKey);
+        const skuReason =
+          existingMatch.business_id === cleanBizId && existingMatch.name
+            ? `SKU "${normalizedSku}" is already used by "${existingMatch.name}". Each product needs its own SKU — it is the value the barcode carries.`
+            : `SKU "${normalizedSku}" already exists. Each product needs its own SKU — it is the value the barcode carries.`;
+        rowErrors.push(formatProductError(trimmedName, rowNumber, skuReason));
+      } else if (batchSkuSet.has(skuKey)) {
+        rowErrors.push(
+          formatProductError(
+            trimmedName,
+            rowNumber,
+            `SKU "${normalizedSku}" is duplicated at row ${batchSkuSet.get(skuKey)}. Each product needs its own SKU — it is the value the barcode carries.`
+          )
+        );
+      }
+    }
+
+    // 12. Duplicate (name, category) detection for repeat imports (only when core validations pass)
+    let skipReason = null;
+    if (rowErrors.length === 0) {
+      if (trimmedName) {
         const nameCatKey = `${trimmedName.toLowerCase()}|${resolvedCategoryId ?? 0}`;
         if (existingNameCatMap.has(nameCatKey)) {
           skipReason = formatProductError(
@@ -730,6 +802,7 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
       status: rawStatusInput.trim() === '' ? 'active' : normStatus,
       availability: rawAvailInput.trim() === '' ? 'instock' : normAvail,
       image: rawImageStr,
+      sequence: parsedSequence !== null ? parsedSequence : rawSequenceStr,
       validation_status: validationStatus,
       error_message: combinedError,
       category_not_found: Boolean(categoryNotFoundError),
@@ -749,6 +822,7 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
               status: dbStatus,
               stock_status: dbStockStatus,
               image_url: normalizedImageUrl,
+              serving_sequence: parsedSequence,
               product_type: 'normal',
             }
           : null,
@@ -781,6 +855,7 @@ function toPublicPreviewRow(r) {
     status: r.status,
     availability: r.availability,
     image: r.image,
+    sequence: r.sequence,
     validation_status: r.validation_status,
     error_message: r.error_message,
     category_not_found: r.category_not_found,
@@ -813,7 +888,7 @@ async function importValidatedExcelRows({
       await conn.beginTransaction();
 
       const placeholders = chunk
-        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .join(', ');
       const values = [];
       for (const item of chunk) {
@@ -832,13 +907,14 @@ async function importValidatedExcelRows({
           p.status,
           p.stock_status,
           p.image_url,
+          p.serving_sequence,
           p.product_type
         );
       }
 
       const [insertRes] = await conn.execute(
         `INSERT INTO products
-          (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
+          (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, serving_sequence, product_type)
          VALUES ${placeholders}`,
         values
       );
@@ -882,8 +958,8 @@ async function importValidatedExcelRows({
         try {
           const [singleRes] = await conn.execute(
             `INSERT INTO products
-              (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, serving_sequence, product_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               p.business_id,
               p.name,
@@ -898,6 +974,7 @@ async function importValidatedExcelRows({
               p.status,
               p.stock_status,
               p.image_url,
+              p.serving_sequence,
               p.product_type,
             ]
           );
@@ -914,15 +991,27 @@ async function importValidatedExcelRows({
           }
         } catch (rowErr) {
           if (rowErr && rowErr.code === 'ER_DUP_ENTRY') {
-            skippedRows.push({
-              ...item,
-              validation_status: 'skipped',
-              error_message: formatProductError(
-                item.product_name,
-                item.row_number,
-                `Skipped duplicate entry${p.sku ? ` for SKU "${p.sku}"` : ''}.`
-              ),
-            });
+            if (p.sku) {
+              failedRows.push({
+                ...item,
+                validation_status: 'invalid',
+                error_message: formatProductError(
+                  item.product_name,
+                  item.row_number,
+                  `SKU "${p.sku}" already exists. Each product needs its own SKU — it is the value the barcode carries.`
+                ),
+              });
+            } else {
+              skippedRows.push({
+                ...item,
+                validation_status: 'skipped',
+                error_message: formatProductError(
+                  item.product_name,
+                  item.row_number,
+                  'Skipped duplicate entry.'
+                ),
+              });
+            }
           } else {
             failedRows.push({
               ...item,

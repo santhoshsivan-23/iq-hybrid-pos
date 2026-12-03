@@ -450,7 +450,7 @@ void main() {
 
   group('TodayReportStorage Local Persistence Rules', () {
     test(
-      'stores PDFs in IQ POS/Today\'s Reports and individual temp JSONs in IQ POS/DataJson with selective deletion',
+      'stores PDFs in IQ POS/Reports, lists newest first across 4 categories (preserving legacy PDFs), and selectively deletes DataJson temp JSONs',
       () async {
         final reportsDir =
             await TodayReportStorage.instance.resolveReportsDirectory();
@@ -458,6 +458,21 @@ void main() {
             await TodayReportStorage.instance.resolveDataJsonDirectory();
         expect(reportsDir.existsSync(), isFalse);
         expect(dataJsonDir.existsSync(), isFalse);
+
+        final todayOlder = await TodayReportStorage.instance.saveGeneratedReport(
+          reportType: PosReportType.today,
+          jobId: 9,
+          startDate: '2026-01-01',
+          endDate: '2026-01-12',
+          pdfBytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46, 0]),
+          data: {
+            'summary': _sampleSummaryPayload(
+              grossSales: 900.0,
+              totalCollection: 950.0,
+            ),
+          },
+          timestamp: DateTime(2026, 2, 1, 9, 0, 0),
+        );
 
         final todaySaved = await TodayReportStorage.instance.saveGeneratedReport(
           reportType: PosReportType.today,
@@ -508,7 +523,7 @@ void main() {
         expect(dataJsonDir.existsSync(), isTrue);
         expect(
           reportsDir.path,
-          p.join(tempRoot.path, 'IQ POS', "Today's Reports"),
+          p.join(tempRoot.path, 'IQ POS', 'Reports'),
         );
         expect(
           dataJsonDir.path,
@@ -543,13 +558,22 @@ void main() {
           'Product_Report_2026-01-01_to_2026-01-20_2026-02-01_10-05-00.json',
         );
 
+        expect(File(todayOlder.pdfPath).existsSync(), isTrue);
         expect(File(todaySaved.pdfPath).existsSync(), isTrue);
         expect(File(todaySaved.jsonPath).existsSync(), isTrue);
         expect(File(productSaved.pdfPath).existsSync(), isTrue);
         expect(File(productSaved.jsonPath).existsSync(), isTrue);
 
+        // listSavedPdfReports returns all PDFs newest first
+        final savedPdfs = await TodayReportStorage.instance.listSavedPdfReports();
+        expect(savedPdfs.length, 3);
+        expect(savedPdfs[0].fileName, productSaved.pdfFileName);
+        expect(savedPdfs[1].fileName, todaySaved.pdfFileName);
+        expect(savedPdfs[2].fileName, todayOlder.pdfFileName);
+        expect(savedPdfs[1].dateRangeLabel, '2026-01-01 to 2026-01-15');
+
         final pending = await TodayReportStorage.instance.listPendingJsonReports();
-        expect(pending.length, 2);
+        expect(pending.length, 3);
 
         final loadedProduct =
             await TodayReportStorage.instance.readReportData(productSaved.jsonPath);
@@ -571,7 +595,7 @@ void main() {
 
   group('Multi-Report Background Generation Lifecycle (UI + E2E State)', () {
     testWidgets(
-      'supports all 4 report types without locking, right-corner View Report chooser, per-report JSON cleanup after view, PDF retention, and download retry',
+      'supports all 4 report types without locking, static View Report PDF browser across 4 categories, no immediate View PDF buttons, per-report JSON cleanup after view, and download retry',
       (tester) async {
         tester.view.devicePixelRatio = 1.0;
         tester.view.physicalSize = const Size(1600, 1000);
@@ -817,8 +841,22 @@ void main() {
         await navigateToReports();
         expect(find.byType(ReportsScreen), findsOneWidget);
 
-        // Verify right-corner action bar renders cleanly without errors
+        // Verify right-corner action bar & permanent View Report button render BEFORE any generation
         expect(find.byKey(const Key('reports_right_corner_actions')), findsOneWidget);
+        expect(find.byKey(const Key('reports_view_report_btn')), findsOneWidget);
+        expect(find.text('View Report'), findsOneWidget);
+        expect(find.byKey(const Key('reports_header_view_pdf_btn')), findsNothing);
+
+        // Clicking permanent View Report opens Saved PDF Reports modal with all 4 categories
+        await _tapAndFlushIo(tester, find.byKey(const Key('reports_view_report_btn')));
+        await _pumpFrames(tester);
+        expect(find.byKey(const Key('reports_saved_pdf_dialog')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_today')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_products')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_category')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_hourly')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('saved_pdf_dialog_close_btn')));
+        await _pumpFrames(tester);
 
         Future<void> select14DaysRange() async {
           await tester.tap(find.byKey(const ValueKey('reports_date_range_selector')));
@@ -899,7 +937,7 @@ void main() {
         expect(downloadCallsForJob[102], 1);
 
         final reportsDir =
-            Directory(p.join(tempRoot.path, ExportStorage.appFolder, "Today's Reports"));
+            Directory(p.join(tempRoot.path, ExportStorage.appFolder, 'Reports'));
         final dataJsonDir =
             Directory(p.join(tempRoot.path, ExportStorage.appFolder, 'DataJson'));
         expect(reportsDir.existsSync(), isTrue);
@@ -907,6 +945,11 @@ void main() {
 
         // Two completed reports stored locally (101 Today, 102 Products), while 103 failed download
         expect(TodayReportBackgroundService.instance.readyEntries.length, 2);
+        // Immediate View PDF option is removed from notification banner
+        expect(
+          find.byKey(const Key('today_report_banner_view_pdf_btn')),
+          findsNothing,
+        );
         final todayJsonPath = TodayReportBackgroundService.instance.readyEntries
             .firstWhere((e) => e.reportType == PosReportType.today)
             .completedReport!
@@ -955,20 +998,76 @@ void main() {
             .completedReport!
             .pdfPath;
 
-        // Right-corner View Report shows count (3)
+        // Seed an older historical PDF in IQ POS/Reports to verify older PDFs remain accessible
+        // and newest PDF appears first under its category.
+        final olderTodayPdf = File(
+          p.join(
+            reportsDir.path,
+            'Todays_Report_2025-12-01_to_2025-12-15_2025-12-16_08-30-00.pdf',
+          ),
+        )..writeAsBytesSync([0x25, 0x50, 0x44, 0x46, 0x2D, 9]);
+
+        // Category Report ready card must NOT have an immediate View PDF button
+        expect(
+          find.byKey(const Key('reports_ready_card_view_pdf_btn')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('reports_ready_card_view_btn')), findsOneWidget);
+
+        // Static right-corner View Report button is always shown without count or View PDF button
         expect(find.byKey(const Key('reports_view_report_btn')), findsOneWidget);
-        expect(find.text('View Report (3)'), findsOneWidget);
+        expect(find.byKey(const Key('reports_header_view_pdf_btn')), findsNothing);
 
-        // Open View Report chooser -> select Product Report!
-        await tester.tap(find.byKey(const Key('reports_view_report_btn')));
+        // Open permanent View Report modal -> verify all 4 categories & downloaded PDFs sorted newest first
+        await _tapAndFlushIo(tester, find.byKey(const Key('reports_view_report_btn')));
         await _pumpFrames(tester);
-        expect(find.byKey(const Key('reports_ready_chooser_dialog')), findsOneWidget);
+        expect(find.byKey(const Key('reports_saved_pdf_dialog')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_today')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_products')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_category')), findsOneWidget);
+        expect(find.byKey(const Key('saved_pdf_category_hourly')), findsOneWidget);
 
-        final productEntry = TodayReportBackgroundService.instance.readyEntries
-            .firstWhere((e) => e.reportType == PosReportType.products);
+        // Newest Today's Report PDF appears at index 0, older seeded PDF appears at index 1
+        final latestTodayWidget = tester.widget<Container>(
+          find.byKey(const Key('saved_pdf_item_today_0')),
+        );
+        expect(latestTodayWidget, isNotNull);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('saved_pdf_item_today_1')),
+            matching: find.text('2025-12-01 to 2025-12-15'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('saved_pdf_item_today_1')),
+            matching: find.textContaining('16 Dec 2025'),
+          ),
+          findsOneWidget,
+        );
+
+        // Tap Open PDF on the historical Today's Report PDF -> opens existing PdfViewerScreen
+        await tester.ensureVisible(
+          find.byKey(const Key('saved_pdf_open_today_1')),
+        );
         await _tapAndFlushIo(
           tester,
-          find.byKey(Key('ready_chooser_view_${productEntry.key}')),
+          find.byKey(const Key('saved_pdf_open_today_1')),
+        );
+        expect(find.byType(PdfViewerScreen), findsOneWidget);
+        await tester.tap(find.text('Back to POS').first);
+        await _pumpFrames(tester);
+        expect(find.byType(PdfViewerScreen), findsNothing);
+        // After Back to POS, View Report dialog was popped -> reopen it cleanly and tap View Data on Product Report
+        await _tapAndFlushIo(tester, find.byKey(const Key('reports_view_report_btn')));
+        await _pumpFrames(tester);
+        await tester.ensureVisible(
+          find.byKey(const Key('saved_pdf_data_products_0')),
+        );
+        await _tapAndFlushIo(
+          tester,
+          find.byKey(const Key('saved_pdf_data_products_0')),
           until: () => !File(productJsonPath).existsSync(),
         );
         await _pumpFrames(tester);
@@ -976,27 +1075,16 @@ void main() {
         // Renders Product Report data cleanly from DataJson!
         expect(find.textContaining('Latte Special BG-102'), findsWidgets);
 
-        // Post-render deletes ONLY Product Report's .json; Today & Category .json AND all 3 PDFs remain!
+        // Post-render deletes ONLY Product Report's .json; Today & Category .json AND all PDFs remain!
         expect(File(productJsonPath).existsSync(), isFalse);
         expect(File(todayJsonPath).existsSync(), isTrue);
         expect(File(categoryJsonPath).existsSync(), isTrue);
         expect(File(productPdfPath).existsSync(), isTrue);
         expect(File(todayPdfPath).existsSync(), isTrue);
         expect(File(categoryPdfPath).existsSync(), isTrue);
-
-        // Header View PDF still works even though Product .json was deleted!
-        expect(find.byKey(const Key('reports_header_view_pdf_btn')), findsOneWidget);
-        await _tapAndFlushIo(
-          tester,
-          find.byKey(const Key('reports_header_view_pdf_btn')),
-        );
-        expect(find.byType(PdfViewerScreen), findsOneWidget);
-        await tester.tap(find.text('Back to POS').first);
-        await _pumpFrames(tester);
-        expect(find.byType(PdfViewerScreen), findsNothing);
-
-        // Remaining ready count is now 2
-        expect(find.text('View Report (2)'), findsOneWidget);
+        expect(olderTodayPdf.existsSync(), isTrue);
+        expect(find.byKey(const Key('reports_header_view_pdf_btn')), findsNothing);
+        expect(find.byKey(const Key('reports_view_report_btn')), findsOneWidget);
 
         // Also start Hourly Report (job 104) while away and test Banner View!
         await tester.ensureVisible(find.text('Dine In').first);
@@ -1017,6 +1105,10 @@ void main() {
         expect(
           find.byKey(const Key('today_report_top_notification_banner')),
           findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('today_report_banner_view_pdf_btn')),
+          findsNothing,
         );
         expect(find.text('Hourly Report generated successfully'), findsOneWidget);
 

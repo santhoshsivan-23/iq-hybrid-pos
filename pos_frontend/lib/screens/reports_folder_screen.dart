@@ -7,8 +7,8 @@ import '../services/report_email_service.dart';
 import '../widgets/api_error_toaster.dart';
 import 'pdf_viewer_screen.dart';
 
-/// Reports Folder Screen for IQPOS.
-/// Automatically scans and displays all files in `Downloads/IQPOS/Reports/`.
+/// Reports Folder Screen for IQPOS Analytics Reports.
+/// Automatically scans and displays all files in `Downloads/IQ POS/Analytics Report/`.
 /// Automatically updates when resumed or returning from viewer without any manual refresh button.
 class ReportsFolderScreen extends StatefulWidget {
   final VoidCallback? onBackToPos;
@@ -28,7 +28,7 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
   bool _isEmailEnabled = false;
   List<ReportFileItem> _allReports = [];
   String _searchQuery = '';
-  String _folderDisplayPath = 'Downloads/IQPOS/Reports';
+  String _folderDisplayPath = 'Downloads/IQ POS/Analytics Report';
 
   @override
   void initState() {

@@ -6,20 +6,20 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/report_file_item.dart';
 
-/// Service for managing local IQPOS Reports storage, file scanning, and saving.
+/// Service for managing local `IQ POS/Analytics Report` storage, file scanning, and saving.
 class ReportStorageService {
   ReportStorageService._();
   static final ReportStorageService instance = ReportStorageService._();
 
-  static const String appFolder = 'IQPOS';
-  static const String reportsFolder = 'Reports';
+  static const String appFolder = 'IQ POS';
+  static const String reportsFolder = 'Analytics Report';
   static const MethodChannel _exportChannel = MethodChannel('pos/file_export');
 
   /// For testing: stands in for the base directory so tests don't require platform channels.
   @visibleForTesting
   static String? rootOverride;
 
-  /// Resolves the primary directory for storing reports: `IQPOS/Reports`.
+  /// Resolves the primary directory for storing analytics reports: `IQ POS/Analytics Report`.
   Future<Directory> getReportsDirectory() async {
     if (rootOverride != null) {
       final targetDir = Directory(p.join(rootOverride!, appFolder, reportsFolder));
@@ -104,7 +104,7 @@ class ReportStorageService {
     return candidate;
   }
 
-  /// Saves [bytes] as a report in `IQPOS/Reports/`.
+  /// Saves [bytes] as a report in `IQ POS/Analytics Report/`.
   Future<ReportFileItem> saveReportBytes({
     required Uint8List bytes,
     required String fileName,
@@ -146,17 +146,17 @@ class ReportStorageService {
     final items = <ReportFileItem>[];
     final seenPaths = <String>{};
 
-    // Primary directory: Downloads/IQPOS/Reports
+    // Primary directory: Downloads/IQ POS/Analytics Report
     final primaryDir = await getReportsDirectory();
     await _scanDirectory(primaryDir, items, seenPaths);
 
-    // Also check standard Documents directories (for files saved previously on Windows/desktop)
+    // Also check standard Documents directories (for files saved on Windows/desktop)
     if (rootOverride == null && !kIsWeb && Platform.isWindows) {
       final userProfile = Platform.environment['USERPROFILE'];
       if (userProfile != null && userProfile.isNotEmpty) {
         final docCandidates = [
-          Directory(p.join(userProfile, 'Documents', 'IQPOS', 'Reports')),
-          Directory(p.join(userProfile, 'Documents', 'IQ POS', 'Reports')),
+          Directory(p.join(userProfile, 'Documents', 'IQ POS', 'Analytics Report')),
+          Directory(p.join(userProfile, 'Documents', 'IQPOS', 'Analytics Report')),
         ];
 
         for (final dir in docCandidates) {

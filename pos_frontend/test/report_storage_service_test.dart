@@ -125,6 +125,8 @@ void main() {
         fileName: 'test_report_123.pdf',
       );
 
+      final dir = await ReportStorageService.instance.getReportsDirectory();
+      expect(dir.path, p.join(tempDir.path, 'IQ POS', 'Analytics Report'));
       expect(saved.name, contains('test_report_123.pdf'));
       expect(saved.sizeBytes, 5);
       expect(File(saved.path).existsSync(), isTrue);

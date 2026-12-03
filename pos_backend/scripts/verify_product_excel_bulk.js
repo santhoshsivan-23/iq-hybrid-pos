@@ -1,16 +1,18 @@
 /**
  * End-to-end verification script for Bulk Product Upload using Excel:
- *   1. Template download (exact 11 columns, exact requested row count, defaults, invalid counts rejected)
+ *   1. Template download (exact 12 columns incl. Sequence, exact requested row count, defaults, invalid counts rejected)
  *   2. Strict backend validation on .xlsx AND .xls uploads:
  *      - Track Stock (enabled/disabled), Status (active/inactive), Availability (instock/oos)
  *      - Stock Quantity when enabled vs disabled
+ *      - Optional Sequence column: numbers only, empty allowed -> null, text/negative/decimal -> validation error
+ *      - Indexed SKU lookup in `products` table: existing/duplicate SKU fails with error as usual
  *      - Case/whitespace category matching, empty -> General, missing -> "Category not found for product: [Product Name]"
  *      - Image URL / empty image / invalid image validation
  *      - Untouched blank template rows ignored cleanly
  *   3. Preview step inserts zero rows in DB
  *   4. Batch Confirm Import inserts 250+ valid products in chunks while leaving invalid rows out
- *   5. Repeated import prevents accidental duplicates cleanly (Skipped Records)
- *   6. Failed records Excel export contains all 11 columns + Error Message column
+ *   5. Repeated import prevents accidental duplicates cleanly (Skipped Records when no SKU, Error when SKU exists)
+ *   6. Failed records Excel export contains all 12 columns + Error Message column
  *   7. Existing addProduct & bulkAddProducts continue working cleanly
  *
  * Uses isolated business_id = '995' and cleans up all test DB rows afterwards.
@@ -115,21 +117,21 @@ async function main() {
     // 2. Build a mixed valid + invalid Excel (.xlsx) workbook with untouched rows preserved
     const mixedAoa = [
       TEMPLATE_COLUMNS,
-      // Valid: mixed-case padded category " excelsnacks995 ", tracked stock enabled = 25, oos uppercase
-      ['Veg Puff', 35.5, ' excelsnacks995 ', 'Crispy puff', 'SKU-VP-1', 'House', ' Enabled ', 25, ' ACTIVE ', ' OOS ', 'https://example.com/puff.jpg'],
-      // Valid: empty category -> General, disabled stock + empty qty -> 0, no image
-      ['Plain Bun', 15, '   ', '', 'SKU-PB-1', '', 'disabled', '', 'active', 'instock', ''],
-      // Valid: beverages match, uploads path preserved
-      ['Cold Coffee', 90, 'excelbeverages995', 'Chilled', 'SKU-CC-1', 'Cafe', 'disabled', '', 'inactive', 'instock', '/uploads/product-sample.png'],
+      // Valid: mixed-case padded category " excelsnacks995 ", tracked stock enabled = 25, oos uppercase, numeric Sequence=10
+      ['Veg Puff', 35.5, ' excelsnacks995 ', 'Crispy puff', 'SKU-VP-1', 'House', ' Enabled ', 25, ' ACTIVE ', ' OOS ', 'https://example.com/puff.jpg', 10],
+      // Valid: empty category -> General, disabled stock + empty qty -> 0, no image, empty Sequence -> null
+      ['Plain Bun', 15, '   ', '', '', '', 'disabled', '', 'active', 'instock', '', ''],
+      // Valid: beverages match, uploads path preserved, Sequence=0
+      ['Cold Coffee', 90, 'excelbeverages995', 'Chilled', 'SKU-CC-1', 'Cafe', 'disabled', '', 'inactive', 'instock', '/uploads/product-sample.png', 0],
       // Invalid: missing category -> Category not found for product: Ghost Cake
-      ['Ghost Cake', 200, 'BakeryNotHere', '', 'SKU-GC-1', '', 'disabled', '', 'active', 'instock', ''],
+      ['Ghost Cake', 200, 'BakeryNotHere', '', 'SKU-GC-1', '', 'disabled', '', 'active', 'instock', '', 5],
       // Invalid: Track Stock not allowed ('true')
-      ['Bad Enum Item', 50, 'ExcelSnacks995', '', 'SKU-BE-1', '', 'true', '', 'active', 'instock', ''],
-      // Invalid: Enabled Track Stock missing qty + invalid Status/Availability + invalid price
-      ['Broken Item', -10, 'ExcelSnacks995', '', 'SKU-BR-1', '', 'enabled', '', 'enabled', 'outofstock', 'not a url'],
+      ['Bad Enum Item', 50, 'ExcelSnacks995', '', 'SKU-BE-1', '', 'true', '', 'active', 'instock', '', ''],
+      // Invalid: Enabled Track Stock missing qty + invalid Status/Availability + invalid price + text Sequence
+      ['Broken Item', -10, 'ExcelSnacks995', '', 'SKU-BR-1', '', 'enabled', '', 'enabled', 'outofstock', 'not a url', 'first'],
       // Untouched blank template rows (should be ignored cleanly)
-      ['', '', '', '', '', '', 'disabled', '', 'active', 'instock', ''],
-      ['', '', '', '', '', '', 'disabled', '', 'active', 'instock', ''],
+      ['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', ''],
+      ['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', ''],
     ];
 
     const wbMixed = XLSX.utils.book_new();
@@ -181,7 +183,7 @@ async function main() {
     assert.strictEqual(rImp.body.skipped_count, 0);
 
     const [insertedProds] = await db.execute(
-      'SELECT name, category_id, track_stock, stock, status, stock_status, image_url FROM products WHERE business_id = ? ORDER BY id ASC',
+      'SELECT name, category_id, track_stock, stock, status, stock_status, image_url, serving_sequence FROM products WHERE business_id = ? ORDER BY id ASC',
       [BIZ]
     );
     assert.strictEqual(insertedProds.length, 3);
@@ -191,17 +193,20 @@ async function main() {
     assert.strictEqual(insertedProds[0].stock, 25);
     assert.strictEqual(insertedProds[0].stock_status, 'OutOfStock');
     assert.strictEqual(insertedProds[0].image_url, 'https://example.com/puff.jpg');
+    assert.strictEqual(insertedProds[0].serving_sequence, 10);
 
     assert.strictEqual(insertedProds[1].name, 'Plain Bun');
     assert.strictEqual(insertedProds[1].category_id, null); // General fallback without auto-creating category row
     assert.strictEqual(insertedProds[1].track_stock, 0);
     assert.strictEqual(insertedProds[1].stock, 0);
     assert.strictEqual(insertedProds[1].image_url, null);
+    assert.strictEqual(insertedProds[1].serving_sequence, null);
 
     assert.strictEqual(insertedProds[2].name, 'Cold Coffee');
     assert.strictEqual(insertedProds[2].category_id, beveragesId);
     assert.strictEqual(insertedProds[2].status, 'Inactive');
     assert.strictEqual(insertedProds[2].image_url, '/uploads/product-sample.png');
+    assert.strictEqual(insertedProds[2].serving_sequence, 0);
 
     // Verify initial stock movement recorded for tracked Veg Puff
     const [smRows] = await db.execute(
@@ -211,7 +216,13 @@ async function main() {
     assert.strictEqual(smRows.length, 1);
     assert.strictEqual(smRows[0].new_stock, 25);
 
-    // 5. Re-importing the SAME file skips duplicates cleanly (no duplicate creation!)
+    // Verify Broken Item captured text Sequence error too
+    const brokenRow = rVal.body.rows.find((r) => r.product_name === 'Broken Item');
+    assert(brokenRow && String(brokenRow.error_message).includes('Sequence "first" must contain numbers only.'));
+
+    // 5. Re-importing the SAME file:
+    //    - Veg Puff & Cold Coffee already have existing SKUs -> fail with SKU error (3 original invalid + 2 existing SKU = 5 failed)
+    //    - Plain Bun has empty SKU -> skipped as duplicate (name + General category)
     const rImpRepeat = mockRes();
     await importExcelProducts(
       { businessId: BIZ, user: { id: 1 }, file: { originalname: 'test.xlsx', buffer: xlsxBuffer } },
@@ -219,10 +230,12 @@ async function main() {
     );
     assert.strictEqual(rImpRepeat.statusCode, 200);
     assert.strictEqual(rImpRepeat.body.imported_count, 0);
-    assert.strictEqual(rImpRepeat.body.failed_count, 3);
-    assert.strictEqual(rImpRepeat.body.skipped_count, 3);
+    assert.strictEqual(rImpRepeat.body.failed_count, 5);
+    assert.strictEqual(rImpRepeat.body.skipped_count, 1);
+    const repeatVegErr = rImpRepeat.body.failed_rows.find((r) => r.product_name === 'Veg Puff');
+    assert(repeatVegErr && String(repeatVegErr.error_message).includes('SKU "SKU-VP-1" is already used by "Veg Puff"'));
 
-    // 6. Export failed rows Excel -> verify Error Message column & content
+    // 6. Export failed rows Excel -> verify Error Message column & content (index 12)
     const rErrExport = mockRes();
     await exportFailedExcelRows(
       { body: { failed_rows: rImp.body.failed_rows } },
@@ -234,11 +247,11 @@ async function main() {
     const aoaErr = XLSX.utils.sheet_to_json(wbErr.Sheets[wbErr.SheetNames[0]], { header: 1, defval: '' });
     assert.deepStrictEqual(aoaErr[0], ERROR_EXPORT_COLUMNS);
     assert.strictEqual(aoaErr.length, 4); // header + 3 failed
-    assert(String(aoaErr[1][11]).includes('Category not found for product: Ghost Cake'));
-    assert(String(aoaErr[2][11]).includes('Bad Enum Item'));
-    assert(String(aoaErr[3][11]).includes('Broken Item'));
+    assert(String(aoaErr[1][12]).includes('Category not found for product: Ghost Cake'));
+    assert(String(aoaErr[2][12]).includes('Bad Enum Item'));
+    assert(String(aoaErr[3][12]).includes('Broken Item'));
 
-    // 7. Large batch test (250 valid rows > BATCH_INSERT_SIZE=100)
+    // 7. Large batch test (250 valid rows > BATCH_INSERT_SIZE=100) + indexed duplicate SKU detection
     const batchAoa = [TEMPLATE_COLUMNS];
     for (let k = 1; k <= 250; k += 1) {
       batchAoa.push([
@@ -253,8 +266,14 @@ async function main() {
         'active',
         'instock',
         '',
+        k,
       ]);
     }
+    // Add a 251st row colliding with an existing DB SKU (`SKU-VP-1`), a 252nd colliding in-sheet (`BATCH-995-1`), and a 253rd with bad decimal Sequence
+    batchAoa.push(['Clash DB SKU', 30, 'ExcelSnacks995', '', 'SKU-VP-1', '', 'disabled', '', 'active', 'instock', '', 251]);
+    batchAoa.push(['Clash Sheet SKU', 30, 'ExcelSnacks995', '', 'BATCH-995-1', '', 'disabled', '', 'active', 'instock', '', 252]);
+    batchAoa.push(['Decimal Seq', 30, 'ExcelSnacks995', '', 'BATCH-DEC-SEQ', '', 'disabled', '', 'active', 'instock', '', '12.5']);
+
     const wbBatch = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wbBatch, XLSX.utils.aoa_to_sheet(batchAoa), 'Products');
     const batchBuf = XLSX.write(wbBatch, { type: 'buffer', bookType: 'xlsx' });
@@ -266,7 +285,10 @@ async function main() {
     );
     assert.strictEqual(rBatch.statusCode, 200);
     assert.strictEqual(rBatch.body.imported_count, 250);
-    assert.strictEqual(rBatch.body.failed_count, 0);
+    assert.strictEqual(rBatch.body.failed_count, 3);
+    assert(rBatch.body.failed_rows.some((r) => String(r.error_message).includes('SKU "SKU-VP-1" is already used by "Veg Puff"')));
+    assert(rBatch.body.failed_rows.some((r) => String(r.error_message).includes('SKU "BATCH-995-1" is duplicated at row')));
+    assert(rBatch.body.failed_rows.some((r) => String(r.error_message).includes('Sequence "12.5" must contain numbers only.')));
 
     // 8. Existing addProduct & bulkAddProducts regression smoke check
     const rSingle = mockRes();
@@ -326,8 +348,8 @@ async function main() {
         httpWb,
         XLSX.utils.aoa_to_sheet([
           TEMPLATE_COLUMNS,
-          ['HTTP Latte', 75, 'ExcelBeverages995', 'Hot', 'HTTP-LAT-1', 'House', 'enabled', 12, 'active', 'instock', ''],
-          ['HTTP Bad Cat', 99, 'NoSuchCat', '', 'HTTP-BAD-1', '', 'disabled', '', 'active', 'instock', ''],
+          ['HTTP Latte', 75, 'ExcelBeverages995', 'Hot', 'HTTP-LAT-1', 'House', 'enabled', 12, 'active', 'instock', '', 7],
+          ['HTTP Bad Cat', 99, 'NoSuchCat', '', 'HTTP-BAD-1', '', 'disabled', '', 'active', 'instock', '', 'abc'],
         ]),
         'Products'
       );
@@ -369,7 +391,8 @@ async function main() {
         { header: 1, defval: '' }
       );
       assert.strictEqual(errRows.length, 2);
-      assert(String(errRows[1][11]).includes('Category not found for product: HTTP Bad Cat'));
+      assert(String(errRows[1][12]).includes('Category not found for product: HTTP Bad Cat'));
+      assert(String(errRows[1][12]).includes('Sequence "abc" must contain numbers only.'));
     } finally {
       await new Promise((resolve) => httpServer.close(resolve));
     }

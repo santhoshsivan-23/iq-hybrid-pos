@@ -161,14 +161,6 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _handleViewGeneratedTodayReportPdf() {
-    final svc = TodayReportBackgroundService.instance;
-    return TodayReportNotificationBanner.openLocalPdf(
-      context,
-      report: svc.bannerReport ?? svc.completedReport,
-    );
-  }
-
   Future<void> _handleCloseSale() async {
     final terminal = TerminalService.instance.current;
     if (terminal == null || !terminal.isPrimary) {
@@ -390,7 +382,6 @@ class _MainScreenState extends State<MainScreen> {
                               return TodayReportNotificationBanner(
                                 report: bannerReport,
                                 onView: _handleViewGeneratedTodayReport,
-                                onViewPdf: _handleViewGeneratedTodayReportPdf,
                                 onClose: () => unawaited(
                                   bg.dismissNotificationAndClear(),
                                 ),

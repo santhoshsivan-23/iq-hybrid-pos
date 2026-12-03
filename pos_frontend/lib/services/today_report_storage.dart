@@ -55,7 +55,7 @@ enum PosReportType {
 }
 
 /// Locally persisted background-generated report payload (JSON in `IQ POS/DataJson/`)
-/// and permanent timestamped PDF (`IQ POS/Today's Reports/`).
+/// and permanent timestamped PDF (`IQ POS/Reports/`).
 class SavedTodayReportData {
   final PosReportType reportType;
   final int jobId;
@@ -188,8 +188,61 @@ class SavedTodayReportData {
   }
 }
 
+/// Metadata for a locally downloaded background report PDF stored in `IQ POS/Reports/`.
+class SavedPdfReportItem {
+  final PosReportType reportType;
+  final String fileName;
+  final String filePath;
+  final String startDate;
+  final String endDate;
+  final DateTime generatedAt;
+  final int sizeBytes;
+
+  const SavedPdfReportItem({
+    required this.reportType,
+    required this.fileName,
+    required this.filePath,
+    required this.startDate,
+    required this.endDate,
+    required this.generatedAt,
+    required this.sizeBytes,
+  });
+
+  String get dateRangeLabel {
+    if (startDate.isEmpty && endDate.isEmpty) return 'Saved Report';
+    if (endDate.isEmpty || startDate == endDate) return startDate;
+    return '$startDate to $endDate';
+  }
+
+  String get generatedAtLabel {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final local = generatedAt.toLocal();
+    final day = local.day.toString().padLeft(2, '0');
+    final month = months[local.month - 1];
+    final year = local.year;
+    final hour12 =
+        local.hour == 0 ? 12 : (local.hour > 12 ? local.hour - 12 : local.hour);
+    final minute = local.minute.toString().padLeft(2, '0');
+    final amPm = local.hour >= 12 ? 'PM' : 'AM';
+    return '$day $month $year, $hour12:$minute $amPm';
+  }
+}
+
 /// Manages local storage for background-generated reports inside `IQ POS`:
-/// - `IQ POS/Today's Reports/` for permanently preserved timestamped PDFs.
+/// - `IQ POS/Reports/` for permanently preserved timestamped PDFs.
 /// - `IQ POS/DataJson/` for temporary per-report timestamped JSON files deleted
 ///   only after that specific report is viewed (never shared `Latest_Report_Data.json`).
 class TodayReportStorage {
@@ -276,9 +329,9 @@ class TodayReportStorage {
     return candidate;
   }
 
-  /// Saves a timestamped PDF into `IQ POS/Today's Reports/` and its corresponding
+  /// Saves a timestamped PDF into `IQ POS/Reports/` and its corresponding
   /// temporary JSON payload into `IQ POS/DataJson/`.
-  /// Existing PDFs inside `IQ POS/Today's Reports/` are never deleted or overwritten.
+  /// Existing PDFs inside `IQ POS/Reports/` are never deleted or overwritten.
   Future<SavedTodayReportData> saveGeneratedReport({
     PosReportType reportType = PosReportType.today,
     required int jobId,
@@ -406,6 +459,122 @@ class TodayReportStorage {
       debugPrint('TodayReportStorage.listPendingJsonReports warning: $e');
       return const [];
     }
+  }
+
+  static final RegExp _pdfRangeStemPattern = RegExp(
+    r'^(?:Todays|Today|Products?|Categor(?:y|ies)|Hourly)_Report_(\d{4}-\d{2}-\d{2})(?:_to_(\d{4}-\d{2}-\d{2}))?_(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})(?:_\d+)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _anyRangePattern = RegExp(
+    r'(\d{4}-\d{2}-\d{2})(?:_to_(\d{4}-\d{2}-\d{2}))?',
+  );
+
+  static PosReportType? detectReportTypeFromFileName(String fileName) {
+    final lower = p.basename(fileName).toLowerCase();
+    if (lower.startsWith('todays_report_') ||
+        lower.startsWith('today_report_')) {
+      return PosReportType.today;
+    }
+    if (lower.startsWith('product_report_') ||
+        lower.startsWith('products_report_')) {
+      return PosReportType.products;
+    }
+    if (lower.startsWith('category_report_') ||
+        lower.startsWith('categories_report_')) {
+      return PosReportType.category;
+    }
+    if (lower.startsWith('hourly_report_')) {
+      return PosReportType.hourly;
+    }
+    return null;
+  }
+
+  /// Lists all locally downloaded report PDFs inside `IQ POS/Reports/`
+  /// (plus any pre-existing legacy `IQ POS/Today's Reports/` folder so older
+  /// PDFs remain accessible without creating the legacy folder), sorted newest first.
+  Future<List<SavedPdfReportItem>> listSavedPdfReports() async {
+    if (kIsWeb) return const [];
+    final items = <SavedPdfReportItem>[];
+    final seenPaths = <String>{};
+
+    final primaryDir = await resolveReportsDirectory();
+    final candidateDirs = <Directory>[primaryDir];
+    final legacyDir = Directory(
+      p.join(primaryDir.parent.path, "Today's Reports"),
+    );
+    if (p.normalize(legacyDir.path).toLowerCase() !=
+        p.normalize(primaryDir.path).toLowerCase()) {
+      candidateDirs.add(legacyDir);
+    }
+
+    for (final dir in candidateDirs) {
+      if (!await dir.exists()) continue;
+      try {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          if (p.extension(entity.path).toLowerCase() != '.pdf') continue;
+          final normalizedPath = p.normalize(entity.path);
+          if (!seenPaths.add(normalizedPath)) continue;
+
+          final fileName = p.basename(entity.path);
+          final reportType = detectReportTypeFromFileName(fileName);
+          if (reportType == null) continue;
+
+          final stat = await entity.stat();
+          final stem = p.basenameWithoutExtension(fileName);
+          String startDate = '';
+          String endDate = '';
+          DateTime generatedAt = stat.modified;
+
+          final m = _pdfRangeStemPattern.firstMatch(stem);
+          if (m != null) {
+            startDate = m.group(1) ?? '';
+            endDate = m.group(2) ?? startDate;
+            final y = int.tryParse(m.group(3) ?? '');
+            final mo = int.tryParse(m.group(4) ?? '');
+            final d = int.tryParse(m.group(5) ?? '');
+            final hh = int.tryParse(m.group(6) ?? '');
+            final mm = int.tryParse(m.group(7) ?? '');
+            final ss = int.tryParse(m.group(8) ?? '');
+            if (y != null &&
+                mo != null &&
+                d != null &&
+                hh != null &&
+                mm != null &&
+                ss != null) {
+              generatedAt = DateTime(y, mo, d, hh, mm, ss);
+            }
+          } else {
+            final fallbackRange = _anyRangePattern.firstMatch(stem);
+            if (fallbackRange != null) {
+              startDate = fallbackRange.group(1) ?? '';
+              endDate = fallbackRange.group(2) ?? startDate;
+            }
+          }
+
+          items.add(
+            SavedPdfReportItem(
+              reportType: reportType,
+              fileName: fileName,
+              filePath: entity.path,
+              startDate: startDate,
+              endDate: endDate,
+              generatedAt: generatedAt,
+              sizeBytes: stat.size,
+            ),
+          );
+        }
+      } catch (e) {
+        debugPrint('TodayReportStorage.listSavedPdfReports warning: $e');
+      }
+    }
+
+    items.sort((a, b) {
+      final cmp = b.generatedAt.compareTo(a.generatedAt);
+      if (cmp != 0) return cmp;
+      return b.fileName.compareTo(a.fileName);
+    });
+    return items;
   }
 
   /// Deletes ONLY the specified temporary JSON file inside `IQ POS/DataJson/`
