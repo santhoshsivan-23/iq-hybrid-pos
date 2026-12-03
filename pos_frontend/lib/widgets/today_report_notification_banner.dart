@@ -9,7 +9,7 @@ import '../services/today_report_background_service.dart';
 import '../services/today_report_storage.dart';
 
 /// Persistent top notification banner rendered inside `MainScreen` whenever a
-/// background Today's Report finishes generating.
+/// background report finishes generating.
 ///
 /// Remains visible across all POS screens until the user taps **View** or **Close**.
 class TodayReportNotificationBanner extends StatelessWidget {
@@ -28,10 +28,12 @@ class TodayReportNotificationBanner extends StatelessWidget {
 
   /// Opens the locally generated and saved PDF directly from local storage
   /// without regenerating it on the server.
-  static Future<void> openLocalPdf(BuildContext context) async {
+  static Future<void> openLocalPdf(
+    BuildContext context, {
+    SavedTodayReportData? report,
+  }) async {
     final svc = TodayReportBackgroundService.instance;
-    final stored =
-        svc.completedReport ?? await TodayReportStorage.instance.readLatestReportData();
+    final stored = report ?? svc.bannerReport ?? svc.completedReport;
     if (!context.mounted) return;
 
     if (stored == null ||
@@ -56,7 +58,7 @@ class TodayReportNotificationBanner extends StatelessWidget {
           filePath: stored.pdfPath,
           title: stored.pdfFileName.isNotEmpty
               ? stored.pdfFileName
-              : "Today's Report.pdf",
+              : '${stored.reportType.displayName}.pdf',
         ),
       ),
     );
@@ -112,7 +114,7 @@ class TodayReportNotificationBanner extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        "Today's Report generated successfully",
+                        '${report.reportType.displayName} generated successfully',
                         style: GoogleFonts.inter(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,

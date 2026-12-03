@@ -6,26 +6,132 @@ import 'package:path/path.dart' as p;
 
 import 'export_storage.dart';
 
-/// Locally persisted Today's Report summary payload and associated timestamped PDF
-/// created by background report generation inside `IQ POS/Reports/`.
+/// Unified report types supported by POS background report generation and local storage.
+enum PosReportType {
+  today,
+  products,
+  category,
+  hourly;
+
+  String get apiValue => switch (this) {
+        PosReportType.today => 'today',
+        PosReportType.products => 'products',
+        PosReportType.category => 'category',
+        PosReportType.hourly => 'hourly',
+      };
+
+  String get displayName => switch (this) {
+        PosReportType.today => "Today's Report",
+        PosReportType.products => 'Product Report',
+        PosReportType.category => 'Category Report',
+        PosReportType.hourly => 'Hourly Report',
+      };
+
+  String get filePrefix => switch (this) {
+        PosReportType.today => 'Todays_Report',
+        PosReportType.products => 'Product_Report',
+        PosReportType.category => 'Category_Report',
+        PosReportType.hourly => 'Hourly_Report',
+      };
+
+  static PosReportType fromApiValue(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'product':
+      case 'products':
+        return PosReportType.products;
+      case 'category':
+      case 'categories':
+        return PosReportType.category;
+      case 'hourly':
+      case 'hours':
+        return PosReportType.hourly;
+      case 'today':
+      case 'todays':
+      case 'today_report':
+      default:
+        return PosReportType.today;
+    }
+  }
+}
+
+/// Locally persisted background-generated report payload (JSON in `IQ POS/DataJson/`)
+/// and permanent timestamped PDF (`IQ POS/Today's Reports/`).
 class SavedTodayReportData {
+  final PosReportType reportType;
   final int jobId;
   final String startDate;
   final String endDate;
   final DateTime generatedAt;
   final String pdfPath;
   final String pdfFileName;
-  final Map<String, dynamic> summary;
+  final String jsonPath;
+  final String jsonFileName;
+  final Map<String, dynamic> data;
 
-  const SavedTodayReportData({
+  SavedTodayReportData({
+    this.reportType = PosReportType.today,
     required this.jobId,
     required this.startDate,
     required this.endDate,
     required this.generatedAt,
     required this.pdfPath,
     required this.pdfFileName,
-    required this.summary,
-  });
+    this.jsonPath = '',
+    this.jsonFileName = '',
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? summary,
+  }) : data = _normalizeDataMap(data: data, summary: summary);
+
+  static Map<String, dynamic> _normalizeDataMap({
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? summary,
+  }) {
+    if (data != null && data.isNotEmpty) {
+      return Map<String, dynamic>.from(data);
+    }
+    if (summary != null) {
+      return <String, dynamic>{
+        'summary': Map<String, dynamic>.from(summary),
+      };
+    }
+    return <String, dynamic>{};
+  }
+
+  /// Stable logical key identifying `(reportType, startDate, endDate)`.
+  String get rangeKey => '${reportType.apiValue}|$startDate|$endDate';
+
+  /// Normalized summary map for any report type.
+  Map<String, dynamic> get summary {
+    final raw = data['summary'];
+    if (raw is Map) {
+      return Map<String, dynamic>.from(raw);
+    }
+    return <String, dynamic>{};
+  }
+
+  /// Category list for `products` and `category` reports.
+  List<Map<String, dynamic>> get categories {
+    final raw = data['categories'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return const [];
+  }
+
+  /// Hourly rows for `hourly` reports.
+  List<Map<String, dynamic>> get hours {
+    final raw = data['hours'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return const [];
+  }
+
+  String get dateLabel {
+    final raw = data['date']?.toString().trim() ?? '';
+    if (raw.isNotEmpty) return raw;
+    return startDate == endDate ? startDate : '$startDate to $endDate';
+  }
 
   String get printedAtLabel {
     final dt = generatedAt.toLocal();
@@ -38,18 +144,34 @@ class SavedTodayReportData {
   }
 
   Map<String, dynamic> toJson() => {
+        'report_type': reportType.apiValue,
         'job_id': jobId,
         'start_date': startDate,
         'end_date': endDate,
         'generated_at': generatedAt.toIso8601String(),
         'pdf_path': pdfPath,
         'pdf_file_name': pdfFileName,
-        'summary': summary,
+        'json_path': jsonPath,
+        'json_file_name': jsonFileName,
+        'data': data,
       };
 
   factory SavedTodayReportData.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
     final rawSummary = json['summary'];
+    final Map<String, dynamic> resolvedData;
+    if (rawData is Map) {
+      resolvedData = Map<String, dynamic>.from(rawData);
+    } else if (rawSummary is Map) {
+      resolvedData = <String, dynamic>{
+        'summary': Map<String, dynamic>.from(rawSummary),
+      };
+    } else {
+      resolvedData = <String, dynamic>{};
+    }
+
     return SavedTodayReportData(
+      reportType: PosReportType.fromApiValue(json['report_type']?.toString()),
       jobId: json['job_id'] is int
           ? json['job_id'] as int
           : int.tryParse('${json['job_id']}') ?? 0,
@@ -59,82 +181,140 @@ class SavedTodayReportData {
           DateTime.now(),
       pdfPath: json['pdf_path']?.toString() ?? '',
       pdfFileName: json['pdf_file_name']?.toString() ?? '',
-      summary: rawSummary is Map
-          ? Map<String, dynamic>.from(rawSummary)
-          : <String, dynamic>{},
+      jsonPath: json['json_path']?.toString() ?? '',
+      jsonFileName: json['json_file_name']?.toString() ?? '',
+      data: resolvedData,
     );
   }
 }
 
-/// Manages local storage for Today's Report background generation inside `IQ POS/Reports/`:
-/// - Creates `IQ POS/Reports` if absent, reusing `ExportStorage.appFolder`.
-/// - Saves each newly generated PDF with generated date & time without deleting older PDFs.
-/// - Stores the latest view-preview payload in `Latest_Report_Data.json` until viewed-away
-///   or dismissed from the notification banner.
+/// Manages local storage for background-generated reports inside `IQ POS`:
+/// - `IQ POS/Today's Reports/` for permanently preserved timestamped PDFs.
+/// - `IQ POS/DataJson/` for temporary per-report timestamped JSON files deleted
+///   only after that specific report is viewed (never shared `Latest_Report_Data.json`).
 class TodayReportStorage {
   TodayReportStorage._();
   static final TodayReportStorage instance = TodayReportStorage._();
 
-  static const String latestDataFileName = 'Latest_Report_Data.json';
-
   Future<Directory> resolveReportsDirectory() =>
-      ExportStorage.instance.resolveReportsDirectory();
+      ExportStorage.instance.resolveTodaysReportsDirectory();
 
-  String generateTimestampedPdfName({
+  Future<Directory> resolveDataJsonDirectory() =>
+      ExportStorage.instance.resolveDataJsonDirectory();
+
+  String _formatDateSegment(String startDate, String endDate) {
+    final cleanStart = startDate.replaceAll(RegExp(r'[^0-9-]'), '');
+    final cleanEnd = endDate.replaceAll(RegExp(r'[^0-9-]'), '');
+    if (cleanEnd.isEmpty || cleanStart == cleanEnd) return cleanStart;
+    return '${cleanStart}_to_$cleanEnd';
+  }
+
+  String _formatTimestampSegment(DateTime dt) {
+    final local = dt.toLocal();
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    return '$y-$m-${d}_$hh-$mm-$ss';
+  }
+
+  String generateTimestampedStem({
+    PosReportType reportType = PosReportType.today,
     required String startDate,
     required String endDate,
     DateTime? timestamp,
   }) {
-    final dt = (timestamp ?? DateTime.now()).toLocal();
-    final y = dt.year.toString().padLeft(4, '0');
-    final m = dt.month.toString().padLeft(2, '0');
-    final d = dt.day.toString().padLeft(2, '0');
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
-    final ss = dt.second.toString().padLeft(2, '0');
-    final cleanStart = startDate.replaceAll(RegExp(r'[^0-9-]'), '');
-    final cleanEnd = endDate.replaceAll(RegExp(r'[^0-9-]'), '');
-    return 'Todays_Report_${cleanStart}_to_${cleanEnd}_$y-$m-${d}_$hh-$mm-$ss.pdf';
+    final datePart = _formatDateSegment(startDate, endDate);
+    final stampPart = _formatTimestampSegment(timestamp ?? DateTime.now());
+    return '${reportType.filePrefix}_${datePart}_$stampPart';
   }
 
-  Future<String> _resolveUniqueFileName(Directory dir, String baseName) async {
-    final stem = p.basenameWithoutExtension(baseName);
-    final ext = p.extension(baseName);
-    var candidate = baseName;
+  String generateTimestampedPdfName({
+    PosReportType reportType = PosReportType.today,
+    required String startDate,
+    required String endDate,
+    DateTime? timestamp,
+  }) {
+    final stem = generateTimestampedStem(
+      reportType: reportType,
+      startDate: startDate,
+      endDate: endDate,
+      timestamp: timestamp,
+    );
+    return '$stem.pdf';
+  }
+
+  String generateTimestampedJsonName({
+    PosReportType reportType = PosReportType.today,
+    required String startDate,
+    required String endDate,
+    DateTime? timestamp,
+  }) {
+    final stem = generateTimestampedStem(
+      reportType: reportType,
+      startDate: startDate,
+      endDate: endDate,
+      timestamp: timestamp,
+    );
+    return '$stem.json';
+  }
+
+  Future<String> _resolveUniqueStem(
+    Directory pdfDir,
+    Directory jsonDir,
+    String baseStem,
+  ) async {
+    var candidate = baseStem;
     var index = 1;
-    while (await File(p.join(dir.path, candidate)).exists()) {
-      candidate = '${stem}_$index$ext';
+    while (await File(p.join(pdfDir.path, '$candidate.pdf')).exists() ||
+        await File(p.join(jsonDir.path, '$candidate.json')).exists()) {
+      candidate = '${baseStem}_$index';
       index += 1;
     }
     return candidate;
   }
 
-  /// Saves a timestamped PDF and `Latest_Report_Data.json` into `IQ POS/Reports/`.
-  /// Existing PDFs inside `IQ POS/Reports/` are never deleted when a new report finishes.
+  /// Saves a timestamped PDF into `IQ POS/Today's Reports/` and its corresponding
+  /// temporary JSON payload into `IQ POS/DataJson/`.
+  /// Existing PDFs inside `IQ POS/Today's Reports/` are never deleted or overwritten.
   Future<SavedTodayReportData> saveGeneratedReport({
+    PosReportType reportType = PosReportType.today,
     required int jobId,
     required String startDate,
     required String endDate,
     required Uint8List pdfBytes,
-    required Map<String, dynamic> summary,
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? summary,
     DateTime? timestamp,
   }) async {
     if (pdfBytes.isEmpty) {
       throw ArgumentError('Generated PDF bytes cannot be empty.');
     }
+
     final generatedAt = timestamp ?? DateTime.now();
-    final dir = await resolveReportsDirectory();
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
+    final pdfDir = await resolveReportsDirectory();
+    final jsonDir = await resolveDataJsonDirectory();
+
+    if (!await pdfDir.exists()) {
+      await pdfDir.create(recursive: true);
+    }
+    if (!await jsonDir.exists()) {
+      await jsonDir.create(recursive: true);
     }
 
-    final basePdfName = generateTimestampedPdfName(
+    final baseStem = generateTimestampedStem(
+      reportType: reportType,
       startDate: startDate,
       endDate: endDate,
       timestamp: generatedAt,
     );
-    final uniquePdfName = await _resolveUniqueFileName(dir, basePdfName);
-    final pdfFile = File(p.join(dir.path, uniquePdfName));
+    final uniqueStem = await _resolveUniqueStem(pdfDir, jsonDir, baseStem);
+    final uniquePdfName = '$uniqueStem.pdf';
+    final uniqueJsonName = '$uniqueStem.json';
+
+    final pdfFile = File(p.join(pdfDir.path, uniquePdfName));
     await pdfFile.writeAsBytes(pdfBytes, flush: true);
 
     try {
@@ -146,51 +326,101 @@ class TodayReportStorage {
       debugPrint('TodayReportStorage shared mirror notice: $e');
     }
 
+    final jsonFile = File(p.join(jsonDir.path, uniqueJsonName));
     final record = SavedTodayReportData(
+      reportType: reportType,
       jobId: jobId,
       startDate: startDate,
       endDate: endDate,
       generatedAt: generatedAt,
       pdfPath: pdfFile.path,
       pdfFileName: uniquePdfName,
-      summary: Map<String, dynamic>.from(summary),
+      jsonPath: jsonFile.path,
+      jsonFileName: uniqueJsonName,
+      data: data,
+      summary: summary,
     );
 
-    final dataFile = File(p.join(dir.path, latestDataFileName));
-    await dataFile.writeAsString(jsonEncode(record.toJson()), flush: true);
+    final tmpJsonFile = File('${jsonFile.path}.tmp');
+    try {
+      await tmpJsonFile.writeAsString(jsonEncode(record.toJson()), flush: true);
+      if (await jsonFile.exists()) {
+        await jsonFile.delete();
+      }
+      await tmpJsonFile.rename(jsonFile.path);
+    } catch (e) {
+      try {
+        if (await tmpJsonFile.exists()) {
+          await tmpJsonFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
 
     return record;
   }
 
-  /// Loads `Latest_Report_Data.json` from `IQ POS/Reports/` if available.
-  Future<SavedTodayReportData?> readLatestReportData() async {
-    if (kIsWeb) return null;
+  /// Reads one specific temporary JSON report file from `IQ POS/DataJson/`.
+  Future<SavedTodayReportData?> readReportData(String jsonPath) async {
+    if (kIsWeb || jsonPath.trim().isEmpty) return null;
     try {
-      final dir = await resolveReportsDirectory();
-      final dataFile = File(p.join(dir.path, latestDataFileName));
-      if (!await dataFile.exists()) return null;
-      final raw = await dataFile.readAsString();
+      final file = File(jsonPath);
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
-      return SavedTodayReportData.fromJson(Map<String, dynamic>.from(decoded));
+      final map = Map<String, dynamic>.from(decoded);
+      if ((map['json_path']?.toString().trim().isEmpty ?? true)) {
+        map['json_path'] = file.path;
+      }
+      if ((map['json_file_name']?.toString().trim().isEmpty ?? true)) {
+        map['json_file_name'] = p.basename(file.path);
+      }
+      return SavedTodayReportData.fromJson(map);
     } catch (e) {
-      debugPrint('TodayReportStorage.readLatestReportData warning: $e');
+      debugPrint('TodayReportStorage.readReportData warning: $e');
       return null;
     }
   }
 
-  /// Clears only `Latest_Report_Data.json` when dismissed or navigated away after View,
-  /// leaving saved timestamped PDF files intact.
-  Future<void> clearLatestReportData() async {
-    if (kIsWeb) return;
+  /// Lists all unviewed temporary report JSON files inside `IQ POS/DataJson/`,
+  /// sorted newest first.
+  Future<List<SavedTodayReportData>> listPendingJsonReports() async {
+    if (kIsWeb) return const [];
     try {
-      final dir = await resolveReportsDirectory();
-      final dataFile = File(p.join(dir.path, latestDataFileName));
-      if (await dataFile.exists()) {
-        await dataFile.delete();
+      final jsonDir = await resolveDataJsonDirectory();
+      if (!await jsonDir.exists()) return const [];
+      final items = <SavedTodayReportData>[];
+      await for (final entity in jsonDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final ext = p.extension(entity.path).toLowerCase();
+        if (ext != '.json') continue;
+        final parsed = await readReportData(entity.path);
+        if (parsed != null) {
+          items.add(parsed);
+        }
+      }
+      items.sort((a, b) => b.generatedAt.compareTo(a.generatedAt));
+      return items;
+    } catch (e) {
+      debugPrint('TodayReportStorage.listPendingJsonReports warning: $e');
+      return const [];
+    }
+  }
+
+  /// Deletes ONLY the specified temporary JSON file inside `IQ POS/DataJson/`
+  /// after viewing or dismissing it, leaving all PDFs and other JSON files intact.
+  Future<bool> deleteTempJsonFile(String? jsonPath) async {
+    if (kIsWeb || jsonPath == null || jsonPath.trim().isEmpty) return false;
+    try {
+      final file = File(jsonPath);
+      if (await file.exists()) {
+        await file.delete();
+        return true;
       }
     } catch (e) {
-      debugPrint('TodayReportStorage.clearLatestReportData warning: $e');
+      debugPrint('TodayReportStorage.deleteTempJsonFile warning: $e');
     }
+    return false;
   }
 }

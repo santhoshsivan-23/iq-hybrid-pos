@@ -42,15 +42,6 @@ async function deleteStoredPdfFile(storedFilePath) {
       );
     }
   }
-  try {
-    await fs.promises.unlink(`${absPath}.data.json`);
-  } catch (err) {
-    if (err && err.code !== 'ENOENT') {
-      console.warn(
-        `[ReportRetention] Failed to unlink companion data JSON "${absPath}.data.json": ${err.message}`
-      );
-    }
-  }
   return removed;
 }
 

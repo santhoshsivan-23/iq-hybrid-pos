@@ -145,8 +145,8 @@ class _MainScreenState extends State<MainScreen> {
     }
     if (_selectedSection == section) return;
 
-    // Scenario 3: navigating away from Reports after viewing clears locally cached
-    // Latest_Report_Data and resets the generated report preview cleanly.
+    // Reset transient preview banner state when navigating away from Reports
+    // while keeping active background jobs and unviewed DataJson reports intact.
     if (_selectedSection == PosSection.reports) {
       unawaited(TodayReportBackgroundService.instance.clearAfterViewing());
     }
@@ -154,7 +154,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _handleViewGeneratedTodayReport() async {
-    await TodayReportBackgroundService.instance.loadLocallyStoredReportForView();
+    await TodayReportBackgroundService.instance.openBannerReportForView();
     if (!mounted) return;
     if (_selectedSection != PosSection.reports) {
       setState(() => _selectedSection = PosSection.reports);
@@ -162,7 +162,11 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _handleViewGeneratedTodayReportPdf() {
-    return TodayReportNotificationBanner.openLocalPdf(context);
+    final svc = TodayReportBackgroundService.instance;
+    return TodayReportNotificationBanner.openLocalPdf(
+      context,
+      report: svc.bannerReport ?? svc.completedReport,
+    );
   }
 
   Future<void> _handleCloseSale() async {
@@ -378,12 +382,13 @@ class _MainScreenState extends State<MainScreen> {
                             listenable: TodayReportBackgroundService.instance,
                             builder: (context, _) {
                               final bg = TodayReportBackgroundService.instance;
+                              final bannerReport = bg.bannerReport;
                               if (!bg.showNotificationBanner ||
-                                  bg.completedReport == null) {
+                                  bannerReport == null) {
                                 return const SizedBox.shrink();
                               }
                               return TodayReportNotificationBanner(
-                                report: bg.completedReport!,
+                                report: bannerReport,
                                 onView: _handleViewGeneratedTodayReport,
                                 onViewPdf: _handleViewGeneratedTodayReportPdf,
                                 onClose: () => unawaited(

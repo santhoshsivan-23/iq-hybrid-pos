@@ -78,6 +78,18 @@ class ExportStorage {
   /// `IQ POS/Reports`, as path segments.
   static const List<String> reportsPath = [appFolder, reportsFolder];
 
+  /// The background-generated PDF reports folder inside [appFolder].
+  static const String todaysReportsFolder = "Today's Reports";
+
+  /// `IQ POS/Today's Reports`, as path segments.
+  static const List<String> todaysReportsPath = [appFolder, todaysReportsFolder];
+
+  /// The temporary frontend JSON report-data folder inside [appFolder].
+  static const String dataJsonFolder = 'DataJson';
+
+  /// `IQ POS/DataJson`, as path segments.
+  static const List<String> dataJsonPath = [appFolder, dataJsonFolder];
+
   static const MethodChannel _channel = MethodChannel('pos/file_export');
 
   /// Stands in for the platform's document root, for tests.
@@ -160,8 +172,20 @@ class ExportStorage {
     return Directory(p.joinAll([root, ...reportsPath]));
   }
 
-  /// Best-effort mirror of a Today's Report PDF into Android shared Downloads so
-  /// it appears under `Downloads/IQ POS/Reports`.
+  /// Resolves `IQ POS/Today's Reports` without creating it on disk.
+  Future<Directory> resolveTodaysReportsDirectory() async {
+    final root = rootOverride ?? (await getApplicationDocumentsDirectory()).path;
+    return Directory(p.joinAll([root, ...todaysReportsPath]));
+  }
+
+  /// Resolves `IQ POS/DataJson` without creating it on disk.
+  Future<Directory> resolveDataJsonDirectory() async {
+    final root = rootOverride ?? (await getApplicationDocumentsDirectory()).path;
+    return Directory(p.joinAll([root, ...dataJsonPath]));
+  }
+
+  /// Best-effort mirror of a background-generated report PDF into Android shared
+  /// Downloads so it appears under `Downloads/IQ POS/Today's Reports`.
   Future<void> mirrorTodayReportPdfToSharedStorage({
     required Uint8List bytes,
     required String fileName,
@@ -170,7 +194,7 @@ class ExportStorage {
     await save(
       bytes: bytes,
       fileName: fileName,
-      folders: reportsPath,
+      folders: todaysReportsPath,
       mimeType: 'application/pdf',
     );
   }

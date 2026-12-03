@@ -28,6 +28,10 @@ let embeddedWorkerStartPromise = null;
 
 function normalizeReportType(raw) {
   const val = String(raw || 'today').trim().toLowerCase();
+  if (val === 'product' || val === 'products') return 'products';
+  if (val === 'category' || val === 'categories') return 'category';
+  if (val === 'hourly' || val === 'hours') return 'hourly';
+  if (val === 'today' || val === 'todays' || val === 'today_report') return 'today';
   return ALLOWED_REPORT_TYPES.has(val) ? val : null;
 }
 

@@ -12,6 +12,7 @@ const {
   resolveTargetDateRange,
   calculateTodaysReportData,
   calculateProductReportData,
+  calculateCategoryReportData,
   calculateHourlyReportData,
 } = require('../services/reportCalculationService');
 
@@ -90,6 +91,11 @@ async function generateBackgroundReport(req, res) {
     const code = error.statusCode || 500;
     if (code >= 500) {
       console.error('generateBackgroundReport error:', error);
+      return res.status(code).json({
+        success: false,
+        code: error.code || undefined,
+        message: 'Something went wrong. Please check the internet connection and try again.',
+      });
     }
     return res.status(code).json({
       success: false,
@@ -131,8 +137,7 @@ async function listGeneratedReports(req, res) {
     console.error('listGeneratedReports error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to load generated reports.',
-      error: error.message,
+      message: 'Something went wrong. Please check the internet connection and try again.',
     });
   }
 }
@@ -166,8 +171,7 @@ async function getGeneratedReportStatus(req, res) {
     console.error('getGeneratedReportStatus error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to fetch report job status.',
-      error: error.message,
+      message: 'Something went wrong. Please check the internet connection and try again.',
     });
   }
 }
@@ -238,8 +242,7 @@ async function streamReportFile(req, res, disposition = 'inline') {
     if (!res.headersSent) {
       return res.status(500).json({
         success: false,
-        message: 'Failed to serve generated PDF.',
-        error: error.message,
+        message: 'Something went wrong. Please check the internet connection and try again.',
       });
     }
   }
@@ -247,8 +250,8 @@ async function streamReportFile(req, res, disposition = 'inline') {
 
 /**
  * GET /api/reports/today/generated/:id/data
- * Returns the structured report JSON computed for a completed background job
- * (used by POS Frontend to render receipt preview cleanly without recomputing).
+ * Returns the structured report JSON computed on demand for a completed background job
+ * across Today's, Product, Category, and Hourly reports without storing backend JSON files.
  */
 async function getGeneratedReportData(req, res) {
   try {
@@ -256,7 +259,7 @@ async function getGeneratedReportData(req, res) {
     if (check.errorStatus) {
       return res.status(check.errorStatus).json({ success: false, message: check.message });
     }
-    const { scope, row, verified } = check;
+    const { scope, row } = check;
 
     let filters = {};
     if (row.filters && typeof row.filters === 'object') {
@@ -269,32 +272,26 @@ async function getGeneratedReportData(req, res) {
       }
     }
 
-    const dataPath = `${verified.absolutePath}.data.json`;
-    let reportData = null;
-
-    try {
-      const rawJson = await fs.promises.readFile(dataPath, 'utf8');
-      reportData = JSON.parse(rawJson);
-    } catch {
-      // Backfill once for any completed job generated before companion JSON storage was added
-      const range = resolveTargetDateRange({
-        startDate: filters.startDate,
-        endDate: filters.endDate,
+    const range = resolveTargetDateRange({
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+    });
+    if (!range) {
+      return res.status(404).json({
+        success: false,
+        message: 'Report date range metadata unavailable.',
       });
-      if (!range) {
-        return res.status(404).json({
-          success: false,
-          message: 'Report date range metadata unavailable.',
-        });
-      }
-      if (row.report_type === 'products' || row.report_type === 'category') {
-        reportData = await calculateProductReportData(scope.businessId, range);
-      } else if (row.report_type === 'hourly') {
-        reportData = await calculateHourlyReportData(scope.businessId, range);
-      } else {
-        reportData = await calculateTodaysReportData(scope.businessId, range);
-      }
-      fs.promises.writeFile(dataPath, JSON.stringify(reportData), 'utf8').catch(() => {});
+    }
+
+    let reportData = null;
+    if (row.report_type === 'products') {
+      reportData = await calculateProductReportData(scope.businessId, range);
+    } else if (row.report_type === 'category') {
+      reportData = await calculateCategoryReportData(scope.businessId, range);
+    } else if (row.report_type === 'hourly') {
+      reportData = await calculateHourlyReportData(scope.businessId, range);
+    } else {
+      reportData = await calculateTodaysReportData(scope.businessId, range);
     }
 
     return res.status(200).json({
@@ -310,8 +307,7 @@ async function getGeneratedReportData(req, res) {
     console.error('getGeneratedReportData error:', error);
     return res.status(500).json({
       success: false,
-      message: 'Failed to load generated report data.',
-      error: error.message,
+      message: 'Something went wrong. Please check the internet connection and try again.',
     });
   }
 }
@@ -355,6 +351,12 @@ async function retryGeneratedReport(req, res) {
   } catch (error) {
     const code = error.statusCode || 500;
     console.error('retryGeneratedReport error:', error);
+    if (code >= 500) {
+      return res.status(code).json({
+        success: false,
+        message: 'Something went wrong. Please check the internet connection and try again.',
+      });
+    }
     return res.status(code).json({
       success: false,
       message: error.message || 'Failed to retry report generation.',
