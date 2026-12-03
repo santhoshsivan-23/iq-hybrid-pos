@@ -1348,5 +1348,10 @@
     }, 300);
   });
 
+  window.addEventListener('portal:products-updated', function () {
+    productsState.page = 1;
+    load();
+  });
+
   load();
 })();

@@ -19,6 +19,14 @@ const {
   getParentComboProductIdsForChildIds,
   syncLegacyModifiersToProductSet,
 } = require('../utils/modifierHelper');
+const {
+  generateTemplateWorkbookBuffer,
+  generateFailedRowsWorkbookBuffer,
+  parseExcelBufferToRawRows,
+  validateExcelRowsForBusiness,
+  importValidatedExcelRows,
+  toPublicPreviewRow,
+} = require('../services/productExcelService');
 
 /**
  * Extracts the originating POS terminal ID from request headers/body/query.
@@ -26,7 +34,7 @@ const {
  */
 function resolveOriginTerminalId(req) {
   return parseTerminalId(
-    req.headers['x-terminal-id'] ?? req.body?.terminal_id ?? req.query?.terminal_id
+    req?.headers?.['x-terminal-id'] ?? req?.body?.terminal_id ?? req?.query?.terminal_id
   );
 }
 
@@ -1777,9 +1785,204 @@ async function acknowledgeProductSync(req, res) {
 }
 }
 
+// ─────────────────────────────────────────
+// GET /api/products/excel/template?rows=100
+// Download customizable Excel template
+// ─────────────────────────────────────────
+async function downloadExcelTemplate(req, res) {
+  try {
+    const rawRows = String(req.query?.rows ?? '').trim();
+    if (!/^\d+$/.test(rawRows)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Row count must be a positive whole number.',
+      });
+    }
+    const rowCount = parseInt(rawRows, 10);
+    const buffer = generateTemplateWorkbookBuffer(rowCount);
+    const filename = `product_upload_template_${rowCount}_rows.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${filename}"`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
+  } catch (error) {
+    if (error && error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    console.error('downloadExcelTemplate error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Something went wrong. Please check the internet connection and try again.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// POST /api/products/excel/validate
+// Parse uploaded .xlsx/.xls file and validate without inserting
+// ─────────────────────────────────────────
+async function validateExcelUpload(req, res) {
+  try {
+    const businessId = resolveExplicitBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an Excel file (.xlsx or .xls).',
+      });
+    }
+
+    const rawRows = parseExcelBufferToRawRows(req.file.buffer, req.file.originalname);
+    const validation = await validateExcelRowsForBusiness({ businessId, rawRows });
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      file_name: req.file.originalname || 'upload.xlsx',
+      total_records: validation.total_records,
+      valid_records: validation.valid_records,
+      invalid_records: validation.invalid_records,
+      skipped_records: validation.skipped_records,
+      category_errors: validation.category_errors,
+      rows: validation.rows.map(toPublicPreviewRow),
+    });
+  } catch (error) {
+    if (error && error.statusCode >= 400 && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error('validateExcelUpload error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Something went wrong. Please check the internet connection and try again.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// POST /api/products/excel/import
+// Re-validate and batch-insert valid Excel product rows
+// ─────────────────────────────────────────
+async function importExcelProducts(req, res) {
+  try {
+    const businessId = resolveExplicitBusinessId(req);
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required for Excel product import.',
+      });
+    }
+
+    let rawRows = null;
+    if (req.file && req.file.buffer) {
+      rawRows = parseExcelBufferToRawRows(req.file.buffer, req.file.originalname);
+    } else if (Array.isArray(req.body?.rows)) {
+      rawRows = req.body.rows;
+    }
+
+    if (!Array.isArray(rawRows) || rawRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please upload a valid Excel file (.xlsx or .xls) with product records.',
+      });
+    }
+
+    const originTerminalId = resolveOriginTerminalId(req);
+    const outcome = await importValidatedExcelRows({
+      businessId,
+      rawRows,
+      userId: req.user?.id || null,
+      originTerminalId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `${outcome.imported_count} product(s) imported, ${outcome.failed_count} failed, ${outcome.skipped_count} skipped.`,
+      summary: {
+        total_records: outcome.total_records,
+        imported_count: outcome.imported_count,
+        failed_count: outcome.failed_count,
+        skipped_count: outcome.skipped_count,
+      },
+      total_records: outcome.total_records,
+      imported_count: outcome.imported_count,
+      failed_count: outcome.failed_count,
+      skipped_count: outcome.skipped_count,
+      imported_ids: outcome.imported_ids,
+      category_errors: outcome.category_errors,
+      failed_rows: outcome.failed_rows,
+      skipped_rows: outcome.skipped_rows,
+    });
+  } catch (error) {
+    if (error && error.statusCode >= 400 && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error('importExcelProducts error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Something went wrong. Please check the internet connection and try again.',
+    });
+  }
+}
+
+// ─────────────────────────────────────────
+// POST /api/products/excel/errors-export
+// Download failed Excel records with Error Message column
+// ─────────────────────────────────────────
+async function exportFailedExcelRows(req, res) {
+  try {
+    const failedRows = Array.isArray(req.body?.failed_rows) ? req.body.failed_rows : [];
+    if (failedRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No failed records provided to export.',
+      });
+    }
+
+    const buffer = generateFailedRowsWorkbookBuffer(failedRows);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="failed_products_errors.xlsx"'
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(buffer);
+  } catch (error) {
+    console.error('exportFailedExcelRows error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Something went wrong. Please check the internet connection and try again.',
+    });
+  }
+}
+
 module.exports = {
   addProduct,
   bulkAddProducts,
+  downloadExcelTemplate,
+  validateExcelUpload,
+  importExcelProducts,
+  exportFailedExcelRows,
   getProducts,
   getProductById,
   getProductByBarcode,

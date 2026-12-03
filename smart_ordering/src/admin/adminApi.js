@@ -134,7 +134,69 @@ async function request(method, path, body) {
   return payload;
 }
 
-async function fetchBlob(path) {
+async function fetchBlob(path, options = {}) {
+  const {
+    method = 'GET',
+    body,
+    fallbackError = 'Failed to download file.',
+  } = options || {};
+
+  const headers = {};
+  const token = AdminSession.token();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const user = AdminSession.user();
+  const bizId = readUrlBusinessId() || (user && user.business_id) || '';
+  if (bizId) {
+    headers['X-Business-Id'] = String(bizId).trim();
+  }
+
+  const fetchOpts = { method, headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    fetchOpts.body = JSON.stringify(body);
+  }
+
+  const cleanPath = path.startsWith('http')
+    ? path
+    : `${ADMIN_API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
+
+  let response;
+  try {
+    response = await fetch(cleanPath, fetchOpts);
+  } catch {
+    throw new AdminApiError('Cannot reach the server. Check that it is running.', 0);
+  }
+
+  if (response.status === 401) {
+    AdminSession.clear();
+    if (typeof onUnauthorizedCallback === 'function') {
+      onUnauthorizedCallback();
+    }
+    throw new AdminApiError('Your session has expired. Please sign in again.', 401);
+  }
+
+  if (!response.ok) {
+    let msg = fallbackError;
+    try {
+      const errJson = await response.json();
+      if (errJson?.message) msg = errJson.message;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new AdminApiError(msg, response.status);
+  }
+
+  const contentDisp = response.headers.get('Content-Disposition') || '';
+  const match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+  const filename = match && match[1] ? decodeURIComponent(match[1]) : 'download.xlsx';
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+async function uploadFormData(path, formData) {
   const headers = {};
   const token = AdminSession.token();
   if (token) {
@@ -153,7 +215,7 @@ async function fetchBlob(path) {
 
   let response;
   try {
-    response = await fetch(cleanPath, { method: 'GET', headers });
+    response = await fetch(cleanPath, { method: 'POST', headers, body: formData });
   } catch {
     throw new AdminApiError('Cannot reach the server. Check that it is running.', 0);
   }
@@ -166,22 +228,21 @@ async function fetchBlob(path) {
     throw new AdminApiError('Your session has expired. Please sign in again.', 401);
   }
 
-  if (!response.ok) {
-    let msg = 'Failed to fetch report PDF.';
-    try {
-      const errJson = await response.json();
-      if (errJson?.message) msg = errJson.message;
-    } catch {
-      // ignore non-json error body
-    }
-    throw new AdminApiError(msg, response.status);
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new AdminApiError('The server returned an unreadable response.', response.status);
   }
 
-  const contentDisp = response.headers.get('Content-Disposition') || '';
-  const match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
-  const filename = match && match[1] ? decodeURIComponent(match[1]) : 'report.pdf';
-  const blob = await response.blob();
-  return { blob, filename };
+  if (!response.ok || payload.success === false) {
+    throw new AdminApiError(
+      payload.message || 'Something went wrong. Please try again.',
+      response.status
+    );
+  }
+
+  return payload;
 }
 
 export const AdminApi = {
@@ -191,4 +252,5 @@ export const AdminApi = {
   patch: (path, body) => request('PATCH', path, body),
   del: (path) => request('DELETE', path),
   fetchBlob,
+  uploadFormData,
 };

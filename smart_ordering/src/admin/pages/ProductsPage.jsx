@@ -9,6 +9,7 @@ import {
   FiDollarSign,
   FiDownload,
   FiEdit2,
+  FiFileText,
   FiFolder,
   FiHash,
   FiImage,
@@ -34,6 +35,7 @@ import {
   AdminSwitch,
   useAdminFeedback,
 } from '../adminUi';
+import ProductExcelBulkModal from '../components/ProductExcelBulkModal';
 import './ProductsPage.css';
 
 const PRODUCT_TYPES = [
@@ -346,6 +348,7 @@ export default function ProductsPage() {
   const [bulkUploading, setBulkUploading] = useState(false);
   const [bulkProgress, setBulkProgress] = useState({ show: false, done: 0, total: 0 });
   const [bulkErrModal, setBulkErrModal] = useState({ open: false, problems: [] });
+  const [excelUploadOpen, setExcelUploadOpen] = useState(false);
 
   const load = async (targetPage = page, targetCat = categoryId, targetSearch = search) => {
     setLoading(true);
@@ -678,6 +681,13 @@ export default function ProductsPage() {
           </div>
         </div>
         <div className="prd-header-actions">
+          <button
+            type="button"
+            className="adm-btn adm-btn-secondary prd-excel-btn"
+            onClick={() => setExcelUploadOpen(true)}
+          >
+            <FiFileText /> Add Bulk Product using Excel
+          </button>
           <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setBulkTypeOpen(true)}>
             <FiLayers /> Bulk Add
           </button>
@@ -1685,6 +1695,15 @@ export default function ProductsPage() {
           ))}
         </div>
       </AdminModal>
+
+      <ProductExcelBulkModal
+        open={excelUploadOpen}
+        onClose={() => setExcelUploadOpen(false)}
+        onImported={() => {
+          setPage(1);
+          return load(1, categoryId, search);
+        }}
+      />
     </div>
   );
 }

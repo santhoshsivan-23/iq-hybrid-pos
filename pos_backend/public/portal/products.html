@@ -17,6 +17,9 @@
           <p>Products and combo products. Assign modifiers centrally under Modifier Sets.</p>
         </div>
         <div class="head-actions">
+          <button class="btn btn-secondary portal-excel-btn" id="excel-bulk-btn" type="button">
+            <span>📄</span><span>Add Bulk Product using Excel</span>
+          </button>
           <button class="btn btn-secondary" id="bulk-btn">
             <span>+</span><span>Bulk Add</span>
           </button>
@@ -171,9 +174,52 @@
     </div>
   </div>
 
+  <!-- Excel Bulk Product Upload Modal -->
+  <div class="modal-backdrop" id="excel-bulk-modal">
+    <div class="modal modal-wide" id="excel-bulk-dialog">
+      <div class="modal-head">
+        <div>
+          <h3 id="excel-modal-title">Add Bulk Product using Excel</h3>
+          <p class="portal-xl-sub" id="excel-modal-subtitle">
+            Download an Excel template or upload a filled .xlsx / .xls file for preview and validation.
+          </p>
+        </div>
+        <button class="modal-close" id="excel-modal-close" type="button">&times;</button>
+      </div>
+      <div class="modal-body" id="excel-modal-body"></div>
+      <div class="modal-foot" id="excel-modal-foot"></div>
+    </div>
+  </div>
+  <input
+    type="file"
+    id="excel-file-input"
+    accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+    style="display:none;"
+  />
+
+  <!-- Excel Category Not Found Error Popup -->
+  <div class="modal-backdrop" id="excel-cat-alert-modal" style="z-index: 75;">
+    <div class="modal" style="max-width: 520px;">
+      <div class="modal-head">
+        <h3>Category Validation Errors</h3>
+        <button class="modal-close" id="excel-cat-alert-close" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-med);margin-bottom:12px;">
+          The following product categories were not found in your existing Categories table:
+        </p>
+        <div class="portal-xl-cat-list" id="excel-cat-alert-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-primary" id="excel-cat-alert-ok">Review Preview Table</button>
+      </div>
+    </div>
+  </div>
+
   <script src="js/api.js"></script>
   <script src="js/layout.js"></script>
   <script src="js/product-form.js"></script>
   <script src="js/products.js"></script>
+  <script src="js/product-excel.js"></script>
 </body>
 </html>

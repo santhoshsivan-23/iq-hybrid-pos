@@ -107,10 +107,66 @@
     });
   }
 
-  function fetchBlob(path) {
+  function fetchBlob(path, opts) {
+    opts = opts || {};
     var options = {
-      method: 'GET',
+      method: opts.method || 'GET',
       headers: {},
+    };
+
+    var token = Session.token();
+    if (token) options.headers.Authorization = 'Bearer ' + token;
+    var user = Session.user();
+    var bizId = user && user.business_id;
+    if (!bizId) {
+      try {
+        var sp = new URLSearchParams(window.location.search);
+        bizId = sp.get('business_id') || sp.get('businessId');
+      } catch (_) {}
+    }
+    if (bizId) options.headers['X-Business-Id'] = String(bizId);
+    if (opts.body !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(opts.body);
+    }
+
+    return fetch(path, options).then(function (response) {
+      if (response.status === 401) {
+        Session.clear();
+        if (!/\/portal\/?(index\.html)?$/.test(location.pathname)) {
+          location.replace('index.html');
+        }
+        throw new ApiError('Your session has expired. Please sign in again.', 401);
+      }
+
+      if (!response.ok) {
+        return response
+          .json()
+          .catch(function () { return {}; })
+          .then(function (errJson) {
+            throw new ApiError(
+              (errJson && errJson.message) || opts.fallbackError || 'Failed to download file.',
+              response.status
+            );
+          });
+      }
+
+      var contentDisp = response.headers.get('Content-Disposition') || '';
+      var match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+      var filename = match && match[1] ? decodeURIComponent(match[1]) : 'download.xlsx';
+      return response.blob().then(function (blob) {
+        return { blob: blob, filename: filename };
+      });
+    }, function () {
+      throw new ApiError('Cannot reach the server. Check that it is running.', 0);
+    });
+  }
+
+  function uploadFormData(path, formData) {
+    var options = {
+      method: 'POST',
+      headers: {},
+      body: formData,
     };
 
     var token = Session.token();
@@ -134,24 +190,20 @@
         throw new ApiError('Your session has expired. Please sign in again.', 401);
       }
 
-      if (!response.ok) {
-        return response
-          .json()
-          .catch(function () { return {}; })
-          .then(function (errJson) {
+      return response
+        .json()
+        .catch(function () {
+          throw new ApiError('The server returned an unreadable response.', response.status);
+        })
+        .then(function (payload) {
+          if (!response.ok || payload.success === false) {
             throw new ApiError(
-              (errJson && errJson.message) || 'Failed to fetch PDF.',
+              payload.message || 'Something went wrong. Please try again.',
               response.status
             );
-          });
-      }
-
-      var contentDisp = response.headers.get('Content-Disposition') || '';
-      var match = contentDisp.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
-      var filename = match && match[1] ? decodeURIComponent(match[1]) : 'report.pdf';
-      return response.blob().then(function (blob) {
-        return { blob: blob, filename: filename };
-      });
+          }
+          return payload;
+        });
     }, function () {
       throw new ApiError('Cannot reach the server. Check that it is running.', 0);
     });
@@ -174,6 +226,7 @@
       return request('DELETE', path);
     },
     fetchBlob: fetchBlob,
+    uploadFormData: uploadFormData,
   };
 
   // ── Helpers ───────────────────────────────────────────
