@@ -5,6 +5,7 @@ import '../constants/app_constants.dart';
 import '../models/user_model.dart';
 import '../services/account_service.dart';
 import '../widgets/account_form.dart';
+import '../widgets/api_error_toaster.dart';
 import 'change_password_screen.dart';
 
 /// The signed-in user's account page.
@@ -66,6 +67,10 @@ class _AccountScreenState extends State<AccountScreen> {
     final result = await AccountService.instance.getAccount();
     if (!mounted) return;
 
+    if (result['success'] != true) {
+      ApiErrorToaster.showIfStandardFailure(context, result: result);
+    }
+
     setState(() {
       _isLoading = false;
       if (result['success'] == true) {
@@ -121,6 +126,9 @@ class _AccountScreenState extends State<AccountScreen> {
 
     if (!mounted) return;
 
+    final isStandard = result['success'] != true &&
+        ApiErrorToaster.showIfStandardFailure(context, result: result);
+
     setState(() {
       _isSaving = false;
       if (result['success'] == true) {
@@ -130,6 +138,8 @@ class _AccountScreenState extends State<AccountScreen> {
               'Account details updated successfully.',
           isError: false,
         );
+      } else if (isStandard) {
+        _feedback = null;
       } else {
         // The duplicate-username and duplicate-email cases land here — the
         // backend owns uniqueness, so its message is the one worth showing.

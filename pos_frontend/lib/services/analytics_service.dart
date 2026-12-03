@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 class AnalyticsService {
   AnalyticsService._();
   static final AnalyticsService instance = AnalyticsService._();
+
+  @visibleForTesting
+  http.Client client = http.Client();
 
   /// Fetch analytics data for given date range.
   /// [startDate] format: YYYY-MM-DD
@@ -31,21 +36,22 @@ class AnalyticsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics$queryString');
 
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
+      final parsed = ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
+      if (response.statusCode == 200 && parsed['success'] != false) {
+        return parsed;
       }
-    } catch (e) {
       return {
+        ...parsed,
         'success': false,
-        'message': 'Network error: $e',
+        'message': parsed['message'] ?? ApiErrorHelper.standardErrorMessage,
       };
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -76,21 +82,22 @@ class AnalyticsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/product-analysis$queryString');
 
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
+      final parsed = ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
+      if (response.statusCode == 200 && parsed['success'] != false) {
+        return parsed;
       }
-    } catch (e) {
       return {
+        ...parsed,
         'success': false,
-        'message': 'Network error: $e',
+        'message': parsed['message'] ?? ApiErrorHelper.standardErrorMessage,
       };
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -121,21 +128,22 @@ class AnalyticsService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/category-analysis$queryString');
 
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        return {
-          'success': false,
-          'message': 'Server error: ${response.statusCode}',
-        };
+      final parsed = ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
+      if (response.statusCode == 200 && parsed['success'] != false) {
+        return parsed;
       }
-    } catch (e) {
       return {
+        ...parsed,
         'success': false,
-        'message': 'Network error: $e',
+        'message': parsed['message'] ?? ApiErrorHelper.standardErrorMessage,
       };
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -146,19 +154,19 @@ class AnalyticsService {
       final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/seed$q');
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
-      final response = await http.post(
+      final response = await client.post(
         uri,
         headers: headers,
         body: jsonEncode({
           if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
         }),
       ).timeout(const Duration(seconds: 30));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Failed to seed data: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -173,7 +181,7 @@ class AnalyticsService {
       final bizId = await AuthService.instance.getBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/report-jobs');
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
-      final response = await http.post(
+      final response = await client.post(
         uri,
         headers: headers,
         body: jsonEncode({
@@ -183,12 +191,9 @@ class AnalyticsService {
         }),
       ).timeout(const Duration(seconds: 10));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Failed to create report job: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -201,15 +206,12 @@ class AnalyticsService {
         '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId$q',
       );
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers)
+      final response = await client.get(uri, headers: headers)
           .timeout(const Duration(seconds: 10));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      }
-      return {'success': false, 'message': 'Status ${response.statusCode}'};
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -222,15 +224,12 @@ class AnalyticsService {
         '${AppConstants.baseUrl}/api/analytics/report-jobs/latest$q',
       );
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers)
+      final response = await client.get(uri, headers: headers)
           .timeout(const Duration(seconds: 10));
 
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      }
-      return {'success': false, 'message': 'Status ${response.statusCode}'};
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 

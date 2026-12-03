@@ -20,6 +20,7 @@ import '../printing/logo_label_commands.dart';
 import '../printing/lan_printer.dart';
 import '../printing/usb_printer.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
 import 'label_logo_service.dart';
@@ -690,25 +691,24 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           .post(uri, headers: headers, body: jsonEncode(payload))
           .timeout(const Duration(seconds: 15));
 
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        if (body['success'] == true && body['printers'] is List) {
-          await applyServerLanPrinters(body['printers'] as List<dynamic>);
-          return const PrintResult(success: true);
-        } else {
-          return PrintResult(
-            success: false,
-            error: body['message']?.toString() ?? 'Sync failed.',
-          );
-        }
-      } else {
-        return PrintResult(
-          success: false,
-          error: 'Server returned HTTP ${response.statusCode}',
-        );
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          body['success'] == true &&
+          body['printers'] is List) {
+        await applyServerLanPrinters(body['printers'] as List<dynamic>);
+        return const PrintResult(success: true);
       }
+      return PrintResult(
+        success: false,
+        error: body['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+      );
     } catch (e) {
-      return PrintResult(success: false, error: e.toString());
+      final errMap = ApiErrorHelper.fromException(e);
+      return PrintResult(
+        success: false,
+        error: errMap['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+      );
     }
   }
 

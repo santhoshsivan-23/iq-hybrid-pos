@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
 import '../widgets/analysis_tab_header.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/circular_percent_indicator.dart';
 import '../widgets/product_sales_line_chart.dart';
 import '../widgets/product_units_bar_chart.dart';
@@ -121,6 +122,7 @@ class _CategoryAnalysisScreenState extends State<CategoryAnalysisScreen> {
       setState(() {
         _isLoading = false;
       });
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
     }
   }
 

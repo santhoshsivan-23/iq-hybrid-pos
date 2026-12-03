@@ -4,7 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import 'api_error_toaster.dart';
 import 'product_sync_required_dialog.dart';
 
 /// Shows the Send to Kitchen popup immediately with a loading indicator.
@@ -103,16 +105,19 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
           actionTitle: 'Kitchen In',
         );
       } else {
+        ApiErrorToaster.show(context);
         setState(() {
           _isUpdating = false;
-          _errorMessage = 'Failed to update product. Please check connection and try again.';
+          _errorMessage = ApiErrorHelper.standardErrorMessage;
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isUpdating = false;
-        _errorMessage = 'Error updating product: $e';
+        _errorMessage = ApiErrorHelper.standardErrorMessage;
       });
     }
   }
@@ -143,12 +148,16 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
         final msg = res['message']?.toString() ?? '';
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');
+        final sanitized = isSync
+            ? msg
+            : ApiErrorHelper.sanitizeFailureMessage(msg);
+        if (!isSync) {
+          ApiErrorToaster.showIfStandardFailure(context, result: res);
+        }
         setState(() {
           _isLoading = false;
           _isSyncRequired = isSync;
-          _errorMessage = msg.isNotEmpty
-              ? msg
-              : 'Something went wrong. Please try again.';
+          _errorMessage = sanitized;
         });
       }
     } on ProductSyncRequiredException catch (e) {
@@ -165,10 +174,16 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
       final msg = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       final isSync = msg.toLowerCase().contains('out of sync') ||
           msg.toLowerCase().contains('updated in the admin panel');
+      final sanitized = isSync
+          ? msg
+          : ApiErrorHelper.sanitizeFailureMessage(msg);
+      if (!isSync) {
+        ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
+      }
       setState(() {
         _isLoading = false;
         _isSyncRequired = isSync;
-        _errorMessage = msg.isNotEmpty ? msg : 'Something went wrong. Please try again.';
+        _errorMessage = sanitized;
       });
     } finally {
       _isExecuting = false;
@@ -245,14 +260,16 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
                 color: AppConstants.posRed,
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              'Could not send the order to the kitchen. Please check connection and try again.',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: AppConstants.posTextMedium,
+            if (!ApiErrorHelper.shouldShowStandardError(_errorMessage)) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Could not send the order to the kitchen. Please check connection and try again.',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
-            ),
+            ],
             const Spacer(),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,

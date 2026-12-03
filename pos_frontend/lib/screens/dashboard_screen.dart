@@ -3,6 +3,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
 import '../services/dashboard_service.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/category_donut_chart.dart';
 import '../widgets/product_image.dart';
 import '../widgets/sales_line_chart.dart';
@@ -95,7 +97,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() => _summary = _summary.toData(result));
     } on DashboardException catch (e) {
       if (!mounted) return;
-      setState(() => _summary = _summary.toError(e.message));
+      ApiErrorToaster.showIfStandardFailure(context, message: e.message);
+      setState(
+        () => _summary = _summary.toError(
+          ApiErrorHelper.sanitizeFailureMessage(e.message),
+        ),
+      );
     }
   }
 
@@ -107,7 +114,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() => _categorySales = _categorySales.toData(result.toTopCategories(5)));
     } on DashboardException catch (e) {
       if (!mounted) return;
-      setState(() => _categorySales = _categorySales.toError(e.message));
+      ApiErrorToaster.showIfStandardFailure(context, message: e.message);
+      setState(
+        () => _categorySales = _categorySales.toError(
+          ApiErrorHelper.sanitizeFailureMessage(e.message),
+        ),
+      );
     }
   }
 
@@ -119,7 +131,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() => _trend = _trend.toData(result));
     } on DashboardException catch (e) {
       if (!mounted) return;
-      setState(() => _trend = _trend.toError(e.message));
+      ApiErrorToaster.showIfStandardFailure(context, message: e.message);
+      setState(
+        () => _trend = _trend.toError(
+          ApiErrorHelper.sanitizeFailureMessage(e.message),
+        ),
+      );
     }
   }
 
@@ -132,7 +149,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() => _topProducts = _topProducts.toData(result));
     } on DashboardException catch (e) {
       if (!mounted) return;
-      setState(() => _topProducts = _topProducts.toError(e.message));
+      ApiErrorToaster.showIfStandardFailure(context, message: e.message);
+      setState(
+        () => _topProducts = _topProducts.toError(
+          ApiErrorHelper.sanitizeFailureMessage(e.message),
+        ),
+      );
     }
   }
 
@@ -153,7 +175,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
     } on DashboardException catch (e) {
       if (!mounted) return;
-      setState(() => _orders = _orders.toError(e.message));
+      ApiErrorToaster.showIfStandardFailure(context, message: e.message);
+      setState(
+        () => _orders = _orders.toError(
+          ApiErrorHelper.sanitizeFailureMessage(e.message),
+        ),
+      );
     }
   }
 
@@ -1510,50 +1537,53 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return Container(
       height: height,
       alignment: Alignment.center,
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              color: const Color(0xFFFEF2F2),
-              borderRadius: BorderRadius.circular(12),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.wifi_off_rounded, color: Color(0xFFDC2626), size: 22),
             ),
-            child: const Icon(Icons.wifi_off_rounded, color: Color(0xFFDC2626), size: 22),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Could not load this section',
-            style: GoogleFonts.inter(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: AppConstants.posTextDark,
+            const SizedBox(height: 10),
+            Text(
+              'Could not load this section',
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppConstants.posTextDark,
+              ),
             ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
-          ),
-          const SizedBox(height: 14),
-          ElevatedButton(
-            onPressed: onRetry,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppConstants.posGreen,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            const SizedBox(height: 4),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.inter(fontSize: 12, color: AppConstants.posTextMedium),
             ),
-            child: Text(
-              'Try Again',
-              style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700),
+            const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: onRetry,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+              ),
+              child: Text(
+                'Try Again',
+                style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

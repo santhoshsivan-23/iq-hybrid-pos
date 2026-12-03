@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/report_file_item.dart';
+import '../utils/api_error_helper.dart';
 import '../widgets/report_top_notification.dart';
 import 'analytics_service.dart';
 import 'report_storage_service.dart';
@@ -86,13 +87,15 @@ class ReportGenerationService extends ChangeNotifier {
         return true;
       } else {
         _status = 'FAILED';
-        _errorMessage = res['message']?.toString() ?? 'Failed to create report job';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
         notifyListeners();
         return false;
       }
-    } catch (e) {
+    } catch (_) {
       _status = 'FAILED';
-      _errorMessage = 'Error starting report: $e';
+      _errorMessage = ApiErrorHelper.standardErrorMessage;
       notifyListeners();
       return false;
     }
@@ -157,7 +160,9 @@ class ReportGenerationService extends ChangeNotifier {
           _pollTimer?.cancel();
           _pollTimer = null;
           _status = 'FAILED';
-          _errorMessage = job['error_message']?.toString() ?? 'Report generation failed';
+          _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+            job['error_message']?.toString(),
+          );
           _activeJobId = null;
           notifyListeners();
         }
@@ -207,7 +212,9 @@ class ReportGenerationService extends ChangeNotifier {
         final bytes =
             await AnalyticsService.instance.downloadReportPdfBytes(_activeJobId!);
         if (bytes == null || bytes.isEmpty) {
-          throw Exception('Could not download PDF report from server');
+          _errorMessage = ApiErrorHelper.standardErrorMessage;
+          _status = 'FAILED';
+          return;
         }
 
         final dynamicFileName =
@@ -223,7 +230,9 @@ class ReportGenerationService extends ChangeNotifier {
         savedPath = saved.path;
         savedFileName = saved.name;
       } else {
-        throw Exception('No report job found to save');
+        _errorMessage = ApiErrorHelper.standardErrorMessage;
+        _status = 'FAILED';
+        return;
       }
 
       final stat = await File(savedPath).stat();
@@ -241,7 +250,7 @@ class ReportGenerationService extends ChangeNotifier {
         filePath: savedPath,
       );
     } catch (e) {
-      _errorMessage = 'Failed to save report: $e';
+      _errorMessage = ApiErrorHelper.standardErrorMessage;
       _status = 'FAILED';
       debugPrint('Error saving report in background: $e');
     } finally {

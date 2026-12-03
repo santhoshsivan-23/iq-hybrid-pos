@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'report_service.dart';
 import 'today_report_storage.dart';
@@ -120,15 +121,13 @@ class TodayReportBackgroundService extends ChangeNotifier {
           )
           .timeout(const Duration(seconds: 15));
 
-      final decoded = _decodeMap(res.body);
+      final decoded = ApiErrorHelper.fromHttpResponse(res);
       if (res.statusCode < 200 ||
           res.statusCode >= 300 ||
-          decoded == null ||
           decoded['success'] != true ||
           decoded['job'] is! Map) {
         _markFailed(
-          decoded?['message']?.toString() ??
-              'Failed to start background report generation (HTTP ${res.statusCode}).',
+          decoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
         return false;
       }
@@ -136,7 +135,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
       final job = Map<String, dynamic>.from(decoded['job'] as Map);
       final jobId = AppConstants.parseInt(job['id']);
       if (jobId <= 0) {
-        _markFailed('Invalid background report job identifier returned by server.');
+        _markFailed(ApiErrorHelper.standardErrorMessage);
         return false;
       }
 
@@ -149,7 +148,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
       } else if (jobStatus == 'failed') {
         _markFailed(
           job['error_message']?.toString() ??
-              'Background report generation failed.',
+              ApiErrorHelper.standardErrorMessage,
         );
         return false;
       } else {
@@ -157,8 +156,8 @@ class TodayReportBackgroundService extends ChangeNotifier {
         notifyListeners();
       }
       return true;
-    } catch (e) {
-      _markFailed('Failed to start background report generation: $e');
+    } catch (_) {
+      _markFailed(ApiErrorHelper.standardErrorMessage);
       return false;
     }
   }
@@ -200,18 +199,16 @@ class TodayReportBackgroundService extends ChangeNotifier {
           .timeout(const Duration(seconds: 15));
       if (!isGenerating || _activeJobId != jobId) return;
 
-      final decoded = _decodeMap(res.body);
+      final decoded = ApiErrorHelper.fromHttpResponse(res);
       if (res.statusCode < 200 ||
           res.statusCode >= 300 ||
-          decoded == null ||
           decoded['success'] != true ||
           decoded['job'] is! Map) {
         if (res.statusCode == 401 || res.statusCode == 403 || res.statusCode == 404) {
           _pollTimer?.cancel();
           _pollTimer = null;
           _markFailed(
-            decoded?['message']?.toString() ??
-                'Background report status unavailable (HTTP ${res.statusCode}).',
+            decoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
           );
         }
         return;
@@ -229,8 +226,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
         _pollTimer?.cancel();
         _pollTimer = null;
         _markFailed(
-          job['error_message']?.toString() ??
-              'Background report generation failed.',
+          job['error_message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
       } else {
         notifyListeners();
@@ -274,23 +270,19 @@ class TodayReportBackgroundService extends ChangeNotifier {
       if (pdfRes.statusCode < 200 ||
           pdfRes.statusCode >= 300 ||
           pdfRes.bodyBytes.isEmpty) {
-        _markFailed(
-          'Failed to download generated PDF report (HTTP ${pdfRes.statusCode}).',
-        );
+        _markFailed(ApiErrorHelper.standardErrorMessage);
         return;
       }
 
-      final dataDecoded = _decodeMap(dataRes.body);
-      final innerData = dataDecoded?['data'];
+      final dataDecoded = ApiErrorHelper.fromHttpResponse(dataRes);
+      final innerData = dataDecoded['data'];
       final rawSummary = innerData is Map ? innerData['summary'] : null;
       if (dataRes.statusCode < 200 ||
           dataRes.statusCode >= 300 ||
-          dataDecoded == null ||
           dataDecoded['success'] != true ||
           rawSummary is! Map) {
         _markFailed(
-          dataDecoded?['message']?.toString() ??
-              'Failed to retrieve generated report data (HTTP ${dataRes.statusCode}).',
+          dataDecoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
         return;
       }
@@ -322,9 +314,9 @@ class TodayReportBackgroundService extends ChangeNotifier {
       _viewedFromNotification = false;
       _errorMessage = null;
       notifyListeners();
-    } catch (e) {
+    } catch (_) {
       if (_status == TodayReportBgStatus.generating && _activeJobId == jobId) {
-        _markFailed('Failed to save generated report locally: $e');
+        _markFailed(ApiErrorHelper.standardErrorMessage);
       }
     } finally {
       _isFinalizing = false;
@@ -386,7 +378,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
     _activeJobId = null;
     _progress = 0;
     _status = TodayReportBgStatus.failed;
-    _errorMessage = message;
+    _errorMessage = ApiErrorHelper.sanitizeFailureMessage(message);
     _showNotificationBanner = false;
     notifyListeners();
   }
@@ -408,15 +400,6 @@ class TodayReportBackgroundService extends ChangeNotifier {
     _isPollInFlight = false;
     if (notify) {
       notifyListeners();
-    }
-  }
-
-  Map<String, dynamic>? _decodeMap(String body) {
-    try {
-      final decoded = jsonDecode(body);
-      return decoded is Map<String, dynamic> ? decoded : null;
-    } catch (_) {
-      return null;
     }
   }
 }

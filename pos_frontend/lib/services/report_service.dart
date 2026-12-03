@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// API client for dedicated Reports Page endpoints (`Today's Report`,
@@ -46,34 +46,23 @@ class ReportService {
           .get(uri, headers: headers)
           .timeout(const Duration(seconds: 15));
 
-      final dynamic decoded;
-      try {
-        decoded = jsonDecode(res.body);
-      } catch (_) {
-        return {
-          'success': false,
-          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
-        };
-      }
-
-      if (decoded is! Map<String, dynamic>) {
-        return {'success': false, 'message': fallbackError};
-      }
-
-      if (res.statusCode >= 200 && res.statusCode < 300 && decoded['success'] == true) {
-        return decoded;
+      final parsed = ApiErrorHelper.fromHttpResponse(res);
+      if (res.statusCode >= 200 && res.statusCode < 300 && parsed['success'] == true) {
+        return parsed;
       }
 
       return {
+        ...parsed,
         'success': false,
-        'message': decoded['message']?.toString() ?? fallbackError,
+        'message': parsed['isStandardError'] == true || res.statusCode >= 500
+            ? ApiErrorHelper.standardErrorMessage
+            : (parsed['message']?.toString().isNotEmpty == true
+                ? parsed['message'].toString()
+                : ApiErrorHelper.standardErrorMessage),
       };
     } catch (e) {
       debugPrint('[ReportService] GET $path error: $e');
-      return {
-        'success': false,
-        'message': 'Network error while loading report.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 

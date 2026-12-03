@@ -1,11 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/app_constants.dart';
 import '../data/product_repository.dart';
 import '../models/product_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -133,7 +132,10 @@ class ProductLookupService {
     }
 
     try {
-      final bId = await resolveBusinessId();
+      var bId = '';
+      try {
+        bId = (await resolveBusinessId()).trim();
+      } catch (_) {}
       final bizParam = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}$bizParam',
@@ -145,19 +147,25 @@ class ProductLookupService {
           })
           .timeout(_timeout);
 
-      final body = jsonDecode(response.body);
-      if (body is! Map) {
-        return const BarcodeLookupResult.failed('Unexpected response from server.');
+      // 404 is the documented "no such barcode" answer, not a transport
+      // failure, so it is checked before treating missing fields as errors.
+      if (response.statusCode == 404) {
+        return const BarcodeLookupResult.notFound();
       }
 
-      // 404 is the documented "no such barcode" answer, not a transport
-      // failure, so it is read from the body rather than the status code.
+      final body = ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
+      if (body['isStandardError'] == true ||
+          response.statusCode >= 500 ||
+          (body['success'] == false && body['found'] != false)) {
+        return BarcodeLookupResult.failed(
+          body['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+        );
+      }
+
       if (body['found'] != true) {
-        if (body['success'] == false && response.statusCode >= 500) {
-          return BarcodeLookupResult.failed(
-            body['message']?.toString() ?? 'Lookup failed.',
-          );
-        }
         return const BarcodeLookupResult.notFound();
       }
 
@@ -167,9 +175,10 @@ class ProductLookupService {
       final product = ProductModel.fromJson(Map<String, dynamic>.from(raw));
       _cache[code] = product;
       return BarcodeLookupResult.found(product);
-    } catch (_) {
-      return const BarcodeLookupResult.failed(
-        'Could not reach the server to look up that barcode.',
+    } catch (e) {
+      final errMap = ApiErrorHelper.fromException(e);
+      return BarcodeLookupResult.failed(
+        errMap['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     }
   }

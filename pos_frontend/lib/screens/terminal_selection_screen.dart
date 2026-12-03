@@ -8,6 +8,7 @@ import '../services/auth_service.dart';
 import '../services/session.dart';
 import '../services/terminal_service.dart';
 import '../services/cash_float_service.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 
@@ -81,16 +82,12 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         _isSelecting = false;
         _pendingId = null;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            cashStatus.errorMessage ??
-                'Unable to verify Cash Register status. Please check your connection.',
-            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-          ),
-          backgroundColor: AppConstants.posRed,
-        ),
-      );
+      if (!ApiErrorToaster.showIfStandardFailure(
+        context,
+        message: cashStatus.errorMessage,
+      )) {
+        ApiErrorToaster.show(context);
+      }
       return;
     }
 

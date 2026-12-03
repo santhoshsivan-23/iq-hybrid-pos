@@ -18,6 +18,8 @@ import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/state/floor_plan_state.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 import 'package:flutter_frontend/widgets/refresh_products_button.dart';
 
 const _testUser = UserModel(
@@ -37,6 +39,7 @@ void main() {
   late bool failSettings;
 
   setUp(() async {
+    ApiErrorToaster.resetForTest();
     SettingsService.setMockSqliteDb(null);
     interceptedRequests = [];
     requestGate = null;
@@ -225,8 +228,9 @@ void main() {
     expect(find.text('Refresh'), findsOneWidget);
   });
 
-  testWidgets('shows settings error snackbar when settings sync fails',
+  testWidgets('shows standardized left-side error toaster when settings sync fails',
       (tester) async {
+    addTearDown(ApiErrorToaster.resetForTest);
     failSettings = true;
     await pumpRefreshWidget(tester);
 
@@ -235,7 +239,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
-    expect(find.textContaining('Settings sync service offline'), findsOneWidget);
+    expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+    expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
     expect(find.text('Refresh'), findsOneWidget);
   });
 }

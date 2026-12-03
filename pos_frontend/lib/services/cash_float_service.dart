@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/cash_shift_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'receipt_service.dart';
 import 'settings_service.dart';
@@ -120,16 +121,7 @@ class CashFloatService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/status$termQuery');
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
-      final Map<String, dynamic> data;
-      try {
-        data = jsonDecode(res.body) as Map<String, dynamic>;
-      } catch (_) {
-        return CashRegisterStatusModel(
-          isOpen: false,
-          requestSucceeded: false,
-          errorMessage: 'Unexpected server response (HTTP ${res.statusCode}).',
-        );
-      }
+      final data = ApiErrorHelper.fromHttpResponse(res);
 
       if (res.statusCode >= 200 && res.statusCode < 300 && data['success'] == true) {
         final status = CashRegisterStatusModel.fromJson(data);
@@ -149,14 +141,14 @@ class CashFloatService {
       return CashRegisterStatusModel(
         isOpen: false,
         requestSucceeded: false,
-        errorMessage: data['message']?.toString() ?? 'Failed to check Cash Register status.',
+        errorMessage: data['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     } catch (e) {
       debugPrint('[CashFloatService] checkStatus error: $e');
       return const CashRegisterStatusModel(
         isOpen: false,
         requestSucceeded: false,
-        errorMessage: 'Unable to reach server to check Cash Register status.',
+        errorMessage: ApiErrorHelper.standardErrorMessage,
       );
     } finally {
       isLoading.value = false;
@@ -173,24 +165,14 @@ class CashFloatService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/current$q');
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
-      if (res.statusCode < 200 || res.statusCode >= 300) {
+      final decoded = ApiErrorHelper.fromHttpResponse(res);
+      if (res.statusCode < 200 || res.statusCode >= 300 || decoded['success'] != true) {
         return CurrentShiftResult(
           requestSucceeded: false,
           isOffline: false,
           isOpen: isOpen.value,
           shift: currentShift.value,
-          errorMessage: 'Server returned HTTP ${res.statusCode}',
-        );
-      }
-
-      final decoded = jsonDecode(res.body);
-      if (decoded is! Map<String, dynamic> || decoded['success'] != true) {
-        return CurrentShiftResult(
-          requestSucceeded: false,
-          isOffline: false,
-          isOpen: isOpen.value,
-          shift: currentShift.value,
-          errorMessage: decoded is Map ? decoded['message']?.toString() : 'Invalid response',
+          errorMessage: decoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
       }
 
@@ -222,21 +204,13 @@ class CashFloatService {
       );
     } catch (e) {
       debugPrint('[CashFloatService] fetchCurrentShift error: $e');
-      final errStr = e.toString().toLowerCase();
-      final isOffline = errStr.contains('socketexception') ||
-          errStr.contains('failed host lookup') ||
-          errStr.contains('connection refused') ||
-          errStr.contains('network is unreachable') ||
-          errStr.contains('clientexception') ||
-          errStr.contains('timeout');
+      final isOffline = ApiErrorHelper.isOfflineException(e);
       return CurrentShiftResult(
         requestSucceeded: false,
         isOffline: isOffline,
         isOpen: isOpen.value,
         shift: currentShift.value,
-        errorMessage: isOffline
-            ? 'No Internet Connection'
-            : 'Unable to reach server. Please try again.',
+        errorMessage: ApiErrorHelper.standardErrorMessage,
       );
     }
   }
@@ -269,15 +243,7 @@ class CashFloatService {
       });
 
       final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 15));
-      final Map<String, dynamic> data;
-      try {
-        data = jsonDecode(res.body) as Map<String, dynamic>;
-      } catch (_) {
-        return {
-          'success': false,
-          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
-        };
-      }
+      final data = ApiErrorHelper.fromHttpResponse(res);
 
       if (data['success'] == true) {
         // Refresh state immediately so isOpen and currentShift reflect the new shift
@@ -310,12 +276,9 @@ class CashFloatService {
         return {'success': true, 'shift_number': data['shift_number']};
       }
 
-      return {
-        'success': false,
-        'message': data['message'] ?? 'Failed to open Cash Register.',
-      };
+      return data;
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     } finally {
       isLoading.value = false;
     }
@@ -348,15 +311,7 @@ class CashFloatService {
       });
 
       final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 15));
-      final Map<String, dynamic> data;
-      try {
-        data = jsonDecode(res.body) as Map<String, dynamic>;
-      } catch (_) {
-        return {
-          'success': false,
-          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
-        };
-      }
+      final data = ApiErrorHelper.fromHttpResponse(res);
 
       if (data['success'] == true) {
         // Always pop cash drawer for physical cash additions or removals
@@ -381,9 +336,9 @@ class CashFloatService {
         return {'success': true, 'message': data['message']};
       }
 
-      return {'success': false, 'message': data['message'] ?? 'Failed to record transaction.'};
+      return data;
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -443,15 +398,7 @@ class CashFloatService {
       });
 
       final res = await client.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
-      final Map<String, dynamic> data;
-      try {
-        data = jsonDecode(res.body) as Map<String, dynamic>;
-      } catch (_) {
-        return {
-          'success': false,
-          'message': 'Unexpected server response (HTTP ${res.statusCode}).',
-        };
-      }
+      final data = ApiErrorHelper.fromHttpResponse(res);
 
       if (data['success'] == true) {
         // Kick cash drawer open for final counting and banking
@@ -492,13 +439,14 @@ class CashFloatService {
           (uncompletedOrders?.hasUncompletedOrders ?? false);
 
       return {
+        ...data,
         'success': false,
-        'message': data['message'] ?? 'Failed to close shift.',
+        'message': data['message'] ?? ApiErrorHelper.standardErrorMessage,
         if (hasUncompleted) 'has_uncompleted_orders': true,
         'uncompleted_orders': ?uncompletedOrders,
       };
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     } finally {
       isLoading.value = false;
     }
@@ -582,7 +530,7 @@ class CashFloatService {
           .replace(queryParameters: queryParams);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final data = ApiErrorHelper.fromHttpResponse(res);
 
       if (data['success'] == true) {
         final list = (data['shifts'] as List<dynamic>? ?? [])
@@ -596,9 +544,16 @@ class CashFloatService {
           'shifts': list,
         };
       }
-      return {'success': false, 'shifts': <CashShiftModel>[]};
+      return {
+        ...data,
+        'success': false,
+        'shifts': <CashShiftModel>[],
+      };
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e', 'shifts': <CashShiftModel>[]};
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'shifts': <CashShiftModel>[]},
+      );
     }
   }
 
@@ -629,9 +584,9 @@ class CashFloatService {
           .replace(queryParameters: queryParams);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
-      return jsonDecode(res.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(res, requireSuccessFlag: false);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -664,10 +619,9 @@ class CashFloatService {
           .replace(queryParameters: queryParams);
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      return data;
+      return ApiErrorHelper.fromHttpResponse(res, requireSuccessFlag: false);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

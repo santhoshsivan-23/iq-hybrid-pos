@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/report_file_item.dart';
 import '../services/report_storage_service.dart';
 import '../services/report_email_service.dart';
+import '../widgets/api_error_toaster.dart';
 import 'pdf_viewer_screen.dart';
 
 /// Reports Folder Screen for IQPOS.
@@ -521,7 +522,13 @@ class _ReportsFolderScreenState extends State<ReportsFolderScreen>
         ),
       );
     } else {
-      // Error Popup if sending failed
+      if (ApiErrorToaster.showIfStandardFailure(
+        context,
+        message: result.message,
+      )) {
+        return;
+      }
+      // Error Popup if sending failed with a specific 4xx domain message
       await showDialog(
         context: context,
         builder: (errCtx) => Dialog(

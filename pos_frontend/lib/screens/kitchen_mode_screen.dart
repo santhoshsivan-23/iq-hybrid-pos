@@ -8,6 +8,7 @@ import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
 import '../utils/currency.dart';
+import '../widgets/api_error_toaster.dart';
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 //  KITCHEN MODE (FULL-SCREEN KDS)
@@ -538,6 +539,10 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content:         Text(message, style: GoogleFonts.inter(color: Colors.white)),

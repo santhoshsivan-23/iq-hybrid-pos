@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// Service layer for the signed-in user's own account.
@@ -45,7 +46,7 @@ class AccountService {
   /// Wraps a response body into the `{success, message, user?}` shape the
   /// screens consume, caching the user on success.
   Future<Map<String, dynamic>> _handleUserResponse(http.Response response) async {
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    final body = ApiErrorHelper.fromHttpResponse(response);
 
     if (body['success'] == true && body['user'] != null) {
       final rawMap = Map<String, dynamic>.from(body['user'] as Map);
@@ -58,10 +59,7 @@ class AccountService {
       };
     }
 
-    return {
-      'success': false,
-      'message': body['message'] ?? 'Something went wrong. Please try again.',
-    };
+    return body;
   }
 
   // ── Read ──────────────────────────────────────────
@@ -74,7 +72,7 @@ class AccountService {
           await client.get(uri, headers: await _headers()).timeout(_timeout);
 
       return await _handleUserResponse(response);
-    } catch (_) {
+    } catch (e) {
       final cached = await AuthService.instance.getStoredUser();
       if (cached != null) {
         return {
@@ -84,10 +82,7 @@ class AccountService {
           'offline': true,
         };
       }
-      return {
-        'success': false,
-        'message': 'Unable to connect to the server. Please try again.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -118,11 +113,8 @@ class AccountService {
           .timeout(_timeout);
 
       return await _handleUserResponse(response);
-    } catch (_) {
-      return {
-        'success': false,
-        'message': 'Unable to connect to the server. Please try again.',
-      };
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -149,19 +141,19 @@ class AccountService {
           )
           .timeout(_timeout);
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return {
-        'success': body['success'] == true,
-        'message': body['message'] ??
-            (body['success'] == true
-                ? 'Password changed successfully.'
-                : 'Could not change your password. Please try again.'),
-      };
-    } catch (_) {
-      return {
-        'success': false,
-        'message': 'Unable to connect to the server. Please try again.',
-      };
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] == true) {
+        return {
+          'success': true,
+          'message': ApiErrorHelper.sanitizeSuccessMessage(
+            body['message'],
+            'Password changed successfully.',
+          ),
+        };
+      }
+      return body;
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

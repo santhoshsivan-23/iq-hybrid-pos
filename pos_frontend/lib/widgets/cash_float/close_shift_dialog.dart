@@ -8,6 +8,7 @@ import '../../services/receipt_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
+import '../api_error_toaster.dart';
 import '../custom_numeric_keypad.dart';
 import 'register_closed_dialog.dart';
 
@@ -280,8 +281,9 @@ class _CloseShiftDialogState extends State<CloseShiftDialog> {
       if (res['has_uncompleted_orders'] == true && blockedSummary is UncompletedOrdersSummary) {
         await _showUncompletedOrdersBlockingDialog(blockedSummary);
       } else {
+        final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
-          _error = res['message']?.toString() ?? 'Failed to close shift.';
+          _error = isStd ? null : (res['message']?.toString() ?? 'Failed to close shift.');
         });
       }
     }

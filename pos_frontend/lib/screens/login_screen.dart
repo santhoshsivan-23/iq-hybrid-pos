@@ -6,6 +6,8 @@ import '../models/user_model.dart';
 import '../services/auth_service.dart';
 import '../services/business_module_service.dart';
 import '../services/session.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/license_expired_dialog.dart';
 import '../widgets/primary_button.dart';
@@ -213,11 +215,27 @@ class _LoginScreenState extends State<LoginScreen>
           );
           return;
         }
-        setState(() => _errorMessage = result['message'] as String?);
+        if (ApiErrorToaster.showIfStandardFailure(context, result: result)) {
+          setState(() => _errorMessage = null);
+        } else {
+          setState(
+            () => _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+              result['message']?.toString(),
+            ),
+          );
+        }
         return;
 
       default:
-        setState(() => _errorMessage = result['message'] as String?);
+        if (ApiErrorToaster.showIfStandardFailure(context, result: result)) {
+          setState(() => _errorMessage = null);
+        } else {
+          setState(
+            () => _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+              result['message']?.toString(),
+            ),
+          );
+        }
     }
   }
 

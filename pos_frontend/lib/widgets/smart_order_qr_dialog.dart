@@ -9,6 +9,8 @@ import '../constants/app_constants.dart';
 import '../services/business_module_service.dart';
 import '../services/printer_service.dart';
 import '../services/receipt_service.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 
 // ═════════════════════════════════════════════════════════════════════════════
 // QR CODE CANVAS PAINTER & WIDGET (Instant zero-dependency offline rendering)
@@ -339,8 +341,18 @@ class _SmartOrderQrDialogState extends State<SmartOrderQrDialog> {
                     resolvedApiUrl.isEmpty);
 
             if (dynamicMissing) {
-              final errMsg = data?['message']?.toString() ??
-                  'Unable to generate Dynamic QR token. Please check connection and retry.';
+              final errMsg = ApiErrorHelper.sanitizeFailureMessage(
+                data?['message']?.toString(),
+                isConnectivityError: snapshot.hasError || data == null,
+              );
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) {
+                  ApiErrorToaster.showIfStandardFailure(
+                    context,
+                    message: errMsg,
+                  );
+                }
+              });
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [

@@ -11,6 +11,8 @@ import '../services/report_service.dart';
 import '../services/settings_service.dart';
 import '../services/today_report_background_service.dart';
 import '../services/today_report_storage.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/thermal_receipt_preview.dart';
 import '../widgets/today_report_notification_banner.dart';
@@ -465,11 +467,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
         _todaysSummary = Map<String, dynamic>.from(res['summary'] as Map);
       });
     } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isLoading = false;
         _todaysSummary = null;
-        _errorMessage =
-            res['message']?.toString() ?? "Failed to load Today's Report.";
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
       });
     }
   }
@@ -505,12 +509,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
         _productSummary = sum;
       });
     } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isLoading = false;
         _productCategories = const [];
         _productSummary = const {};
-        _errorMessage =
-            res['message']?.toString() ?? 'Failed to load Product Report.';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
       });
     }
   }
@@ -547,12 +553,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
         _hourlySummary = sum;
       });
     } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isLoading = false;
         _hourlyRows = const [];
         _hourlySummary = const {};
-        _errorMessage =
-            res['message']?.toString() ?? 'Failed to load Hourly Report.';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
       });
     }
   }
@@ -588,12 +596,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
         _categorySummary = sum;
       });
     } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isLoading = false;
         _categoryCategories = const [];
         _categorySummary = const {};
-        _errorMessage =
-            res['message']?.toString() ?? 'Failed to load Category Report.';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
       });
     }
   }
@@ -1456,7 +1466,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                bg.errorMessage ?? "Failed to generate Today's Report in background.",
+                ApiErrorHelper.sanitizeFailureMessage(bg.errorMessage),
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 13.5,

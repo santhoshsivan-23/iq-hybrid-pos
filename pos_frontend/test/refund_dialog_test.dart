@@ -18,6 +18,8 @@ import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 import 'package:flutter_frontend/widgets/app_dropdown.dart';
 import 'package:flutter_frontend/widgets/receipt_preview_dialog.dart';
 import 'package:flutter_frontend/widgets/refund_dialog.dart';
@@ -580,6 +582,8 @@ void main() {
   });
 
   testWidgets('RefundDialog error state shows dark readable text and Close + Retry buttons', (tester) async {
+    ApiErrorToaster.resetForTest();
+    addTearDown(ApiErrorToaster.resetForTest);
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() {
@@ -614,7 +618,11 @@ void main() {
     await tester.tap(find.text('Open Refund'));
     await tester.pumpAndSettle();
 
-    final errFinder = find.text('Order cannot be loaded right now.');
+    expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+    final errFinder = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.text(ApiErrorHelper.standardErrorMessage),
+    );
     expect(errFinder, findsOneWidget);
     final errWidget = tester.widget<Text>(errFinder);
     expect(errWidget.style?.color, equals(AppConstants.posTextDark));

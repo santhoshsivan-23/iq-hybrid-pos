@@ -7,6 +7,8 @@ import '../constants/app_constants.dart';
 import '../services/settings_service.dart';
 import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
+import 'api_error_toaster.dart';
 
 // ══════════════════════════════════════════════════════
 //  REFRESH / SYNC BUTTON
@@ -82,41 +84,40 @@ class _RefreshProductsButtonState extends State<RefreshProductsButton>
       final ok = productOk && settingsOk;
 
       if (!mounted) return;
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? 'Products and settings updated.'
-                : (!productOk
-                    ? (catalog.lastError ??
-                        'Unable to refresh products. Please try again.')
-                    : (settingsRes['message'] as String? ??
-                        'Unable to refresh settings. Please try again.')),
-            style: GoogleFonts.inter(color: Colors.white),
+      if (ok) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Products and settings updated.',
+              style: GoogleFonts.inter(color: Colors.white),
+            ),
+            backgroundColor: AppConstants.posGreenDark,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            margin: const EdgeInsets.all(16),
+            duration: const Duration(seconds: 2),
           ),
-          backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          margin: const EdgeInsets.all(16),
-          duration: Duration(seconds: ok ? 2 : 4),
-        ),
-      );
+        );
+      } else {
+        final shown = !productOk
+            ? ApiErrorToaster.showIfStandardFailure(
+                context,
+                message: catalog.lastError,
+              )
+            : ApiErrorToaster.showIfStandardFailure(
+                context,
+                result: settingsRes,
+              );
+        if (!shown) {
+          ApiErrorToaster.show(context);
+        }
+      }
     } catch (e) {
       if (!mounted) return;
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Unable to refresh: $e',
-            style: GoogleFonts.inter(color: Colors.white),
-          ),
-          backgroundColor: AppConstants.posRed,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          margin: const EdgeInsets.all(16),
-          duration: const Duration(seconds: 4),
-        ),
+      ApiErrorToaster.showIfStandardFailure(
+        context,
+        result: ApiErrorHelper.fromException(e),
       );
     } finally {
       _spin.stop();

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -6,6 +5,7 @@ import 'package:http_parser/http_parser.dart';
 import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 class ReportEmailResult {
@@ -143,26 +143,28 @@ class ReportEmailService {
       final streamed = await client.send(request).timeout(const Duration(seconds: 45));
       final response = await http.Response.fromStream(streamed);
 
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        try {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          final msg = body['message'] as String? ?? 'Report successfully emailed to $resolvedEmail.';
-          return ReportEmailResult.success(msg);
-        } catch (_) {
-          return ReportEmailResult.success('Report successfully emailed to $resolvedEmail.');
-        }
+      final parsed = ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
+      if (response.statusCode >= 200 &&
+          response.statusCode < 300 &&
+          parsed['success'] != false) {
+        final msg = ApiErrorHelper.sanitizeSuccessMessage(
+          parsed['message'],
+          'Report successfully emailed to $resolvedEmail.',
+        );
+        return ReportEmailResult.success(msg);
       } else {
-        String errorMsg = 'Failed to send email (${response.statusCode}).';
-        try {
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          if (body['message'] != null) {
-            errorMsg = body['message'].toString();
-          }
-        } catch (_) {}
-        return ReportEmailResult.failure(errorMsg);
+        return ReportEmailResult.failure(
+          parsed['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+        );
       }
     } catch (e) {
-      return ReportEmailResult.failure('Connection error while sending report email: $e');
+      final errMap = ApiErrorHelper.fromException(e);
+      return ReportEmailResult.failure(
+        errMap['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+      );
     } finally {
       if (httpClient == null) {
         client.close();

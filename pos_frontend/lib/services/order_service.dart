@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../data/order_sqlite.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/kitchen_delta.dart';
 import 'auth_service.dart';
 import 'cash_float_service.dart';
@@ -188,7 +189,7 @@ class OrderService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         final savedOrderId = AppConstants.parseInt(body['order_id'] ?? body['id']);
         // Mark printed before SQLite save and before releasing quickSalePrintToken
@@ -249,10 +250,7 @@ class OrderService {
       }
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     } finally {
       if (quickSalePrintToken != null) {
         ReceiptAutoPrint.instance.endLocalQuickSaleCheckout(quickSalePrintToken);
@@ -294,14 +292,13 @@ class OrderService {
       ];
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders?${qParams.join("&")}');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] != true && !body.containsKey('orders')) {
+        body['orders'] = const <dynamic>[];
+      }
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'orders': [],
-      };
+      return ApiErrorHelper.fromException(e, extra: {'orders': const <dynamic>[]});
     }
   }
 
@@ -317,7 +314,7 @@ class OrderService {
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId$q');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true && body['order'] is Map) {
         final orderMap = Map<String, dynamic>.from(body['order'] as Map);
         await OrderSqlite.instance.saveOrderFromMap(orderMap);
@@ -328,10 +325,7 @@ class OrderService {
       if (cached != null) {
         return {'success': true, 'order': cached};
       }
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -347,13 +341,9 @@ class OrderService {
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refundable$q');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -390,13 +380,9 @@ class OrderService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error processing refund: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -405,13 +391,9 @@ class OrderService {
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refunds');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -421,14 +403,18 @@ class OrderService {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats?business_id=$resolvedBusinessId');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] != true && !body.containsKey('stats')) {
+        body['stats'] = const {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0};
+      }
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'stats': {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0},
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {
+          'stats': const {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0},
+        },
+      );
     }
   }
 
@@ -438,13 +424,9 @@ class OrderService {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled?business_id=$resolvedBusinessId');
       final response = await client.delete(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
-      final body     = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -467,16 +449,13 @@ class OrderService {
       final response = await client
           .delete(uri, headers: headers)
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await OrderSqlite.instance.deleteOrder(orderId);
       }
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -799,16 +778,13 @@ class OrderService {
             }),
           )
           .timeout(const Duration(seconds: 15));
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
       if (body['success'] == true) {
         await OrderSqlite.instance.updateOrderStatus(orderId, newStatus, pax: pax);
       }
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -849,13 +825,13 @@ class OrderService {
       final response = await client
           .get(uri, headers: headers)
           .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] != true && !body.containsKey('tickets')) {
+        body['tickets'] = const <dynamic>[];
+      }
+      return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'tickets': <dynamic>[],
-      };
+      return ApiErrorHelper.fromException(e, extra: {'tickets': const <dynamic>[]});
     }
   }
 
@@ -884,12 +860,9 @@ class OrderService {
             }),
           )
           .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -918,12 +891,9 @@ class OrderService {
             }),
           )
           .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -942,13 +912,13 @@ class OrderService {
       final response = await client
           .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] != true && !body.containsKey('orders')) {
+        body['orders'] = const <dynamic>[];
+      }
+      return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'orders': [],
-      };
+      return ApiErrorHelper.fromException(e, extra: {'orders': const <dynamic>[]});
     }
   }
 
@@ -971,13 +941,13 @@ class OrderService {
       final response = await client
           .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (body['success'] != true && !body.containsKey('orders')) {
+        body['orders'] = const <dynamic>[];
+      }
+      return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Error connecting to server: $e',
-        'orders': [],
-      };
+      return ApiErrorHelper.fromException(e, extra: {'orders': const <dynamic>[]});
     }
   }
 }

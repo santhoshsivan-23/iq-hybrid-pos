@@ -1,9 +1,8 @@
-import 'dart:convert';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// Result of picking and uploading a product image.
@@ -71,8 +70,8 @@ class UploadService {
         // Required so the bytes are available on web and desktop alike.
         withData: true,
       );
-    } catch (e) {
-      return UploadResult.failure('Could not open the file picker: $e');
+    } catch (_) {
+      return const UploadResult.failure('Could not open the file picker.');
     }
 
     if (picked == null || picked.files.isEmpty) {
@@ -159,19 +158,13 @@ class UploadService {
       final streamed = await client.send(request).timeout(const Duration(seconds: 30));
       final response = await http.Response.fromStream(streamed);
 
-      if (response.statusCode != 200) {
-        // The backend explains itself ("larger than 5 MB", "only PNG, JPG…"),
-        // so pass that through — a bare status code tells the user nothing
-        // they can act on.
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (response.statusCode != 200 ||
+          body['success'] != true ||
+          (body['imageUrl'] == null && body['path'] == null)) {
         return UploadResult.failure(
-          _messageFrom(response.body) ??
-              'Upload failed (${response.statusCode}). Please try again.',
+          body['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
-      }
-
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (body['success'] != true || (body['imageUrl'] == null && body['path'] == null)) {
-        return UploadResult.failure(body['message'] as String? ?? 'Upload failed.');
       }
 
       final url = (body['imageUrl'] as String?) ?? (body['path'] as String);
@@ -181,21 +174,10 @@ class UploadService {
         originalName: filename,
       );
     } catch (e) {
-      return UploadResult.failure('Could not reach the server to upload the image.');
+      final errMap = ApiErrorHelper.fromException(e);
+      return UploadResult.failure(
+        errMap['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+      );
     }
-  }
-
-  /// The `message` from an error response, or null when the body is not the
-  /// JSON shape the API uses (a proxy's HTML error page, say).
-  static String? _messageFrom(String body) {
-    try {
-      final decoded = jsonDecode(body);
-      if (decoded is Map && decoded['message'] is String) {
-        return decoded['message'] as String;
-      }
-    } catch (_) {
-      // Not JSON — fall back to the generic message.
-    }
-    return null;
   }
 }

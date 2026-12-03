@@ -5,7 +5,9 @@ import '../models/receipt_model.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/refund_calculator.dart';
+import 'api_error_toaster.dart';
 import 'app_dropdown.dart';
 import 'cash_float/register_closed_dialog.dart';
 
@@ -180,8 +182,11 @@ class _RefundDialogState extends State<RefundDialog> {
         _isLoading = false;
       });
     } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
-        _errorMessage = res['message'] as String? ?? 'Failed to load refundable items.';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
         _isLoading = false;
       });
     }
@@ -375,7 +380,7 @@ class _RefundDialogState extends State<RefundDialog> {
           context,
           customMessage: res['message'] as String?,
         );
-      } else {
+      } else if (!ApiErrorToaster.showIfStandardFailure(context, result: res)) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(res['message'] as String? ?? 'Refund failed. Please try again.'),

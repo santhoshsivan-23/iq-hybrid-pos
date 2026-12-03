@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../services/analytics_service.dart';
 import '../services/report_generation_service.dart';
 import '../services/report_print_service.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/date_range_picker_popup.dart';
 import 'category_analysis_screen.dart';
 import 'product_analysis_screen.dart';
@@ -131,11 +132,15 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
 
       // If database has 0 total orders, automatically offer to seed sample data
       if (stats['total_orders'] == 0 && rawDaily.every((d) => (d['revenue'] as num) == 0)) {
-        await AnalyticsService.instance.seedSampleData();
+        final seedRes = await AnalyticsService.instance.seedSampleData();
+        if (seedRes['success'] != true && mounted) {
+          ApiErrorToaster.showIfStandardFailure(context, result: seedRes);
+        }
         final reFetch = await AnalyticsService.instance.getAnalytics(
           startDate: sStr,
           endDate: eStr,
         );
+        if (!mounted) return;
         if (reFetch['success'] == true) {
           setState(() {
             _stats = reFetch['stats'] as Map<String, dynamic>? ?? {};
@@ -153,6 +158,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
           });
           return;
         }
+        ApiErrorToaster.showIfStandardFailure(context, result: reFetch);
       }
 
       setState(() {
@@ -171,6 +177,7 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       setState(() {
         _isLoading = false;
       });
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
     }
   }
 
@@ -242,7 +249,10 @@ class _AnalyticsDashboardScreenState extends State<AnalyticsDashboardScreen> {
       endDate: _endDate,
     );
     if (!ok && mounted && ReportGenerationService.instance.errorMessage != null) {
-      _showSnack(ReportGenerationService.instance.errorMessage!);
+      final errMsg = ReportGenerationService.instance.errorMessage!;
+      if (!ApiErrorToaster.showIfStandardFailure(context, message: errMsg)) {
+        _showSnack(errMsg);
+      }
     }
   }
 

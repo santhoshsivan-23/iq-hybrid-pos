@@ -6,6 +6,7 @@ import '../constants/app_constants.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
+import '../widgets/api_error_toaster.dart';
 
 // ══════════════════════════════════════════════════════
 //  ODS — ORDER DISPLAY SYSTEM
@@ -295,6 +296,10 @@ class _OdsScreenState extends State<OdsScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content:         Text(message, style: GoogleFonts.inter(color: Colors.white)),

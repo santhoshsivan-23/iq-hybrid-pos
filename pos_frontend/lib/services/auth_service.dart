@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
+import '../utils/api_error_helper.dart';
 import 'business_module_service.dart';
 
 /// Outcome of validating a stored SQLite user's session against the backend API.
@@ -85,13 +86,9 @@ class AuthService {
           )
           .timeout(const Duration(seconds: 20));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Unable to connect to the server. Please try again.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -116,12 +113,9 @@ class AuthService {
           )
           .timeout(const Duration(seconds: 20));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(response);
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Unable to reach the licensing service. Please try again.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -136,12 +130,12 @@ class AuthService {
           .get(uri, headers: AppConstants.apiHeaders)
           .timeout(const Duration(seconds: 20));
 
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return ApiErrorHelper.fromHttpResponse(
+        response,
+        requireSuccessFlag: false,
+      );
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Unable to reach the licensing service. Please try again.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -166,7 +160,7 @@ class AuthService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true &&
           body['token'] is String &&
@@ -183,10 +177,7 @@ class AuthService {
 
       return body;
     } catch (e) {
-      return {
-        'success': false,
-        'message': 'Unable to connect to the server. Please try again.',
-      };
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -331,14 +322,15 @@ class AuthService {
 
       return SessionValidationResult(
         isNetworkError: true,
-        message: body['message']?.toString() ??
-            'Unable to verify account right now. Please try again.',
+        message: ApiErrorHelper.sanitizeFailureMessage(
+          body['message']?.toString(),
+          statusCode: response.statusCode,
+        ),
       );
     } catch (_) {
       return const SessionValidationResult(
         isNetworkError: true,
-        message:
-            'Unable to connect to the server to validate this account. Please check your connection.',
+        message: ApiErrorHelper.standardErrorMessage,
       );
     }
   }

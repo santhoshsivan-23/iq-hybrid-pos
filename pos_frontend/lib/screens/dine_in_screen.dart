@@ -25,9 +25,11 @@ import '../services/settings_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../utils/order_pricing.dart';
+import '../widgets/api_error_toaster.dart';
 import '../utils/order_void_helper.dart';
 
 import '../widgets/cart_line_total.dart';
@@ -481,25 +483,32 @@ class _DineInScreenState extends State<DineInScreen>
     final floorState = FloorPlanState.instance;
     if (floorState.isRefreshing) return;
 
-    final messenger = ScaffoldMessenger.of(context);
     final ok = await floorState.refresh();
     if (!mounted) return;
 
+    if (!ok) {
+      if (!ApiErrorToaster.showIfStandardFailure(
+        context,
+        result: floorState.lastErrorResult,
+      )) {
+        ApiErrorToaster.show(context);
+      }
+      return;
+    }
+
+    final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          ok
-              ? 'Floor plan and tables updated.'
-              : floorState.lastError ??
-                    'Unable to refresh floor plan. Please try again.',
+          'Floor plan and tables updated.',
           style: GoogleFonts.inter(color: Colors.white),
         ),
-        backgroundColor: ok ? AppConstants.posGreenDark : AppConstants.posRed,
+        backgroundColor: AppConstants.posGreenDark,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         margin: const EdgeInsets.all(16),
-        duration: Duration(seconds: ok ? 2 : 4),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -1960,6 +1969,10 @@ class _DineInScreenState extends State<DineInScreen>
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message, style: GoogleFonts.inter(color: Colors.white)),
@@ -2231,7 +2244,8 @@ class _DineInScreenState extends State<DineInScreen>
         } else {
           return {
             'success': false,
-            'message': 'Something went wrong. Please try again.',
+            'isStandardError': true,
+            'message': ApiErrorHelper.standardErrorMessage,
           };
         }
       },
@@ -2468,7 +2482,9 @@ class _DineInScreenState extends State<DineInScreen>
           );
 
           if (saveRes['success'] != true) {
-            throw Exception(saveRes['message'] ?? 'Failed to save the order');
+            throw Exception(
+              saveRes['message'] ?? ApiErrorHelper.standardErrorMessage,
+            );
           }
 
           cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;

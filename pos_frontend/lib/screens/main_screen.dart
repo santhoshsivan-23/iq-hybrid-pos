@@ -13,6 +13,7 @@ import '../services/cash_float_service.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../services/today_report_background_service.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/app_header.dart';
 import '../widgets/cash_float/close_shift_dialog.dart';
 import '../widgets/cash_float/drawer_status_pill.dart';
@@ -206,33 +207,7 @@ class _MainScreenState extends State<MainScreen> {
     if (!mounted) return;
 
     if (!result.requestSucceeded) {
-      final msg = result.isOffline
-          ? 'No Internet Connection. Please check your network connection.'
-          : 'Something went wrong. Please try again.';
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              Icon(
-                result.isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  msg,
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: result.isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ),
-      );
+      ApiErrorToaster.show(context, isOffline: result.isOffline);
       return;
     }
 

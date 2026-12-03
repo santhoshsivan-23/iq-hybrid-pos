@@ -5,7 +5,9 @@ import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import 'api_error_toaster.dart';
 import 'product_sync_required_dialog.dart';
 
 /// Result returned by [PaymentMethodSelectionDialog].
@@ -228,16 +230,19 @@ class _PaymentMethodSelectionDialogState
           actionTitle: 'Complete Order',
         );
       } else {
+        ApiErrorToaster.show(context);
         setState(() {
           _isUpdating = false;
-          _errorMessage = 'Failed to update product. Please check your connection and try again.';
+          _errorMessage = ApiErrorHelper.standardErrorMessage;
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isUpdating = false;
-        _errorMessage = 'Error updating product: $e';
+        _errorMessage = err['message']?.toString();
       });
     }
   }
@@ -370,22 +375,21 @@ class _PaymentMethodSelectionDialogState
         final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');
-        final isOffline = msg.toLowerCase().contains('socketexception') ||
-            msg.toLowerCase().contains('failed host lookup') ||
-            msg.toLowerCase().contains('connection refused') ||
-            msg.toLowerCase().contains('network is unreachable') ||
-            msg.toLowerCase().contains('timeout') ||
-            msg.toLowerCase().contains('clientexception');
+        final sanitized = isSync
+            ? msg
+            : ApiErrorHelper.sanitizeFailureMessage(msg);
+        if (!isSync) {
+          ApiErrorToaster.showIfStandardFailure(
+            context,
+            message: sanitized,
+          );
+        }
         setState(() {
           _methods = const [];
           _selectedName = null;
           _isLoading = false;
           _isSyncRequired = isSync;
-          _errorMessage = isSync
-              ? msg
-              : (isOffline
-                  ? 'Internet connection is unavailable.'
-                  : 'Something went wrong. Please try again.');
+          _errorMessage = sanitized;
         });
         return;
       }
@@ -429,20 +433,14 @@ class _PaymentMethodSelectionDialogState
       if (!mounted) return;
       _applyMethods(list);
     } else {
-      final msg = res['message']?.toString() ?? '';
-      final isOffline = msg.toLowerCase().contains('socketexception') ||
-          msg.toLowerCase().contains('failed host lookup') ||
-          msg.toLowerCase().contains('connection refused') ||
-          msg.toLowerCase().contains('network is unreachable') ||
-          msg.toLowerCase().contains('timeout') ||
-          msg.toLowerCase().contains('clientexception');
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _methods = const [];
         _selectedName = null;
         _isLoading = false;
-        _errorMessage = isOffline
-            ? 'Internet connection is unavailable.'
-            : 'Something went wrong. Please try again.';
+        _errorMessage = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
       });
     }
   }
@@ -1055,7 +1053,7 @@ class _PaymentMethodSelectionDialogState
     }
 
     if (_errorMessage != null) {
-      final isOffline = _errorMessage == 'Internet connection is unavailable.';
+      final isOffline = ApiErrorHelper.shouldShowStandardError(_errorMessage);
       return Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(

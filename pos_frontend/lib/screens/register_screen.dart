@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/auth_service.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/custom_text_field.dart';
 import '../widgets/primary_button.dart';
 import 'registration_pending_screen.dart';
@@ -132,7 +133,11 @@ class _RegisterScreenState extends State<RegisterScreen>
         ),
       );
     } else {
-      setState(() => _errorMessage = result['message'] as String?);
+      if (ApiErrorToaster.showIfStandardFailure(context, result: result)) {
+        setState(() => _errorMessage = null);
+      } else {
+        setState(() => _errorMessage = result['message'] as String?);
+      }
     }
   }
 

@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/terminal_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// Fetches the business's terminals and remembers which one this device is.
@@ -76,7 +77,7 @@ class TerminalService {
         headers: headers,
       ).timeout(const Duration(seconds: 15));
 
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(response);
 
       if (body['success'] == true) {
         final raw = body['terminals'] as List<dynamic>? ?? [];
@@ -96,8 +97,7 @@ class TerminalService {
       }
 
       return {
-        'success': false,
-        'message': body['message'] ?? 'Could not load terminals.',
+        ...body,
         'terminals': <TerminalModel>[],
       };
     } catch (e) {
@@ -106,11 +106,10 @@ class TerminalService {
       if (_current != null) {
         localTerminals.add(_current!);
       }
-      return {
-        'success': false,
-        'message': 'Unable to reach the server. Check your connection.',
-        'terminals': localTerminals,
-      };
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {'terminals': localTerminals},
+      );
     }
   }
 

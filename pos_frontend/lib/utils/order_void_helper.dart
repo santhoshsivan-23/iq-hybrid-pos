@@ -9,6 +9,7 @@ import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../services/settings_service.dart';
 import '../state/floor_plan_state.dart';
+import 'api_error_helper.dart';
 
 /// Display summary for a previously voided kitchen item shown inside the
 /// Void Order confirmation dialog.
@@ -501,10 +502,7 @@ class OrderVoidHelper {
       } catch (e) {
         debugPrint('OrderVoid: Error deleting order #$orderId on void: $e');
         if (abortIfDeleteFails) {
-          return {
-            'success': false,
-            'message': 'Error connecting to server: $e',
-          };
+          return ApiErrorHelper.fromException(e);
         }
       }
     }

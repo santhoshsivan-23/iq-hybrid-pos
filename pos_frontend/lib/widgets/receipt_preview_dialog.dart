@@ -12,8 +12,10 @@ import '../services/print_gate.dart';
 import '../services/printer_service.dart';
 import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
 import '../utils/refund_calculator.dart';
+import 'api_error_toaster.dart';
 
 // `formatCurrency` now lives in utils/currency.dart so the cart can share it;
 // re-exported here because callers already import it from this file.
@@ -153,9 +155,12 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       _run();
     } catch (err) {
       if (!mounted) return;
+      final raw = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      final sanitized = ApiErrorHelper.sanitizeFailureMessage(raw);
+      ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
       setState(() {
         _isLoadingReceipt = false;
-        _receiptError = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        _receiptError = sanitized;
       });
     }
   }

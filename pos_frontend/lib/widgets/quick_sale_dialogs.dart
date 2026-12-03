@@ -4,7 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import 'api_error_toaster.dart';
 import 'product_sync_required_dialog.dart';
 
 /// Shows the Quick Sale Place Order popup immediately with a loading indicator.
@@ -80,16 +82,19 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
           actionTitle: 'Place Order',
         );
       } else {
+        ApiErrorToaster.show(context);
         setState(() {
           _isUpdating = false;
-          _errorMessage = 'Failed to update product. Please check your connection and try again.';
+          _errorMessage = ApiErrorHelper.standardErrorMessage;
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isUpdating = false;
-        _errorMessage = 'Error updating product: $e';
+        _errorMessage = err['message']?.toString();
       });
     }
   }
@@ -122,20 +127,16 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
       final msg = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       final isSync = msg.toLowerCase().contains('out of sync') ||
           msg.toLowerCase().contains('updated in the admin panel');
-      final isOffline = msg.toLowerCase().contains('socketexception') ||
-          msg.toLowerCase().contains('failed host lookup') ||
-          msg.toLowerCase().contains('connection refused') ||
-          msg.toLowerCase().contains('network is unreachable') ||
-          msg.toLowerCase().contains('timeout') ||
-          msg.toLowerCase().contains('clientexception');
+      final sanitized = isSync
+          ? msg
+          : ApiErrorHelper.sanitizeFailureMessage(msg);
+      if (!isSync) {
+        ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
+      }
       setState(() {
         _isLoading = false;
         _isSyncRequired = isSync;
-        _errorMessage = isSync
-            ? msg
-            : (isOffline
-                ? 'Internet connection is unavailable.'
-                : 'Something went wrong. Please try again.');
+        _errorMessage = sanitized;
       });
     }
   }
@@ -176,7 +177,7 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
     }
 
     if (_errorMessage != null) {
-      final isOffline = _errorMessage == 'Internet connection is unavailable.';
+      final isStandard = ApiErrorHelper.shouldShowStandardError(_errorMessage);
       return Padding(
         padding: const EdgeInsets.all(22),
         child: Column(
@@ -188,23 +189,23 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: isOffline ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
+                    color: isStandard ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Icon(
-                    isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
-                    color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                    isStandard ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                    color: isStandard ? const Color(0xFFD97706) : AppConstants.posRed,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    isOffline ? 'Connection Error' : 'Place Order',
+                    isStandard ? 'Connection Error' : 'Place Order',
                     style: GoogleFonts.inter(
                       fontWeight: FontWeight.w700,
                       fontSize: 16,
-                      color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                      color: isStandard ? const Color(0xFFD97706) : AppConstants.posRed,
                     ),
                   ),
                 ),
@@ -216,19 +217,19 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: isOffline ? const Color(0xFF92400E) : AppConstants.posRed,
+                color: isStandard ? const Color(0xFF92400E) : AppConstants.posRed,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              isOffline
-                  ? 'Please check your network connection and try again.'
-                  : 'Could not proceed with placing order. Tap Retry to try again.',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: AppConstants.posTextMedium,
+            if (!isStandard) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Could not proceed with placing order. Tap Retry to try again.',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -529,16 +530,19 @@ class _QuickSalePendingOrderDialogState
         });
         await _runPendingSave();
       } else {
+        ApiErrorToaster.show(context);
         setState(() {
           _isUpdating = false;
-          _errorMessage = 'Failed to update product. Please check your connection and try again.';
+          _errorMessage = ApiErrorHelper.standardErrorMessage;
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isUpdating = false;
-        _errorMessage = 'Error updating product: $e';
+        _errorMessage = err['message']?.toString();
       });
     }
   }
@@ -575,20 +579,16 @@ class _QuickSalePendingOrderDialogState
         final msg = res['message']?.toString() ?? '';
         final isSync = msg.toLowerCase().contains('out of sync') ||
             msg.toLowerCase().contains('updated in the admin panel');
-        final isOffline = msg.toLowerCase().contains('socketexception') ||
-            msg.toLowerCase().contains('failed host lookup') ||
-            msg.toLowerCase().contains('connection refused') ||
-            msg.toLowerCase().contains('network is unreachable') ||
-            msg.toLowerCase().contains('timeout') ||
-            msg.toLowerCase().contains('clientexception');
+        final sanitized = isSync
+            ? msg
+            : ApiErrorHelper.sanitizeFailureMessage(msg);
+        if (!isSync) {
+          ApiErrorToaster.showIfStandardFailure(context, result: res);
+        }
         setState(() {
           _isLoading = false;
           _isSyncRequired = isSync;
-          _errorMessage = isSync
-              ? msg
-              : (isOffline
-                  ? 'Internet connection is unavailable.'
-                  : (msg.isNotEmpty ? msg : 'Something went wrong. Please try again.'));
+          _errorMessage = sanitized;
         });
       }
     } on ProductSyncRequiredException catch (e) {
@@ -605,20 +605,16 @@ class _QuickSalePendingOrderDialogState
       final msg = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       final isSync = msg.toLowerCase().contains('out of sync') ||
           msg.toLowerCase().contains('updated in the admin panel');
-      final isOffline = msg.toLowerCase().contains('socketexception') ||
-          msg.toLowerCase().contains('failed host lookup') ||
-          msg.toLowerCase().contains('connection refused') ||
-          msg.toLowerCase().contains('network is unreachable') ||
-          msg.toLowerCase().contains('timeout') ||
-          msg.toLowerCase().contains('clientexception');
+      final sanitized = isSync
+          ? msg
+          : ApiErrorHelper.sanitizeFailureMessage(msg);
+      if (!isSync) {
+        ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
+      }
       setState(() {
         _isLoading = false;
         _isSyncRequired = isSync;
-        _errorMessage = isSync
-            ? msg
-            : (isOffline
-                ? 'Internet connection is unavailable.'
-                : 'Something went wrong. Please try again.');
+        _errorMessage = sanitized;
       });
     }
   }
@@ -658,7 +654,7 @@ class _QuickSalePendingOrderDialogState
     }
 
     if (_errorMessage != null) {
-      final isOffline = _errorMessage == 'Internet connection is unavailable.';
+      final isStandard = ApiErrorHelper.shouldShowStandardError(_errorMessage);
       return Padding(
         padding: const EdgeInsets.all(22),
         child: Column(
@@ -670,23 +666,23 @@ class _QuickSalePendingOrderDialogState
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: isOffline ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
+                    color: isStandard ? const Color(0xFFFEF3C7) : AppConstants.posRedLight,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Icon(
-                    isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
-                    color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                    isStandard ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+                    color: isStandard ? const Color(0xFFD97706) : AppConstants.posRed,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    isOffline ? 'Connection Error' : 'Pending Order Error',
+                    isStandard ? 'Connection Error' : 'Pending Order Error',
                     style: GoogleFonts.inter(
                       fontWeight: FontWeight.w700,
                       fontSize: 16,
-                      color: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
+                      color: isStandard ? const Color(0xFFD97706) : AppConstants.posRed,
                     ),
                   ),
                 ),
@@ -698,19 +694,19 @@ class _QuickSalePendingOrderDialogState
               style: GoogleFonts.inter(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: isOffline ? const Color(0xFF92400E) : AppConstants.posRed,
+                color: isStandard ? const Color(0xFF92400E) : AppConstants.posRed,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              isOffline
-                  ? 'Please check your network connection and try again.'
-                  : 'Could not save order as pending. Tap Retry to try again.',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: AppConstants.posTextMedium,
+            if (!isStandard) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Could not save order as pending. Tap Retry to try again.',
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  color: AppConstants.posTextMedium,
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,

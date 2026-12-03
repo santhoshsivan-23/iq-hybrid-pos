@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import 'api_error_toaster.dart';
 
 /// Shows the Order Completed popup immediately while completion API request processes.
 ///
@@ -96,16 +98,23 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
                   : widget.initialPaidTotal);
         });
       } else {
+        final msg = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
+        ApiErrorToaster.showIfStandardFailure(context, message: msg);
         setState(() {
           _isLoading = false;
-          _errorMessage = res['message']?.toString() ?? 'Failed to complete order.';
+          _errorMessage = msg;
         });
       }
     } catch (err) {
       if (!mounted) return;
+      final raw = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      final msg = ApiErrorHelper.sanitizeFailureMessage(raw);
+      ApiErrorToaster.showIfStandardFailure(context, message: msg);
       setState(() {
         _isLoading = false;
-        _errorMessage = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        _errorMessage = msg;
       });
     }
   }

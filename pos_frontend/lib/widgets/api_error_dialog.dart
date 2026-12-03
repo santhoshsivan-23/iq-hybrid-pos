@@ -3,9 +3,11 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../utils/api_error_helper.dart';
+import 'api_error_toaster.dart';
 
-/// Displays a consistent, user-friendly modal popup for connectivity and API
-/// errors across Settings, Category Management, and Product Inventory screens.
+/// Displays standardized API/connectivity errors via the left-side sliding
+/// [ApiErrorToaster], while keeping non-technical 4xx business/validation
+/// messages intact when surfaced explicitly.
 Future<void> showApiErrorDialog(
   BuildContext context, {
   required ApiErrorKind kind,
@@ -15,35 +17,62 @@ Future<void> showApiErrorDialog(
   if (!context.mounted) return Future.value();
 
   final isOffline = kind == ApiErrorKind.offline;
-  final resolvedTitle = title ??
-      (isOffline
-          ? ApiErrorHelper.internetUnavailableTitle
-          : ApiErrorHelper.somethingWentWrongTitle);
-  final resolvedMessage = message ??
-      (isOffline
-          ? ApiErrorHelper.internetUnavailableMessage
-          : ApiErrorHelper.somethingWentWrongMessage);
+  final trimmed = message?.trim() ?? '';
+
+  if (isOffline ||
+      trimmed.isEmpty ||
+      ApiErrorHelper.shouldShowStandardError(trimmed)) {
+    ApiErrorToaster.show(
+      context,
+      message: ApiErrorHelper.standardErrorMessage,
+      isOffline: isOffline,
+    );
+    return Future.value();
+  }
 
   return showDialog<void>(
     context: context,
     barrierDismissible: true,
     builder: (ctx) => _ApiErrorDialog(
-      isOffline: isOffline,
-      title: resolvedTitle,
-      message: resolvedMessage,
+      isOffline: false,
+      title: title ?? ApiErrorHelper.somethingWentWrongTitle,
+      message: trimmed,
     ),
   );
 }
 
-/// Classifies [result] using [ApiErrorHelper] and displays the appropriate
-/// user-friendly error popup without exposing raw `ClientException` or
-/// technical API error details.
+/// Classifies [result] using [ApiErrorHelper].
+///
+/// - For connectivity failures, timeouts, 5xx errors, or backend standardized
+///   errors (`Something went wrong. Please check the internet connection and try again.`),
+///   displays the left-side sliding [ApiErrorToaster].
+/// - For intentional 4xx domain/validation errors, displays the backend's
+///   validation message cleanly.
 Future<void> showApiErrorPopupFromResult(
   BuildContext context,
   Map<String, dynamic> result,
 ) {
-  final kind = ApiErrorHelper.classifyResult(result);
-  return showApiErrorDialog(context, kind: kind);
+  if (!context.mounted) return Future.value();
+
+  if (ApiErrorToaster.showIfStandardFailure(context, result: result)) {
+    return Future.value();
+  }
+
+  final msg = result['message']?.toString().trim() ?? '';
+  if (msg.isEmpty) {
+    ApiErrorToaster.show(context);
+    return Future.value();
+  }
+
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => _ApiErrorDialog(
+      isOffline: false,
+      title: ApiErrorHelper.somethingWentWrongTitle,
+      message: msg,
+    ),
+  );
 }
 
 class _ApiErrorDialog extends StatelessWidget {

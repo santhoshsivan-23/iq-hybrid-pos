@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/account_service.dart';
 import '../widgets/account_form.dart';
+import '../widgets/api_error_toaster.dart';
 
 /// Standalone Change Password screen, pushed from the Account page.
 ///
@@ -84,8 +85,10 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
         _currentCtrl.clear();
         _newCtrl.clear();
         _confirmCtrl.clear();
+      } else if (ApiErrorToaster.showIfStandardFailure(context, result: result)) {
+        _error = null;
       } else {
-        _error = result['message'] as String;
+        _error = result['message']?.toString();
       }
     });
   }

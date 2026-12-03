@@ -7,8 +7,10 @@ import '../constants/app_constants.dart';
 import '../models/coupon_model.dart';
 import '../models/tax_model.dart';
 import '../services/coupon_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
 import '../utils/order_pricing.dart';
+import 'api_error_toaster.dart';
 
 /// Displays a clear modal popup whenever a coupon cannot be applied or is
 /// invalidated by cart / discount edits.
@@ -378,12 +380,15 @@ class _ApplyCouponDialogState extends State<ApplyCouponDialog> {
     });
     final res = await CouponService.instance.fetchAvailableCoupons();
     if (!mounted) return;
+    if (!res.success) {
+      ApiErrorToaster.showIfStandardFailure(context, message: res.message);
+    }
     setState(() {
       _isLoadingList = false;
       if (res.success) {
         _availableCoupons = res.coupons;
       } else {
-        _loadError = res.message ?? 'Could not load available coupons.';
+        _loadError = ApiErrorHelper.sanitizeFailureMessage(res.message);
       }
     });
   }
@@ -538,11 +543,16 @@ class _ApplyCouponDialogState extends State<ApplyCouponDialog> {
         });
       }
     } else {
-      await showCouponValidationPopup(
-        popupContext.mounted ? popupContext : context,
-        title: serverRes.title,
+      if (!ApiErrorToaster.showIfStandardFailure(
+        context,
         message: serverRes.message,
-      );
+      )) {
+        await showCouponValidationPopup(
+          popupContext.mounted ? popupContext : context,
+          title: serverRes.title,
+          message: serverRes.message,
+        );
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:flutter_frontend/services/upload_service.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
 import 'package:flutter_frontend/widgets/image_upload_field.dart';
 
 /// Multipart requests only reach a MockClient's handler as a finalized
@@ -144,7 +145,7 @@ void main() {
       final result = await UploadService.instance.uploadBytes(_jpeg, 'x.jpg');
 
       expect(result.isSuccess, isFalse);
-      expect(result.error, contains('500'));
+      expect(result.error, ApiErrorHelper.standardErrorMessage);
     });
   });
 

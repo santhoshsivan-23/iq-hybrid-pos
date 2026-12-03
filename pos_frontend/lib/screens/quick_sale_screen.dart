@@ -28,6 +28,8 @@ import '../services/product_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../models/receipt_model.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/receipt_preview_dialog.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
@@ -261,6 +263,10 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -2325,7 +2331,9 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         );
 
         if (res['success'] != true) {
-          throw Exception(res['message'] ?? 'Failed to place order');
+          throw Exception(
+            res['message'] ?? ApiErrorHelper.standardErrorMessage,
+          );
         }
 
         final orderNum = res['order_number'] as String? ?? 'ORD-0000';

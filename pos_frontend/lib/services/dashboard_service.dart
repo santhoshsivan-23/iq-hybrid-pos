@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/dashboard_model.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// Raised when a dashboard endpoint is unreachable or answers with an error.
@@ -50,23 +50,15 @@ class DashboardService {
     try {
       final headers = await AuthService.instance.getAuthHeaders();
       response = await client.get(uri, headers: headers).timeout(_timeout);
-    } catch (e) {
-      throw DashboardException('Could not reach the server. Check your connection.');
-    }
-
-    if (response.statusCode != 200) {
-      throw DashboardException('Server error (${response.statusCode}). Please try again.');
-    }
-
-    late final Map<String, dynamic> body;
-    try {
-      body = jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {
-      throw const DashboardException('Received an unexpected response from the server.');
+      throw const DashboardException(ApiErrorHelper.standardErrorMessage);
     }
 
-    if (body['success'] != true) {
-      throw DashboardException(body['message'] as String? ?? 'Request failed.');
+    final body = ApiErrorHelper.fromHttpResponse(response);
+    if (response.statusCode != 200 || body['success'] != true) {
+      throw DashboardException(
+        body['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
+      );
     }
 
     return body;

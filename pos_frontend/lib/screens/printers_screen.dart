@@ -16,6 +16,7 @@ import '../printing/esc_pos.dart';
 import '../printing/inbuilt_printer.dart';
 import '../services/auth_service.dart';
 import '../services/printer_service.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/label_logo_dialog.dart';
 
@@ -257,30 +258,22 @@ class _PrintersScreenState extends State<PrintersScreen> {
     setState(() => _isSyncingPrinters = true);
     try {
       final res = await PrinterService.instance.syncLanPrintersWithServer();
-      if (!mounted) return;
-      await _loadPrinters();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            res.success
-                ? 'LAN printer settings synchronized successfully.'
-                : 'Sync failed: ${res.error ?? 'Unknown error'}',
+      if (res.success) {
+        await _loadPrinters();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('LAN printer settings synchronized successfully.'),
+            backgroundColor: AppConstants.posGreenDark,
+            duration: Duration(seconds: 2),
           ),
-          backgroundColor:
-              res.success ? AppConstants.posGreenDark : Colors.red.shade700,
-          duration: const Duration(seconds: 2),
-        ),
-      );
-    } catch (e) {
+        );
+      } else {
+        ApiErrorToaster.show(context);
+      }
+    } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Sync failed: $e'),
-          backgroundColor: Colors.red.shade700,
-          duration: const Duration(seconds: 2),
-        ),
-      );
+      ApiErrorToaster.show(context);
     } finally {
       if (mounted) {
         setState(() => _isSyncingPrinters = false);

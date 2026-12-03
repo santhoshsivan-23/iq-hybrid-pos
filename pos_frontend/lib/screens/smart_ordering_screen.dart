@@ -16,6 +16,8 @@ import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/product_sync_required_dialog.dart';
@@ -169,16 +171,21 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
           _ongoingError = null;
         });
       } else {
+        ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
           _isLoadingOngoing = false;
-          _ongoingError = res['message']?.toString() ?? 'Failed to load ongoing smart orders.';
+          _ongoingError = ApiErrorHelper.sanitizeFailureMessage(
+            res['message']?.toString(),
+          );
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isLoadingOngoing = false;
-        _ongoingError = 'Error connecting to server: $e';
+        _ongoingError = err['message']?.toString();
       });
     }
   }
@@ -382,16 +389,21 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
           _completedError = null;
         });
       } else {
+        ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
           _isLoadingCompleted = false;
-          _completedError = res['message']?.toString() ?? 'Failed to load completed smart orders.';
+          _completedError = ApiErrorHelper.sanitizeFailureMessage(
+            res['message']?.toString(),
+          );
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isLoadingCompleted = false;
-        _completedError = 'Error connecting to server: $e';
+        _completedError = err['message']?.toString();
       });
     }
   }
@@ -428,6 +440,10 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message, style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w600)),

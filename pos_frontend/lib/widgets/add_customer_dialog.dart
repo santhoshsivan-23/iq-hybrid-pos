@@ -6,6 +6,8 @@ import '../constants/app_constants.dart';
 import '../services/business_module_service.dart';
 import '../services/customer_service.dart';
 import '../services/settings_service.dart';
+import '../utils/api_error_helper.dart';
+import 'api_error_toaster.dart';
 import 'smart_order_qr_dialog.dart';
 
 /// Available tabs in the customer dialog
@@ -193,6 +195,17 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
           _foundCustomer = cust;
           _searchFoundNameController.text = cust['name']?.toString() ?? 'Customer';
         });
+      } else if (res['success'] != true) {
+        final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
+        setState(() {
+          _isSearching = false;
+          _hasSearched = false;
+          _customerFound = false;
+          _foundCustomer = null;
+          _errorMessage = isStd
+              ? null
+              : ApiErrorHelper.sanitizeFailureMessage(res['message']?.toString());
+        });
       } else {
         setState(() {
           _isSearching = false;
@@ -203,9 +216,11 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isSearching = false;
-        _errorMessage = 'Error looking up customer: $e';
+        _errorMessage = err['message']?.toString();
       });
     }
   }
@@ -294,16 +309,25 @@ class _AddCustomerDialogState extends State<AddCustomerDialog> {
           );
         });
       } else {
+        final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
           _isSaving = false;
-          _errorMessage = res['message']?.toString() ?? 'Failed to save customer.';
+          _errorMessage = isStd
+              ? null
+              : ApiErrorHelper.sanitizeFailureMessage(
+                  res['message']?.toString().isNotEmpty == true
+                      ? res['message'].toString()
+                      : 'Failed to save customer.',
+                );
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isSaving = false;
-        _errorMessage = 'Error saving customer: $e';
+        _errorMessage = null;
       });
     }
   }

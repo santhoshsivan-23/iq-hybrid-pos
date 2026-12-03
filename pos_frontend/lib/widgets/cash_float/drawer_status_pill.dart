@@ -5,6 +5,7 @@ import '../../models/cash_shift_model.dart';
 import '../../services/cash_float_service.dart';
 import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
+import '../api_error_toaster.dart';
 import 'cash_movement_dialog.dart';
 import 'close_shift_dialog.dart';
 import 'register_closed_dialog.dart';
@@ -30,35 +31,9 @@ class DrawerStatusPill extends StatelessWidget {
 
     if (!context.mounted) return;
 
-    // 1. If API request failed due to connectivity / network issues:
+    // 1. If API request failed due to connectivity / backend issues:
     if (!result.requestSucceeded) {
-      final msg = result.isOffline
-          ? 'No Internet Connection. Please check your network connection.'
-          : 'Something went wrong. Please try again.';
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              Icon(
-                result.isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  msg,
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: result.isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 4),
-        ),
-      );
+      ApiErrorToaster.show(context, isOffline: result.isOffline);
       return;
     }
 

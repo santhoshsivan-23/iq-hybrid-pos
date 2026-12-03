@@ -413,11 +413,10 @@ class ProductService {
       if (response.statusCode == 404) {
         return const ProductSyncDelta.unsupported();
       }
-      final body = jsonDecode(response.body);
-      if (body is! Map || body['success'] != true) {
+      final body = ApiErrorHelper.fromHttpResponse(response);
+      if (response.statusCode != 200 || body['success'] != true) {
         return ProductSyncDelta.failed(
-          (body is Map ? body['message']?.toString() : null) ??
-              'Could not load product updates.',
+          body['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
         );
       }
 

@@ -277,11 +277,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
 
-      // Dialog should REMAIN open and display error message
+      // Dialog should REMAIN open and display standardized error message
       expect(find.text('Place Order'), findsOneWidget);
       expect(find.text('Update Product'), findsOneWidget);
       expect(find.text('Close'), findsOneWidget);
-      expect(find.textContaining('Network error'), findsOneWidget);
+      expect(
+        find.text(
+          'Something went wrong. Please check the internet connection and try again.',
+        ),
+        findsWidgets,
+      );
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
+      await tester.pumpAndSettle();
 
       // Now fix connection and retry
       syncSuccess = true;

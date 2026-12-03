@@ -4,6 +4,7 @@ import '../../constants/app_constants.dart';
 import '../../services/cash_float_service.dart';
 import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
+import '../api_error_toaster.dart';
 
 /// Modal dialog prompting the Primary Terminal cashier to open a cash shift
 /// and enter the initial Opening Float.
@@ -86,9 +87,10 @@ class _OpenShiftDialogState extends State<OpenShiftDialog> {
         ),
       );
     } else {
+      final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isSubmitting = false;
-        _error = res['message'] ?? 'Failed to open Cash Register.';
+        _error = isStd ? null : (res['message'] ?? 'Failed to open Cash Register.');
       });
     }
   }

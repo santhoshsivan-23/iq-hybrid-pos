@@ -4,6 +4,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../services/product_service.dart';
 import '../state/product_catalog.dart';
+import '../utils/api_error_helper.dart';
+import 'api_error_toaster.dart';
 import 'cash_float/register_closed_dialog.dart';
 
 /// Outcome of checking whether the terminal must synchronize products before
@@ -45,33 +47,9 @@ Future<ProductSyncGateResult> checkProductSyncBeforeProceeding(
     // 1. Connectivity & API Error Handling (non-disruptive, never collapse UI)
     if (!status.reachable) {
       if (context.mounted) {
-        final isOffline = status.failureReason == 'offline';
-        final errText = isOffline
-            ? 'Internet connection is unavailable.'
-            : 'Something went wrong. Please try again.';
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                Icon(
-                  isOffline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
-                  color: Colors.white,
-                  size: 20,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    errText,
-                    style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor: isOffline ? const Color(0xFFD97706) : AppConstants.posRed,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 4),
-          ),
+        ApiErrorToaster.show(
+          context,
+          isOffline: status.failureReason == 'offline',
         );
       }
       return ProductSyncGateResult.cancelled;
@@ -303,10 +281,13 @@ class _ProductSyncRequiredDialogState extends State<ProductSyncRequiredDialog> {
     if (ok) {
       Navigator.of(context).pop(true);
     } else {
+      final errMsg = ApiErrorHelper.sanitizeFailureMessage(
+        ProductCatalog.instance.lastError,
+      );
+      ApiErrorToaster.showIfStandardFailure(context, message: errMsg);
       setState(() {
         _syncing = false;
-        _error = ProductCatalog.instance.lastError ??
-            'Failed to synchronize product. Please check your connection and try again.';
+        _error = errMsg;
       });
     }
   }

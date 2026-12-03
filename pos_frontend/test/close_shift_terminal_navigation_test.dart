@@ -34,6 +34,8 @@ import 'package:flutter_frontend/services/socket_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/state/floor_plan_state.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 import 'package:flutter_frontend/widgets/cash_float/close_shift_dialog.dart';
 import 'package:flutter_frontend/widgets/cash_float/drawer_status_pill.dart';
 import 'package:flutter_frontend/widgets/cash_float/open_shift_dialog.dart';
@@ -606,7 +608,9 @@ void main() {
     expect(find.byType(TerminalSelectionScreen), findsNothing);
     expect(TerminalService.instance.current?.id, 1);
 
-    // 4. Backend /close failure -> shows error in CloseShiftDialog & stays on MainScreen
+    // 4. Backend /close failure -> shows standardized error toaster & stays on MainScreen
+    ApiErrorToaster.resetForTest();
+    addTearDown(ApiErrorToaster.resetForTest);
     harness.failCloseEndpoint = true;
     await tester.enterText(find.byKey(const ValueKey('manual_actual_cash_input')), '3500');
     await tester.pump(const Duration(milliseconds: 100));
@@ -617,7 +621,9 @@ void main() {
     expect(harness.summaryCalls, 0);
     expect(harness.closePayloads.first['closing_notes'], 'Normal Close Sale');
     expect(find.text('Normal Close Sale'), findsNothing);
-    expect(find.text('Database error closing shift.'), findsOneWidget);
+    expect(find.text('Database error closing shift.'), findsNothing);
+    expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+    expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
     expect(find.byType(CloseShiftDialog), findsOneWidget);
     expect(find.byType(MainScreen, skipOffstage: false), findsOneWidget);
     expect(find.byType(TerminalSelectionScreen), findsNothing);

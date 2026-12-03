@@ -9,7 +9,9 @@ import '../services/cash_float_service.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/cash_float/drawer_status_pill.dart';
 import '../widgets/date_range_picker_popup.dart';
@@ -225,11 +227,14 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     setState(() => _isLoadingActiveShift = true);
 
     try {
-      final shift = await CashFloatService.instance.fetchCurrentShift();
+      final res = await CashFloatService.instance.fetchCurrentShiftWithStatus();
       if (!mounted) return;
+      if (!res.requestSucceeded) {
+        ApiErrorToaster.show(context, isOffline: res.isOffline);
+      }
       setState(() {
         _isLoadingActiveShift = false;
-        _activeShift = (shift != null && shift.isOpen) ? shift : null;
+        _activeShift = (res.shift != null && res.shift!.isOpen) ? res.shift : null;
       });
     } catch (_) {
       if (mounted) {
@@ -268,6 +273,8 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         fetchedShifts = rawShifts.whereType<CashShiftModel>().toList();
       }
       totalCount = AppConstants.parseInt(res['total'], fetchedShifts.length);
+    } else {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
     }
 
     // Sort: open shifts for this date range first, then descending by id
@@ -294,6 +301,9 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     );
 
     if (!mounted) return;
+    if (res['success'] != true) {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
+    }
     setState(() {
       _isLoadingDaily = false;
       if (res['success'] == true) {
@@ -322,6 +332,9 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
     );
 
     if (!mounted) return;
+    if (res['success'] != true) {
+      ApiErrorToaster.showIfStandardFailure(context, result: res);
+    }
     setState(() {
       _isLoadingTerminalReport = false;
       if (res['success'] == true) {
@@ -356,8 +369,9 @@ class _CashShiftsScreenState extends State<CashShiftsScreen>
         _selectedTerminalRefunds =
             rawRef is List ? List<dynamic>.from(rawRef) : [];
       } else {
-        _terminalReportError =
-            res['message']?.toString() ?? 'Failed to load terminal shift report.';
+        _terminalReportError = ApiErrorHelper.sanitizeFailureMessage(
+          res['message']?.toString(),
+        );
         _terminalReports = [];
         _selectedTerminalDetail = null;
         _selectedTerminalShifts = [];

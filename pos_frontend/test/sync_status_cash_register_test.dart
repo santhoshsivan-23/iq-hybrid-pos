@@ -11,6 +11,8 @@ import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
 import 'package:flutter_frontend/services/product_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 import 'package:flutter_frontend/widgets/cash_float/drawer_status_pill.dart';
 import 'package:flutter_frontend/widgets/cash_float/register_closed_dialog.dart';
 import 'package:flutter_frontend/widgets/product_sync_required_dialog.dart';
@@ -265,9 +267,11 @@ void main() {
     await tester.tap(find.text('Test Kitchen In'));
     await tester.pumpAndSettle();
 
-    // Non-disruptive snackbar should be displayed
-    expect(find.text('Internet connection is unavailable.'), findsOneWidget);
+    // Non-disruptive left-side error toaster should be displayed
+    expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+    expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
     expect(result, equals(ProductSyncGateResult.cancelled));
+    ApiErrorToaster.resetForTest();
   });
 
   testWidgets('Sidebar displays Open and Close labels without cash amount', (tester) async {
@@ -329,11 +333,13 @@ void main() {
     await tester.tap(find.text('Open Drawer Menu'));
     await tester.pumpAndSettle();
 
-    // Must show offline snackbar
-    expect(find.text('No Internet Connection. Please check your network connection.'), findsOneWidget);
+    // Must show standardized left-side error toaster
+    expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+    expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
     // Must NOT show CashRegisterSetupDialog or "Please Open the Register" popup
     expect(find.byType(CashRegisterSetupDialog), findsNothing);
     expect(find.text('Cash Register Closed'), findsNothing);
+    ApiErrorToaster.resetForTest();
   });
 
   testWidgets('DrawerStatusPill.openMenu when API confirms register closed shows register setup dialog', (tester) async {

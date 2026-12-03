@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
 import '../services/auth_service.dart';
+import '../widgets/api_error_toaster.dart';
 
 /// Where a submitted registration waits.
 ///
@@ -47,6 +48,9 @@ class _RegistrationPendingScreenState extends State<RegistrationPendingScreen> {
         await AuthService.instance.registrationStatus(widget.customerId);
 
     if (!mounted) return;
+    final isStandard = result['success'] != true &&
+        ApiErrorToaster.showIfStandardFailure(context, result: result);
+
     setState(() {
       _checking = false;
       if (result['success'] == true) {
@@ -54,7 +58,9 @@ class _RegistrationPendingScreenState extends State<RegistrationPendingScreen> {
         _status = registration['status']?.toString() ?? 'Pending';
         _expirationDate = registration['expiration_date']?.toString();
       } else {
-        _error = result['message'] as String? ?? 'Could not check the status.';
+        _error = isStandard
+            ? null
+            : (result['message'] as String? ?? 'Could not check the status.');
       }
     });
   }

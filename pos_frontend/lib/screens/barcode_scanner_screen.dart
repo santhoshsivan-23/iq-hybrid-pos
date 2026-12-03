@@ -13,7 +13,9 @@ import '../services/barcode_pdf_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/printer_service.dart';
 import '../services/product_lookup_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/barcode_product_picker.dart';
 import '../widgets/barcode_view.dart';
 import '../widgets/product_image.dart';
@@ -198,12 +200,16 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
         await ProductLookupService.instance.findByBarcode(event.barcode);
     if (!mounted) return;
 
+    if (result.hasError) {
+      ApiErrorToaster.showIfStandardFailure(context, message: result.error);
+    }
+
     setState(() {
       _isLookingUp = false;
       if (result.isFound) {
         _shownProduct = result.product;
       } else if (result.hasError) {
-        _lookupError = result.error;
+        _lookupError = ApiErrorHelper.sanitizeFailureMessage(result.error);
         _shownProduct = null;
       } else {
         _unmatchedBarcode = event.barcode;

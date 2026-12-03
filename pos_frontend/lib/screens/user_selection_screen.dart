@@ -5,6 +5,7 @@ import '../constants/app_constants.dart';
 import '../data/user_sqlite.dart';
 import '../services/auth_service.dart';
 import '../services/session.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/license_expired_dialog.dart';
 
 /// Displays previously authenticated users saved locally in SQLite so
@@ -95,14 +96,21 @@ class _UserSelectionScreenState extends State<UserSelectionScreen> {
       return;
     }
 
+    if (result.isNetworkError ||
+        ApiErrorToaster.showIfStandardFailure(
+          context,
+          message: result.message,
+        )) {
+      ApiErrorToaster.show(context, isOffline: true);
+      return;
+    }
+
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text(
-            result.message.isNotEmpty
-                ? result.message
-                : 'Unable to validate account. Please check your connection.',
+            result.message,
             style: GoogleFonts.inter(fontWeight: FontWeight.w600),
           ),
           backgroundColor: AppConstants.posRed,

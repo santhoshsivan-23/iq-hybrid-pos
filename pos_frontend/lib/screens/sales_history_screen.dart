@@ -12,7 +12,9 @@ import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/report_email_service.dart';
 import '../services/socket_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/refund_calculator.dart';
+import '../widgets/api_error_toaster.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/date_range_picker_popup.dart';
 import '../widgets/payment_method_dialog.dart';
@@ -739,16 +741,29 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   Navigator.pop(dialogCtx);
                   _showSnackBar('Order PDF successfully sent to $email!');
                 } else {
+                  final isStd = ApiErrorToaster.showIfStandardFailure(
+                    context,
+                    message: result.message,
+                  );
                   setDialogState(() {
                     isSending = false;
-                    errorMessage = result.message;
+                    errorMessage = isStd ? null : result.message;
                   });
                 }
               } catch (e) {
                 if (!ctx.mounted) return;
+                final isApi = ApiErrorHelper.shouldShowStandardError(e.toString());
+                if (isApi) {
+                  ApiErrorToaster.show(
+                    context,
+                    isOffline: ApiErrorHelper.isOfflineException(e),
+                  );
+                }
                 setDialogState(() {
                   isSending = false;
-                  errorMessage = 'Failed to generate or send PDF: $e';
+                  errorMessage = isApi
+                      ? null
+                      : 'Failed to generate order PDF. Please try again.';
                 });
               }
             }
@@ -1238,6 +1253,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
 
   void _showSnackBar(String message, {bool isError = false}) {
     if (!mounted) return;
+    if (isError &&
+        ApiErrorToaster.showIfStandardFailure(context, message: message)) {
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message, style: GoogleFonts.inter(color: Colors.white)),
@@ -2168,9 +2187,13 @@ class _PendingOrderActionsDialogState extends State<_PendingOrderActionsDialog> 
       });
     } catch (e) {
       if (!mounted) return;
+      final sanitized = ApiErrorHelper.sanitizeFailureMessage(
+        e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+      );
+      ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
       setState(() {
         _isLoading = false;
-        _errorMessage = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        _errorMessage = sanitized;
       });
     }
   }
@@ -2534,9 +2557,13 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
       });
     } catch (e) {
       if (!mounted) return;
+      final sanitized = ApiErrorHelper.sanitizeFailureMessage(
+        e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+      );
+      ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
       setState(() {
         _isLoading = false;
-        _errorMessage = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        _errorMessage = sanitized;
       });
     }
   }
@@ -2629,7 +2656,7 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
               ),
               const SizedBox(height: 8),
               Text(
-                _errorMessage ?? 'Something went wrong. Please try again.',
+                _errorMessage ?? ApiErrorHelper.standardErrorMessage,
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   fontSize: 12.5,

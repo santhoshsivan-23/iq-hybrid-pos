@@ -7,6 +7,8 @@ import '../constants/app_constants.dart';
 import '../models/terminal_model.dart';
 import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/api_error_helper.dart';
+import '../widgets/api_error_toaster.dart';
 
 // ══════════════════════════════════════════════════════
 //  TERMINALS SCREEN
@@ -78,15 +80,20 @@ class _TerminalsScreenState extends State<TerminalsScreen> {
           _loading = false;
         });
       } else {
+        ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
-          _error = res['message']?.toString() ?? 'Could not load terminals.';
+          _error = ApiErrorHelper.sanitizeFailureMessage(
+            res['message']?.toString(),
+          );
           _loading = false;
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
-        _error = 'Unable to reach the server. Check your connection.';
+        _error = err['message']?.toString();
         _loading = false;
       });
     }

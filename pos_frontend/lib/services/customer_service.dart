@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
+import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 
 /// Service to handle POS customer lookups and quick-add customer registration.
@@ -29,13 +30,20 @@ class CustomerService {
             if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
           });
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(
+        res,
+        requireSuccessFlag: false,
+      );
+      if (res.statusCode == 200 && body['success'] != false) {
         return body;
       }
-      return {'success': false, 'found': false, 'message': 'Lookup failed (${res.statusCode}).'};
+      return {
+        ...body,
+        'success': false,
+        'found': false,
+      };
     } catch (e) {
-      return {'success': false, 'found': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e, extra: {'found': false});
     }
   }
 
@@ -61,10 +69,9 @@ class CustomerService {
           )
           .timeout(const Duration(seconds: 10));
 
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(res);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -90,10 +97,9 @@ class CustomerService {
           )
           .timeout(const Duration(seconds: 10));
 
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      return body;
+      return ApiErrorHelper.fromHttpResponse(res);
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 
@@ -104,13 +110,19 @@ class CustomerService {
       final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/transactions/$customerId$q');
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final body = ApiErrorHelper.fromHttpResponse(
+        res,
+        requireSuccessFlag: false,
+      );
+      if (res.statusCode == 200 && body['success'] != false) {
         return body;
       }
-      return {'success': false, 'message': 'Failed to fetch credit transactions (${res.statusCode}).'};
+      return {
+        ...body,
+        'success': false,
+      };
     } catch (e) {
-      return {'success': false, 'message': 'Network error: $e'};
+      return ApiErrorHelper.fromException(e);
     }
   }
 }

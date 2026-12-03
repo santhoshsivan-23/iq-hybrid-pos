@@ -13,6 +13,7 @@ import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
 import '../services/product_service.dart';
 import '../services/terminal_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/serving_schedule_helper.dart';
 
 // ══════════════════════════════════════════════════════
@@ -437,7 +438,7 @@ class ProductCatalog extends ChangeNotifier {
         // Everything already loaded stays exactly where it is. A till that
         // blanked its menu because the network dropped would be unusable at the
         // precise moment that is hardest to fix.
-        _lastError = result.message ?? 'Unable to refresh products.';
+        _lastError = ApiErrorHelper.sanitizeFailureMessage(result.message);
 
         // Ready even when there is nothing to show. The attempt is over, and a
         // screen left on its spinner would be waiting for something that is

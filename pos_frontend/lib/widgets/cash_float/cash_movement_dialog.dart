@@ -5,6 +5,7 @@ import '../../models/cash_shift_model.dart';
 import '../../services/cash_float_service.dart';
 import '../../services/terminal_service.dart';
 import '../../utils/currency.dart';
+import '../api_error_toaster.dart';
 
 /// Modal dialog for mid-shift cash movements:
 /// - Cash In (Float addition / change replenishment)
@@ -216,9 +217,10 @@ class _CashMovementDialogState extends State<CashMovementDialog> {
         ),
       );
     } else {
+      final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
       setState(() {
         _isSubmitting = false;
-        _error = res['message'] ?? 'Failed to record cash movement.';
+        _error = isStd ? null : (res['message'] ?? 'Failed to record cash movement.');
       });
     }
   }

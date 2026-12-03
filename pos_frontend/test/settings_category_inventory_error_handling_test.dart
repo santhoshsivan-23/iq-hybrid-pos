@@ -25,6 +25,7 @@ import 'package:flutter_frontend/services/settings_service.dart';
 import 'package:flutter_frontend/state/floor_plan_state.dart';
 import 'package:flutter_frontend/state/product_catalog.dart';
 import 'package:flutter_frontend/utils/api_error_helper.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 import 'package:flutter_frontend/widgets/category_dialog.dart';
 
 void main() {
@@ -75,9 +76,11 @@ void main() {
       SettingsService.prefSyncedTaxKey: 5.0,
       SettingsService.prefGridColumnsKey: 4,
     });
+    ApiErrorToaster.resetForTest();
   });
 
   tearDown(() {
+    ApiErrorToaster.resetForTest();
     BusinessModuleService.instance.resetToDefault();
   });
 
@@ -207,32 +210,32 @@ void main() {
         matching: find.widgetWithText(ElevatedButton, 'Add Category'),
       );
 
-      // 1. Offline -> "Internet Connection Not Available"
+      // 1. Offline -> standardized left-side slider toaster
       mode = 'offline';
       await tester.tap(dialogSubmitBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Internet Connection Not Available'), findsOneWidget);
-      expect(find.textContaining('check your internet connection'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ClientException'), findsNothing);
       expect(find.textContaining('SocketException'), findsNothing);
 
-      // Dismiss popup — form stays open with user's typed text
-      await tester.tap(find.text('OK'));
+      // Dismiss toaster — form stays open with user's typed text
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
       expect(find.text('Add New Category'), findsOneWidget);
 
-      // 2. API failure -> "Something Went Wrong"
+      // 2. API failure -> standardized left-side slider toaster
       mode = 'api_error';
       await tester.tap(dialogSubmitBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Something Went Wrong'), findsOneWidget);
-      expect(find.textContaining('try again'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('SQLSTATE'), findsNothing);
       expect(find.textContaining('ClientException'), findsNothing);
 
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 3. Success -> closes dialog and shows success message
@@ -329,30 +332,30 @@ void main() {
       await tester.enterText(textFieldByHint('0.00'), '9.50');
       await tester.pump();
 
-      // 1. Offline -> "Internet Connection Not Available"
+      // 1. Offline -> standardized left-side slider toaster
       mode = 'offline';
       final saveBtn = find.widgetWithText(ElevatedButton, 'Save Product');
       await tester.ensureVisible(saveBtn);
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Internet Connection Not Available'), findsOneWidget);
-      expect(find.textContaining('check your internet connection'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ClientException'), findsNothing);
 
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
-      // 2. API failure -> "Something Went Wrong"
+      // 2. API failure -> standardized left-side slider toaster
       mode = 'api_error';
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Something Went Wrong'), findsOneWidget);
-      expect(find.textContaining('try again'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('SequelizeDatabaseError'), findsNothing);
 
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 3. Success -> closes drawer and shows success message
@@ -409,25 +412,27 @@ void main() {
       await tester.enterText(taxField, '8.0');
       await tester.pump();
 
-      // 1. Offline -> "Internet Connection Not Available"
+      // 1. Offline -> standardized left-side slider toaster
       mode = 'offline';
       final saveTaxBtn = find.widgetWithText(ElevatedButton, 'Save Tax Rate');
       await tester.ensureVisible(saveTaxBtn);
       await tester.tap(saveTaxBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Internet Connection Not Available'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ClientException'), findsNothing);
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
-      // 2. API failure -> "Something Went Wrong"
+      // 2. API failure -> standardized left-side slider toaster
       mode = 'api_error';
       await tester.tap(saveTaxBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Something Went Wrong'), findsOneWidget);
-      await tester.tap(find.text('OK'));
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 3. Success -> shows saved confirmation
@@ -486,18 +491,20 @@ void main() {
       mode = 'offline';
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
-      expect(find.text('Internet Connection Not Available'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ClientException'), findsNothing);
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 2. API failure
       mode = 'api_error';
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
-      expect(find.text('Something Went Wrong'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ER_DB_FAILURE'), findsNothing);
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 3. Success
@@ -544,17 +551,19 @@ void main() {
       mode = 'offline';
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
-      expect(find.text('Internet Connection Not Available'), findsOneWidget);
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
       expect(find.textContaining('ClientException'), findsNothing);
-      await tester.tap(find.text('OK'));
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 2. API failure
       mode = 'api_error';
       await tester.tap(saveBtn);
       await tester.pumpAndSettle();
-      expect(find.text('Something Went Wrong'), findsOneWidget);
-      await tester.tap(find.text('OK'));
+      expect(find.byKey(const Key('api_error_toaster')), findsOneWidget);
+      expect(find.text(ApiErrorHelper.standardErrorMessage), findsOneWidget);
+      await tester.tap(find.byKey(const Key('api_error_toaster_close')));
       await tester.pumpAndSettle();
 
       // 3. Success

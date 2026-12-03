@@ -6,8 +6,10 @@ import '../constants/app_constants.dart';
 import '../services/business_module_service.dart';
 import '../services/customer_service.dart';
 import '../services/settings_service.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
 import 'add_customer_dialog.dart';
+import 'api_error_toaster.dart';
 import 'custom_numeric_keypad.dart';
 import 'payment_method_dialog.dart';
 import 'smart_order_qr_dialog.dart';
@@ -665,16 +667,25 @@ class _CreditTopupDialogState extends State<CreditTopupDialog> {
         );
         Navigator.of(context).pop(newCredits);
       } else {
+        final isStd = ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
           _isLoading = false;
-          _errorMessage = res['message']?.toString() ?? 'Failed to complete top-up.';
+          _errorMessage = isStd
+              ? null
+              : ApiErrorHelper.sanitizeFailureMessage(
+                  res['message']?.toString().isNotEmpty == true
+                      ? res['message'].toString()
+                      : 'Failed to complete top-up.',
+                );
         });
       }
     } catch (e) {
       if (!mounted) return;
+      final err = ApiErrorHelper.fromException(e);
+      ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Error processing top-up: $e';
+        _errorMessage = null;
       });
     }
   }

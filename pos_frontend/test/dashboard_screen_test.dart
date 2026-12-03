@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/screens/dashboard_screen.dart';
 import 'package:flutter_frontend/services/dashboard_service.dart';
+import 'package:flutter_frontend/widgets/api_error_toaster.dart';
 
 /// Canned /api/dashboard/* payloads, shaped exactly like the real backend's.
 http.Client _stubClient({bool fail = false}) {
@@ -170,7 +172,13 @@ Future<void> _pumpDashboard(WidgetTester tester, Size size) async {
 }
 
 void main() {
-  setUp(() => DashboardService.instance.client = _stubClient());
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    ApiErrorToaster.resetForTest();
+    DashboardService.instance.client = _stubClient();
+  });
+
+  tearDown(() => ApiErrorToaster.resetForTest());
 
   group('DashboardScreen layout', () {
     // Overflows and paint failures surface as exceptions, which takeException()

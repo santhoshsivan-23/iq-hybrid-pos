@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/coupon_model.dart';
 import '../models/tax_model.dart';
+import '../utils/api_error_helper.dart';
 import '../utils/order_pricing.dart';
 import 'auth_service.dart';
 
@@ -50,14 +51,7 @@ class CouponService {
           .get(uri, headers: await _authedApiHeaders())
           .timeout(const Duration(seconds: 15));
 
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        return const CouponFetchResult(
-          success: false,
-          coupons: [],
-          message: 'Unexpected response format from server.',
-        );
-      }
+      final decoded = ApiErrorHelper.fromHttpResponse(response);
 
       if (decoded['success'] == true) {
         final rawList = decoded['coupons'] as List<dynamic>? ?? [];
@@ -71,13 +65,13 @@ class CouponService {
       return CouponFetchResult(
         success: false,
         coupons: const [],
-        message: decoded['message']?.toString() ?? 'Failed to load coupons.',
+        message: decoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
-    } catch (e) {
-      return CouponFetchResult(
+    } catch (_) {
+      return const CouponFetchResult(
         success: false,
-        coupons: const [],
-        message: 'Error loading coupons: $e',
+        coupons: [],
+        message: ApiErrorHelper.standardErrorMessage,
       );
     }
   }
@@ -132,15 +126,7 @@ class CouponService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) {
-        return const CouponValidationResult(
-          ok: false,
-          errorCode: 'INVALID_RESPONSE',
-          title: 'Unable to Apply Coupon',
-          message: 'Invalid response received from coupon server.',
-        );
-      }
+      final decoded = ApiErrorHelper.fromHttpResponse(response);
 
       if (decoded['success'] == true &&
           (decoded['coupon'] is Map || decoded['applied_coupons'] is List)) {
@@ -184,15 +170,26 @@ class CouponService {
         );
       }
 
+      if (decoded['isStandardError'] == true || response.statusCode >= 500) {
+        return CouponValidationResult(
+          ok: false,
+          errorCode: response.statusCode >= 500 ? 'SERVER_ERROR' : 'INVALID_RESPONSE',
+          title: 'Unable to Verify Coupon',
+          message: ApiErrorHelper.standardErrorMessage,
+        );
+      }
+
       return CouponValidationResult(
         ok: false,
         errorCode: decoded['error_code']?.toString(),
         title: decoded['title']?.toString().isNotEmpty == true
             ? decoded['title'].toString()
             : 'Unable to Apply Coupon',
-        message: decoded['message']?.toString().isNotEmpty == true
-            ? decoded['message'].toString()
-            : 'This coupon cannot be applied to the current cart.',
+        message: ApiErrorHelper.sanitizeFailureMessage(
+          decoded['message']?.toString().isNotEmpty == true
+              ? decoded['message'].toString()
+              : 'This coupon cannot be applied to the current cart.',
+        ),
         remainingEligibleAmount: decoded['remaining_eligible_amount'] != null
             ? AppConstants.parseDouble(decoded['remaining_eligible_amount'])
             : null,
@@ -203,12 +200,12 @@ class CouponService {
             ? AppConstants.parseDouble(decoded['coupon_discount_amount'])
             : null,
       );
-    } catch (e) {
-      return CouponValidationResult(
+    } catch (_) {
+      return const CouponValidationResult(
         ok: false,
         errorCode: 'NETWORK_ERROR',
         title: 'Unable to Verify Coupon',
-        message: 'Could not validate coupon with the server: $e',
+        message: ApiErrorHelper.standardErrorMessage,
       );
     }
   }
