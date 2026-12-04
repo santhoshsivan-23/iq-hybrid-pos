@@ -58,6 +58,8 @@ import LoginView from './pages/LoginView';
 import CartView from './pages/CartView';
 import OrdersView from './pages/OrdersView';
 import AdminPortalApp from './admin/AdminPortalApp';
+import SuperAdminApp from './superadmin/SuperAdminApp';
+import { isSuperAdminPath } from './superadmin/superAdminRoutes';
 
 function SmartOrderingApp() {
   // ── Takeaway Mode Detection (/?takeaway or path-based /menu, /cart) ──
@@ -1944,6 +1946,9 @@ return (
 
 function App() {
   const pathname = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '';
+  if (isSuperAdminPath(pathname)) {
+    return <SuperAdminApp />;
+  }
   if (pathname.startsWith('/admin/portal')) {
     return <AdminPortalApp />;
   }
