@@ -1080,6 +1080,7 @@ async function importValidatedExcelRows({
           emitToBusiness(effectiveBizId, 'product.created', {
             ...row,
             ...formatProductServingSchedule(row),
+            business_id: effectiveBizId,
             price: parseFloat(row.price) || 0,
             track_stock: Boolean(row.track_stock),
             ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),

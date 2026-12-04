@@ -194,6 +194,7 @@ exports.createModifier = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier.created', {
+      business_id: businessId,
       modifier_id: createdId,
       modifier: created,
     });
@@ -257,6 +258,7 @@ exports.updateModifier = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier.updated', {
+      business_id: businessId,
       modifier_id: id,
       modifier: updated,
       affected_set_ids: affectedSetIds,
@@ -322,6 +324,7 @@ exports.deleteModifier = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier.deleted', {
+      business_id: businessId,
       modifier_id: id,
       affected_set_ids: affectedSetIds,
     });
@@ -514,6 +517,7 @@ exports.createModifierSet = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier_set.created', {
+      business_id: businessId,
       modifier_set_id: setId,
       modifier_set: created,
     });
@@ -656,6 +660,7 @@ exports.updateModifierSet = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier_set.updated', {
+      business_id: businessId,
       modifier_set_id: id,
       modifier_set: updated,
       affected_product_ids: affectedProductsUnion,
@@ -733,6 +738,7 @@ exports.deleteModifierSet = async (req, res) => {
     });
 
     emitToBusiness(businessId, 'modifier_set.deleted', {
+      business_id: businessId,
       modifier_set_id: id,
       affected_product_ids: previouslyLinkedProductIds,
     });

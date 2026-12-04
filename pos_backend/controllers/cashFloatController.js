@@ -1332,6 +1332,7 @@ async function openShift(req, res) {
     // 6. Socket broadcast
     try {
       emitToBusiness(businessId, 'cash_float:opened', {
+        business_id: businessId,
         shift_id: shiftId,
         shift_number: shiftNumber,
         terminal_id: terminal.id,
@@ -1519,6 +1520,7 @@ async function addTransaction(req, res) {
     // 4. Socket broadcast
     try {
       emitToBusiness(businessId, 'cash_float:transaction', {
+        business_id: businessId,
         shift_id: targetShiftId,
         transaction_type,
         amount: amtNum,
@@ -1875,6 +1877,7 @@ async function closeShift(req, res) {
     // 6. Broadcast shift closed via socket
     try {
       emitToBusiness(businessId, 'cash_float:closed', {
+        business_id: businessId,
         shift_id: targetShiftId,
         shift_number: shift.shift_number,
         closed_by: username,

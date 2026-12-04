@@ -266,7 +266,7 @@ async function createTicketForOrder({
         };
         emitToBusiness(businessId, 'kitchen_ticket_closed', closedPayload);
         if (tableId) {
-          emitToTable(tableId, 'kitchen_ticket_closed', closedPayload);
+          emitToTable(tableId, 'kitchen_ticket_closed', closedPayload, businessId);
         }
       }
       return;
@@ -422,7 +422,7 @@ async function createTicketForOrder({
       payload
     );
     if (tableId) {
-      emitToTable(tableId, 'kitchen_ticket_updated', payload);
+      emitToTable(tableId, 'kitchen_ticket_updated', payload, businessId);
     }
   } catch (err) {
     console.error('createTicketForOrder failed (non-fatal):', err.message);
@@ -467,7 +467,7 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
       };
       emitToBusiness(biz, 'kitchen_ticket_closed', closedPayload);
       if (tId) {
-        emitToTable(tId, 'kitchen_ticket_closed', closedPayload);
+        emitToTable(tId, 'kitchen_ticket_closed', closedPayload, biz);
       }
     }
   } catch (err) {
@@ -677,7 +677,7 @@ async function markTicketReady(req, res) {
     // Notify patron's Smart Ordering device that food is ready.
     // Non-fatal no-op when Delivery module is off or table has no patron connected.
     if (ticket.table_id) {
-      emitToTable(ticket.table_id, 'kitchen_ticket_ready', readyPayload);
+      emitToTable(ticket.table_id, 'kitchen_ticket_ready', readyPayload, ticket.business_id);
     }
 
     return res.status(200).json({
@@ -771,7 +771,7 @@ async function closeTicket(req, res) {
 
     // Notify patron's Smart Ordering device that the ticket is closed.
     if (ticket.table_id) {
-      emitToTable(ticket.table_id, 'kitchen_ticket_closed', closedPayload);
+      emitToTable(ticket.table_id, 'kitchen_ticket_closed', closedPayload, ticket.business_id);
     }
 
     return res.status(200).json({

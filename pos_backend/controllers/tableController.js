@@ -566,8 +566,11 @@ async function updateTableStatus(req, res) {
     );
 
     try {
-      socket.emitToBusiness(businessId, 'table.updated', updated[0]);
-      socket.emitToTable(id, 'table.updated', updated[0]);
+      const tablePayload = updated[0] && updated[0].business_id
+        ? updated[0]
+        : { ...updated[0], business_id: businessId };
+      socket.emitToBusiness(businessId, 'table.updated', tablePayload);
+      socket.emitToTable(id, 'table.updated', tablePayload, businessId);
     } catch (_) { }
 
     return res.status(200).json({

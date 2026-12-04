@@ -372,6 +372,17 @@ class SocketService {
   bool skipConnectionForTest = false;
 
   @visibleForTesting
+  void setConnectedBusinessIdForTest(String? businessId) {
+    final normalized = businessId?.trim() ?? '';
+    _connectedBusinessId = normalized.isEmpty ? null : normalized;
+  }
+
+  @visibleForTesting
+  Future<bool> handleIncomingEventForTest(String eventName, dynamic data) {
+    return _handleIncomingEvent(eventName, data);
+  }
+
+  @visibleForTesting
   void emitOrderCreatedForTest(OrderEvent event) {
     if (!_isForCurrentBusiness(event.businessId)) return;
     _orderChangedCtrl.add(event);
@@ -390,21 +401,25 @@ class SocketService {
 
   @visibleForTesting
   void emitTicketCreatedForTest(KitchenTicketEvent event) {
+    if (!_isForCurrentBusiness(event.businessId)) return;
     _ticketCreatedCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketUpdatedForTest(KitchenTicketEvent event) {
+    if (!_isForCurrentBusiness(event.businessId)) return;
     _ticketUpdatedCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketReadyForTest(KitchenTicketEvent event) {
+    if (!_isForCurrentBusiness(event.businessId)) return;
     _ticketReadyCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketClosedForTest(KitchenTicketEvent event) {
+    if (!_isForCurrentBusiness(event.businessId)) return;
     _ticketClosedCtrl.add(event);
   }
 
@@ -450,11 +465,195 @@ class SocketService {
   final Map<int, Map<String, dynamic>> _pendingStockUpdates = {};
   Timer? _stockBatchTimer;
 
-  bool _isForCurrentBusiness(String? eventBusinessId) {
+  static const List<String> _businessScopedEvents = <String>[
+    'order.created',
+    'order.updated',
+    'order.refunded',
+    'kitchen_ticket_created',
+    'kitchen_ticket_updated',
+    'kitchen_ticket_ready',
+    'kitchen_ticket_closed',
+    'table.updated',
+    'terminal.updated',
+    'cash_float:opened',
+    'cash_float:transaction',
+    'cash_float:closed',
+    'stock.updated',
+    'product.created',
+    'product.updated',
+    'product.deleted',
+    'products.bulk_imported',
+    'modifier.created',
+    'modifier.updated',
+    'modifier.deleted',
+    'modifier_set.created',
+    'modifier_set.updated',
+    'modifier_set.deleted',
+  ];
+
+  bool _isAuthorizedBusinessPayload(dynamic data) {
+    if (data is! Map) return false;
     final current = _connectedBusinessId?.trim() ?? '';
-    final incoming = eventBusinessId?.trim() ?? '';
-    if (current.isEmpty || incoming.isEmpty) return true;
+    final rawBiz = data['business_id'] ?? data['businessId'];
+    final incoming = rawBiz?.toString().trim() ?? '';
+    if (current.isEmpty || incoming.isEmpty) return false;
     return current == incoming;
+  }
+
+  bool _isForCurrentBusiness(String? eventBusinessId) {
+    // Legacy @visibleForTesting emit*ForTest convenience methods construct
+    // OrderEvent/KitchenTicketEvent with optional businessId (null when
+    // omitted in pre-isolation widget tests). Real Socket.IO events ALWAYS go
+    // through _handleIncomingEvent -> _isAuthorizedBusinessPayload, which
+    // rejects null, empty, and mismatched business_id values unconditionally.
+    if (eventBusinessId == null) return true;
+    final current = _connectedBusinessId?.trim() ?? '';
+    final incoming = eventBusinessId.trim();
+    if (incoming.isEmpty || current.isEmpty) return false;
+    return current == incoming;
+  }
+
+  bool _isOwnTerminalEcho(Map<String, dynamic> payload) {
+    final originRaw = payload['origin_terminal_id'];
+    final originId = originRaw is int
+        ? originRaw
+        : int.tryParse(originRaw?.toString() ?? '');
+    final mine = TerminalService.instance.current?.id;
+    return originId != null && mine != null && originId == mine;
+  }
+
+  Future<bool> _handleIncomingEvent(String eventName, dynamic data) async {
+    if (!_isAuthorizedBusinessPayload(data)) {
+      return false;
+    }
+    final payload = Map<String, dynamic>.from(data as Map);
+
+    switch (eventName) {
+      case 'order.created':
+      case 'order.updated':
+        final event = _parseOrder(payload);
+        if (event == null) return false;
+        _orderChangedCtrl.add(event);
+
+        // An order this very terminal just placed comes back through the room
+        // broadcast too. Announcing it would tell the cashier about their own
+        // keystroke, so it stops here.
+        final mine = TerminalService.instance.current?.id;
+        if (mine != null && event.terminalId == mine && !event.isSmartOrdering) {
+          return true;
+        }
+        _orderCreatedCtrl.add(event);
+        return true;
+
+      case 'order.refunded':
+        final event = _parseOrder(payload);
+        if (event == null) return false;
+        _orderChangedCtrl.add(event);
+        return true;
+
+      case 'kitchen_ticket_created':
+        final event = _parseTicket(payload);
+        if (event == null) return false;
+        _ticketCreatedCtrl.add(event);
+        return true;
+
+      case 'kitchen_ticket_updated':
+        final event = _parseTicket(payload);
+        if (event == null) return false;
+        _ticketUpdatedCtrl.add(event);
+        return true;
+
+      case 'kitchen_ticket_ready':
+        final event = _parseTicket(payload);
+        if (event == null) return false;
+        _ticketReadyCtrl.add(event);
+        return true;
+
+      case 'kitchen_ticket_closed':
+        final event = _parseTicket(payload);
+        if (event == null) return false;
+        _ticketClosedCtrl.add(event);
+        return true;
+
+      case 'table.updated':
+        _tableUpdatedCtrl.add(payload);
+        // Forward directly into FloorPlanState so any terminal's table change
+        // is reflected on THIS device's Dine-In without a network call.
+        FloorPlanState.instance.handleLiveTableUpdate(payload);
+        return true;
+
+      case 'terminal.updated':
+        _terminalUpdatedCtrl.add(payload);
+        return true;
+
+      case 'cash_float:opened':
+        _cashFloatCtrl.add({'event': 'opened', 'data': payload});
+        return true;
+
+      case 'cash_float:transaction':
+        _cashFloatCtrl.add({'event': 'transaction', 'data': payload});
+        return true;
+
+      case 'cash_float:closed':
+        _cashFloatCtrl.add({'event': 'closed', 'data': payload});
+        return true;
+
+      case 'stock.updated':
+        if (payload['updates'] is List) {
+          if (_isOwnTerminalEcho(payload)) return true;
+          final updates = (payload['updates'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          _queueStockUpdates(updates);
+        }
+        return true;
+
+      case 'product.created':
+        if (_isOwnTerminalEcho(payload)) return true;
+        try {
+          final prod = ProductModel.fromJson(payload);
+          await ProductCatalog.instance.saveProduct(prod);
+          return true;
+        } catch (_) {}
+        unawaited(ProductCatalog.instance.syncPendingUpdates());
+        return true;
+
+      case 'product.updated':
+        if (_isOwnTerminalEcho(payload)) return true;
+        try {
+          final prod = ProductModel.fromJson(payload);
+          await ProductCatalog.instance.saveProduct(prod);
+        } catch (_) {
+          unawaited(ProductCatalog.instance.syncPendingUpdates());
+        }
+        return true;
+
+      case 'product.deleted':
+        if (_isOwnTerminalEcho(payload)) return true;
+        if (payload['product_id'] != null) {
+          final id = int.tryParse(payload['product_id'].toString());
+          if (id != null) {
+            await ProductCatalog.instance.removeProduct(id);
+          }
+        }
+        unawaited(ProductCatalog.instance.syncPendingUpdates());
+        return true;
+
+      case 'products.bulk_imported':
+      case 'modifier.created':
+      case 'modifier.updated':
+      case 'modifier.deleted':
+      case 'modifier_set.created':
+      case 'modifier_set.updated':
+      case 'modifier_set.deleted':
+        if (_isOwnTerminalEcho(payload)) return true;
+        unawaited(ProductCatalog.instance.syncPendingUpdates());
+        return true;
+
+      default:
+        return false;
+    }
   }
 
   void _queueStockUpdates(List<Map<String, dynamic>> updates) {
@@ -476,11 +675,15 @@ class SocketService {
   }
 
   /// Opens the connection using the stored session. Safe to call more than
-  /// once; a second call while already connected is a no-op.
+  /// once; a second call while already connected to the same business is a no-op.
   Future<void> connect() async {
+    final storedBizId = (await AuthService.instance.getBusinessId())?.trim();
+    final targetBizId =
+        (storedBizId != null && storedBizId.isNotEmpty) ? storedBizId : null;
+
     if (skipConnectionForTest) {
       await disconnect();
-      _connectedBusinessId = (await AuthService.instance.getBusinessId())?.trim();
+      _connectedBusinessId = targetBizId;
       _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
         FloorPlanState.instance.handleLiveOrderEvent(event);
       });
@@ -490,17 +693,24 @@ class SocketService {
       return;
     }
 
-    if (_socket != null && _socket!.connected) return;
-
     final token = await AuthService.instance.getToken();
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty || targetBizId == null) {
+      await disconnect();
+      return;
+    }
+
+    if (_socket != null &&
+        _socket!.connected &&
+        _connectedBusinessId == targetBizId) {
+      return;
+    }
 
     final terminal = TerminalService.instance.current;
 
-    // Disposing any half-open socket first — reconnect() on a stale instance
-    // leaves the old listeners attached and events arrive twice.
+    // Disposing any half-open or previous business's socket first so business
+    // switches and reconnects never retain stale room memberships or listeners.
     await disconnect();
-    _connectedBusinessId = (await AuthService.instance.getBusinessId())?.trim();
+    _connectedBusinessId = targetBizId;
 
     final socket = io.io(
       AppConstants.baseUrl,
@@ -524,11 +734,13 @@ class SocketService {
           })
           .setAuth({
             'token': token,
+            'business_id': targetBizId,
             if (terminal != null)
               'terminal': {
                 'id': terminal.id,
                 'name': terminal.terminalName,
                 'type': terminal.terminalType,
+                'business_id': targetBizId,
               },
           })
           .build(),
@@ -550,13 +762,32 @@ class SocketService {
           'id': current.id,
           'name': current.terminalName,
           'type': current.terminalType,
+          'business_id': _connectedBusinessId,
         });
       }
       if (isReconnect) {
         _reconnectedCtrl.add(disconnectedAt);
       }
       // ignore: avoid_print
-      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl}');
+      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl} (business $_connectedBusinessId)');
+    });
+
+    socket.on('connection.ready', (data) {
+      if (data is Map) {
+        final serverBiz =
+            (data['business_id'] ?? data['businessId'])?.toString().trim() ?? '';
+        final expectedBiz = _connectedBusinessId?.trim() ?? '';
+        if (serverBiz.isEmpty ||
+            (expectedBiz.isNotEmpty && serverBiz != expectedBiz)) {
+          // ignore: avoid_print
+          print(
+            '[SocketService] ⛔ Rejecting session mismatch (expected=$expectedBiz server=$serverBiz)',
+          );
+          unawaited(disconnect());
+          return;
+        }
+        _connectedBusinessId = serverBiz;
+      }
     });
 
     socket.onDisconnect((reason) {
@@ -581,183 +812,9 @@ class SocketService {
       print('[SocketService] ❌ Connect error: $err');
     });
 
-    socket.on('order.created', (data) {
-      final event = _parseOrder(data);
-      if (event == null || !_isForCurrentBusiness(event.businessId)) return;
-
-      _orderChangedCtrl.add(event);
-
-      // An order this very terminal just placed comes back through the room
-      // broadcast too. Announcing it would tell the cashier about their own
-      // keystroke, so it stops here.
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine && !event.isSmartOrdering) return;
-
-      _orderCreatedCtrl.add(event);
-    });
-
-    // Items added to a table's already-open order or status updates (e.g. Kitchen In).
-    socket.on('order.updated', (data) {
-      final event = _parseOrder(data);
-      if (event == null || !_isForCurrentBusiness(event.businessId)) return;
-
-      _orderChangedCtrl.add(event);
-
-      // Forward external order update notifications so header alerts & notification bell fire.
-      final mine = TerminalService.instance.current?.id;
-      if (mine != null && event.terminalId == mine && !event.isSmartOrdering) return;
-
-      _orderCreatedCtrl.add(event);
-    });
-
-    socket.on('order.refunded', (data) {
-      final event = _parseOrder(data);
-      if (event != null && _isForCurrentBusiness(event.businessId)) {
-        _orderChangedCtrl.add(event);
-      }
-    });
-
-    // ── Kitchen-ticket events (additive — order events above untouched) ───
-    socket.on('kitchen_ticket_created', (data) {
-      final event = _parseTicket(data);
-      if (event != null && _isForCurrentBusiness(event.businessId)) {
-        _ticketCreatedCtrl.add(event);
-      }
-    });
-
-    socket.on('kitchen_ticket_updated', (data) {
-      final event = _parseTicket(data);
-      if (event != null && _isForCurrentBusiness(event.businessId)) {
-        _ticketUpdatedCtrl.add(event);
-      }
-    });
-
-    socket.on('kitchen_ticket_ready', (data) {
-      final event = _parseTicket(data);
-      if (event != null && _isForCurrentBusiness(event.businessId)) {
-        _ticketReadyCtrl.add(event);
-      }
-    });
-
-    socket.on('kitchen_ticket_closed', (data) {
-      final event = _parseTicket(data);
-      if (event != null && _isForCurrentBusiness(event.businessId)) {
-        _ticketClosedCtrl.add(event);
-      }
-    });
-
-    socket.on('table.updated', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        if (!_isForCurrentBusiness(payload['business_id']?.toString())) return;
-        _tableUpdatedCtrl.add(payload);
-        // Forward directly into FloorPlanState so any terminal's table change
-        // is reflected on THIS device's Dine-In without a network call.
-        FloorPlanState.instance.handleLiveTableUpdate(payload);
-      }
-    });
-
-    socket.on('terminal.updated', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        if (!_isForCurrentBusiness(payload['business_id']?.toString())) return;
-        _terminalUpdatedCtrl.add(payload);
-      }
-    });
-
-    // ── Cash Float / Cash Drawer events ──────────────────
-    socket.on('cash_float:opened', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        if (!_isForCurrentBusiness(payload['business_id']?.toString())) return;
-        _cashFloatCtrl.add({'event': 'opened', 'data': payload});
-      }
-    });
-
-    socket.on('cash_float:transaction', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        if (!_isForCurrentBusiness(payload['business_id']?.toString())) return;
-        _cashFloatCtrl.add({'event': 'transaction', 'data': payload});
-      }
-    });
-
-    socket.on('cash_float:closed', (data) {
-      if (data is Map) {
-        final payload = Map<String, dynamic>.from(data);
-        if (!_isForCurrentBusiness(payload['business_id']?.toString())) return;
-        _cashFloatCtrl.add({'event': 'closed', 'data': payload});
-      }
-    });
-
-    // ── Stock and inventory updates ───────────────────────
-    bool isOwnTerminalEcho(Map payload) {
-      final originRaw = payload['origin_terminal_id'];
-      final originId = originRaw is int
-          ? originRaw
-          : int.tryParse(originRaw?.toString() ?? '');
-      final mine = TerminalService.instance.current?.id;
-      return originId != null && mine != null && originId == mine;
-    }
-
-    socket.on('stock.updated', (data) async {
-      if (data is Map && data['updates'] is List) {
-        if (!_isForCurrentBusiness(data['business_id']?.toString())) return;
-        if (isOwnTerminalEcho(data)) return;
-        final updates = (data['updates'] as List)
-            .whereType<Map>()
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-        _queueStockUpdates(updates);
-      }
-    });
-
-    socket.on('product.created', (data) async {
-      if (data is Map) {
-        if (isOwnTerminalEcho(data)) return;
-        try {
-          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
-          await ProductCatalog.instance.saveProduct(prod);
-          return;
-        } catch (_) {}
-      }
-      unawaited(ProductCatalog.instance.syncPendingUpdates());
-    });
-
-    socket.on('product.updated', (data) async {
-      if (data is Map) {
-        if (isOwnTerminalEcho(data)) return;
-        try {
-          final prod = ProductModel.fromJson(Map<String, dynamic>.from(data));
-          await ProductCatalog.instance.saveProduct(prod);
-        } catch (_) {
-          unawaited(ProductCatalog.instance.syncPendingUpdates());
-        }
-      }
-    });
-
-    socket.on('product.deleted', (data) async {
-      if (data is Map && data['product_id'] != null) {
-        if (isOwnTerminalEcho(data)) return;
-        final id = int.tryParse(data['product_id'].toString());
-        if (id != null) {
-          await ProductCatalog.instance.removeProduct(id);
-        }
-      }
-      unawaited(ProductCatalog.instance.syncPendingUpdates());
-    });
-
-    for (final evt in const [
-      'modifier.created',
-      'modifier.updated',
-      'modifier.deleted',
-      'modifier_set.created',
-      'modifier_set.updated',
-      'modifier_set.deleted',
-    ]) {
+    for (final evt in _businessScopedEvents) {
       socket.on(evt, (data) {
-        if (data is Map && isOwnTerminalEcho(data)) return;
-        unawaited(ProductCatalog.instance.syncPendingUpdates());
+        unawaited(_handleIncomingEvent(evt, data));
       });
     }
 

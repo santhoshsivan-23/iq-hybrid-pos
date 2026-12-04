@@ -503,6 +503,7 @@ async function createProductForBusiness({
   try {
     emitToBusiness(effectiveBizId, 'product.created', {
       ...formattedProduct,
+      business_id: effectiveBizId,
       ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
     });
     if (formattedProduct.track_stock) {
@@ -1151,6 +1152,7 @@ async function updateProduct(req, res) {
       try {
         emitToBusiness(emitBizId, 'product.updated', {
           ...formattedProduct,
+          business_id: emitBizId,
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });
         emitToBusiness(emitBizId, 'stock.updated', {
@@ -1241,6 +1243,7 @@ async function deleteProduct(req, res) {
     if (bId) {
       try {
         emitToBusiness(bId, 'product.deleted', {
+          business_id: bId,
           product_id: parseInt(id, 10),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });

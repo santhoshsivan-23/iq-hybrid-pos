@@ -427,7 +427,8 @@ async function resolveTerminal(terminalId, businessId, runner = db) {
  * Fast-path checks in-memory cache first (0ms) and warms cache from DB on cold-start.
  */
 async function findOpenCashShiftId(businessId, runner = db) {
-  const bizId = String(businessId || (await getDefaultBusinessId())).trim();
+  const bizId = businessId ? String(businessId).trim() : '';
+  if (!bizId) return null;
 
   // 1. Fast-path: Check in-memory cache first (0ms, 0 SQL queries)
   const cachedShiftId = getActiveShiftFromCache(bizId);
@@ -1527,11 +1528,34 @@ async function createOrder(req, res) {
       });
     }
 
-    // The tenant this order belongs to, taken from the session in preference to the body / headers / query.
+    // The tenant this order belongs to: session first, then request body/headers/query,
+    // and finally DB table lookup for anonymous Smart Ordering QR orders.
     const reqBiz = business_id || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id;
-    const businessId = (req.user && req.user.business_id)
+    let prefetchedTableRows = null;
+    let businessId = (req.user && req.user.business_id)
       ? String(req.user.business_id).trim()
-      : (reqBiz ? String(reqBiz).trim() : (await getDefaultBusinessId()));
+      : (reqBiz ? String(reqBiz).trim() : '');
+
+    if (!businessId && table_id) {
+      const [tRows] = await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]);
+      prefetchedTableRows = tRows;
+      if (tRows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: `Table #${table_id} not found.`,
+        });
+      }
+      if (tRows[0].business_id) {
+        businessId = String(tRows[0].business_id).trim();
+      }
+    }
+
+    if (!businessId) {
+      return res.status(400).json({
+        success: false,
+        message: 'business_id is required.',
+      });
+    }
 
     // Validate business ID exists and is active on backend
     const bizValidation = await validateBusinessId(businessId);
@@ -1541,10 +1565,11 @@ async function createOrder(req, res) {
         message: bizValidation.message,
       });
     }
+    businessId = String(bizValidation.businessId || businessId).trim();
 
     // If table_id is specified (DineIn), verify the table belongs to this business
     if (table_id) {
-      const [tableRows] = await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]);
+      const tableRows = prefetchedTableRows || (await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]))[0];
       if (tableRows.length === 0) {
         return res.status(404).json({
           success: false,
@@ -2166,6 +2191,7 @@ async function createOrder(req, res) {
           [tId]
         );
         emitToBusiness(businessId, 'table.updated', {
+          business_id: businessId,
           table_id: tId,
           status: 'Reserved',
         });
@@ -2768,6 +2794,7 @@ async function deleteOrderById(req, res) {
         await conn.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [order.table_id]);
         try {
           emitToBusiness(actualBusinessId, 'table.updated', {
+            business_id: actualBusinessId,
             table_id: order.table_id,
             status: 'Available',
           });
@@ -2806,15 +2833,23 @@ async function deleteOrderById(req, res) {
         };
         emitToBusiness(actualBusinessId, 'kitchen_ticket_closed', closedPayload);
         if (order.table_id) {
-          emitToTable(order.table_id, 'kitchen_ticket_closed', closedPayload);
+          emitToTable(order.table_id, 'kitchen_ticket_closed', closedPayload, actualBusinessId);
         }
       }
     } catch (_) { }
 
     // Broadcast delete event via sockets if available
     try {
-      emitToBusiness(actualBusinessId, 'order:deleted', { orderId, orderNumber: order.order_number });
-      emitToBusiness(actualBusinessId, 'order:changed', { action: 'delete', orderId });
+      emitToBusiness(actualBusinessId, 'order:deleted', {
+        business_id: actualBusinessId,
+        orderId,
+        orderNumber: order.order_number,
+      });
+      emitToBusiness(actualBusinessId, 'order:changed', {
+        business_id: actualBusinessId,
+        action: 'delete',
+        orderId,
+      });
     } catch (_) { }
 
     return res.status(200).json({
@@ -2879,7 +2914,25 @@ async function updateOrderStatus(req, res) {
 
     const sourceTable = foundSource.table;
     const orderRow = foundSource.row;
-    const orderBusinessId = String(orderRow.business_id || (await getDefaultBusinessId())).trim();
+    const reqUserBiz = req.user && req.user.business_id ? String(req.user.business_id).trim() : '';
+    const orderRowBiz = orderRow.business_id ? String(orderRow.business_id).trim() : '';
+    if (reqUserBiz && orderRowBiz && reqUserBiz !== orderRowBiz) {
+      await conn.rollback();
+      return res.status(403).json({
+        success: false,
+        message: 'Order does not belong to the authenticated business.',
+      });
+    }
+    const orderBusinessId = String(
+      orderRowBiz || reqUserBiz || req.body?.business_id || req.headers['x-business-id'] || ''
+    ).trim();
+    if (!orderBusinessId) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Order is missing business_id.',
+      });
+    }
 
     let nextPaymentMethod = null;
     if (payment_method !== undefined && String(payment_method).trim() !== '') {
@@ -3543,7 +3596,7 @@ async function updateOrderStatus(req, res) {
           ord.applied_coupons = couponDetailsList;
           ord.coupon_details = couponDetails;
         }
-        const bId = ord.business_id || (await getDefaultBusinessId());
+        const bId = String(ord.business_id || orderBusinessId || '').trim();
         // Default true when terminal has no explicit record (legacy orders).
         const printReceipt = ord.terminal_print_receipt === null ? true : ord.terminal_print_receipt === 1;
 
@@ -3559,6 +3612,7 @@ async function updateOrderStatus(req, res) {
                   releasedTableOnUpdate = true;
                   await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
                   emitToBusiness(bId, 'table.updated', {
+                    business_id: bId,
                     table_id: ord.table_id,
                     status: 'Available',
                   });
@@ -3631,6 +3685,7 @@ async function updateOrderStatus(req, res) {
             }
 
             const eventPayload = {
+              business_id: bId,
               order_id: orderIdNum,
               order_number: ord.order_number,
               table_id: ord.table_id,
@@ -3672,13 +3727,14 @@ async function updateOrderStatus(req, res) {
               // Notify patron's Smart Ordering device — table is now free.
               if (ord.table_id) {
                 emitToTable(ord.table_id, 'table_order.completed', {
+                  business_id: bId,
                   order_id: orderIdNum,
                   order_number: ord.order_number,
                   table_id: ord.table_id,
                   order_status: order_status,
                   payment_method: ord.payment_method,
                   split_payments: parseSplitPayments(ord.split_payments),
-                });
+                }, bId);
               }
             }
           }
@@ -4378,24 +4434,7 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Items cannot be empty.' });
         }
 
-        const suppliedBizId = bodyBusinessId || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || req.user?.business_id;
-        if (!suppliedBizId) {
-          return res.status(400).json({
-            success: false,
-            message: 'Business ID is required.',
-          });
-        }
-
-        const bizValidation = await validateBusinessId(suppliedBizId);
-        if (!bizValidation.valid) {
-          return res.status(400).json({
-            success: false,
-            message: bizValidation.message,
-          });
-        }
-        const validatedBiz = String(bizValidation.businessId).trim();
-
-        // Verify table exists and validate business attribution
+        // Verify table exists first so anonymous Smart Ordering requests can also resolve DB business_id
         const [tableRows] = await db.execute(
           `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ? LIMIT 1`,
           [tId]
@@ -4406,12 +4445,31 @@ async function claimKitchenPrint(req, res) {
 
         const tableRecord = tableRows[0];
         const tableBiz = tableRecord.business_id ? String(tableRecord.business_id).trim() : null;
-        if (tableBiz && tableBiz !== validatedBiz) {
+        const explicitBizId = bodyBusinessId || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || req.user?.business_id;
+        const suppliedBizId = explicitBizId ? String(explicitBizId).trim() : tableBiz;
+
+        if (!suppliedBizId) {
+          return res.status(400).json({
+            success: false,
+            message: 'Business ID is required.',
+          });
+        }
+
+        if (explicitBizId && tableBiz && tableBiz !== String(explicitBizId).trim()) {
           return res.status(403).json({
             success: false,
             message: 'Table does not belong to the specified business.',
           });
         }
+
+        const bizValidation = await validateBusinessId(suppliedBizId);
+        if (!bizValidation.valid) {
+          return res.status(400).json({
+            success: false,
+            message: bizValidation.message,
+          });
+        }
+        const validatedBiz = String(bizValidation.businessId || suppliedBizId).trim();
 
         // Validate Dynamic QR token if provided (Static QR scans do not include a token)
         const qrToken =
@@ -4510,7 +4568,7 @@ async function claimKitchenPrint(req, res) {
           ? String(req.user.business_id).trim()
           : (order.business_id
             ? String(order.business_id).trim()
-            : (validatedBiz || (await getDefaultBusinessId())));
+            : validatedBiz);
 
         const normalizedAppendItems = items.map((newItem) => {
           const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
@@ -4819,6 +4877,7 @@ async function claimKitchenPrint(req, res) {
         // Keep table reserved and notify floor plan
         await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
         emitToBusiness(bId, 'table.updated', {
+          business_id: bId,
           table_id: tId,
           status: 'Reserved',
         });
@@ -4875,7 +4934,7 @@ async function claimKitchenPrint(req, res) {
           timestamp: new Date().toISOString(),
         };
         emitToBusiness(bId, 'order.updated', broadcastPayload);
-        emitToTable(tId, 'table_order.updated', broadcastPayload);
+        emitToTable(tId, 'table_order.updated', broadcastPayload, bId);
 
         const [updatedOrderRows] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
@@ -5750,6 +5809,7 @@ async function claimKitchenPrint(req, res) {
         // 10. Broadcast via socket
         try {
           emitToBusiness(businessId, 'order.refunded', {
+            business_id: businessId,
             order_id: orderId,
             order_number: order.order_number,
             refund_id: refundId,

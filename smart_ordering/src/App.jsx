@@ -32,8 +32,10 @@ import {
   connectTableSocket,
   disconnectTableSocket,
   onTableSocketReconnect,
+  offTableSocketReconnect,
   onTableEvent,
   offTableEvent,
+  isAuthorizedTableEvent,
 } from './api/socket';
 
 // Components
@@ -894,11 +896,19 @@ useEffect(() => {
   // Register snapshot sync on every reconnect (catches missed events).
   onTableSocketReconnect(checkActiveOrder);
 
-  // Listen for real-time table events.
-  const handleOrderUpdated = () => checkActiveOrder();
-  const handleOrderCompleted = () => checkActiveOrder();
+  // Listen for real-time table events (pre-validated for table & business_id in socket.js).
+  const handleOrderUpdated = (payload) => {
+    if (!isAuthorizedTableEvent(payload)) return;
+    checkActiveOrder();
+  };
+  const handleOrderCompleted = (payload) => {
+    if (!isAuthorizedTableEvent(payload)) return;
+    checkActiveOrder();
+  };
   const handleTableUpdated = (updatedTable) => {
-    if (updatedTable && String(updatedTable.id) === String(tableId)) {
+    if (!isAuthorizedTableEvent(updatedTable)) return;
+    const updatedTableId = updatedTable.id ?? updatedTable.table_id;
+    if (updatedTableId != null && String(updatedTableId) === String(tableId)) {
       setTableInfo((prev) => ({ ...prev, ...updatedTable }));
       if (updatedTable.status === 'Reserved') {
         setViewMode('table_reserved');
@@ -908,6 +918,7 @@ useEffect(() => {
     }
   };
   const handleKitchenReady = (data) => {
+    if (!isAuthorizedTableEvent(data)) return;
     checkActiveOrder();
     console.log('Kitchen ready event:', data);
   };
@@ -928,6 +939,7 @@ useEffect(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
   return () => {
+    offTableSocketReconnect(checkActiveOrder);
     offTableEvent('table_order.updated', handleOrderUpdated);
     offTableEvent('table_order.completed', handleOrderCompleted);
     offTableEvent('table.updated', handleTableUpdated);
