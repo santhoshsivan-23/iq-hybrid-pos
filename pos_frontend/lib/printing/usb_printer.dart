@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../models/receipt_model.dart';
 import 'android_usb_printer.dart';
 import 'esc_pos.dart';
+import 'printer_job_queue.dart';
 
 /// PowerShell raw-print helper script using C# winspool.drv P/Invoke.
 ///
@@ -114,6 +115,16 @@ Future<void> printViaUsb({
 Future<void> sendRawToUsb({
   required String deviceName,
   required Uint8List bytes,
+}) {
+  return PrinterJobQueue.instance.enqueue(
+    PrinterJobQueue.usbTransportKey(deviceName),
+    () => _sendRawToUsbDirect(deviceName: deviceName, bytes: bytes),
+  );
+}
+
+Future<void> _sendRawToUsbDirect({
+  required String deviceName,
+  required Uint8List bytes,
 }) async {
   final buffer = bytes;
 
@@ -128,11 +139,11 @@ Future<void> sendRawToUsb({
         'LAN printer instead.');
   }
 
-  // 2. Write the buffer and powershell script to temp files
+  // 2. Write the buffer and powershell script to collision-safe temp files
   final tempDir = Directory.systemTemp.path;
-  final stamp = DateTime.now().millisecondsSinceEpoch;
-  final binPath = '$tempDir${Platform.pathSeparator}receipt-$stamp.bin';
-  final scriptPath = '$tempDir${Platform.pathSeparator}print-raw-$stamp.ps1';
+  final uid = PrinterJobQueue.instance.nextUniqueTempId();
+  final binPath = '$tempDir${Platform.pathSeparator}receipt-$uid.bin';
+  final scriptPath = '$tempDir${Platform.pathSeparator}print-raw-$uid.ps1';
 
   try {
     await File(binPath).writeAsBytes(buffer, flush: true);

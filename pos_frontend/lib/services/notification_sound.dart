@@ -12,6 +12,13 @@ class NotificationSound {
 
   final AudioPlayer _player = AudioPlayer();
   bool _muted = false;
+  bool _isHardwarePlaying = false;
+  bool _hardwareReplayQueued = false;
+  DateTime? _lastHardwarePlayAt;
+
+  /// Minimum interval between overlapping real audio chimes so simultaneous
+  /// orders coalesce cleanly instead of crashing/cutting off native audio.
+  static const Duration _minHardwareChimeGap = Duration(milliseconds: 400);
 
   /// Test seam to intercept audio playback in headless unit/widget tests.
   @visibleForTesting
@@ -22,9 +29,8 @@ class NotificationSound {
 
   /// Plays the chime, falling back to the platform alert sound.
   ///
-  /// A missing audio backend must never take down the order that triggered it,
-  /// so every failure here is swallowed: a silent alert still leaves the popup
-  /// and the refreshed order list.
+  /// Concurrent hardware playback requests are serialized and rapid bursts are
+  /// coalesced so native audio channels never overlap or distort.
   Future<void> playNewOrder() async {
     if (_muted) return;
 
@@ -33,18 +39,41 @@ class NotificationSound {
       return;
     }
 
+    if (_isHardwarePlaying) {
+      _hardwareReplayQueued = true;
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastHardwarePlayAt != null &&
+        now.difference(_lastHardwarePlayAt!) < _minHardwareChimeGap) {
+      return;
+    }
+
+    _isHardwarePlaying = true;
     try {
-      // Restarts cleanly when two orders land within the chime's length,
-      // instead of the second one being dropped while the first still plays.
-      await _player.stop();
-      await _player.play(AssetSource('sounds/new_order.wav'));
-    } catch (error) {
-      debugPrint('Chime unavailable, falling back to system alert: $error');
-      try {
-        await SystemSound.play(SystemSoundType.alert);
-      } catch (_) {
-        // Nothing further to try — stay silent rather than throw.
-      }
+      do {
+        _hardwareReplayQueued = false;
+        final startedAt = DateTime.now();
+        if (_lastHardwarePlayAt != null &&
+            startedAt.difference(_lastHardwarePlayAt!) < _minHardwareChimeGap) {
+          continue;
+        }
+        _lastHardwarePlayAt = startedAt;
+        try {
+          await _player.stop();
+          await _player.play(AssetSource('sounds/new_order.wav'));
+        } catch (error) {
+          debugPrint('Chime unavailable, falling back to system alert: $error');
+          try {
+            await SystemSound.play(SystemSoundType.alert);
+          } catch (_) {
+            // Nothing further to try — stay silent rather than throw.
+          }
+        }
+      } while (_hardwareReplayQueued);
+    } finally {
+      _isHardwarePlaying = false;
     }
   }
 

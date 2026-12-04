@@ -76,11 +76,13 @@ class FloorPlanState extends ChangeNotifier {
 
   FloorPlanStatus _status = FloorPlanStatus.idle;
   bool _isRefreshing = false;
+  bool _isReconnectSyncing = false;
   bool _hasTriggeredLaunchStatusSync = false;
   Future<bool>? _launchStatusSyncFuture;
   String? _lastError;
   bool _lastErrorOffline = false;
   DateTime? _lastSyncedAt;
+  final Map<int, Future<void>> _tableActionQueues = <int, Future<void>>{};
 
   // ── Public getters ───────────────────────────────────
 
@@ -302,6 +304,30 @@ class FloorPlanState extends ChangeNotifier {
     return false;
   }
 
+  /// Refreshes table statuses cleanly after a Socket.IO reconnection so any
+  /// table transitions missed during a network dropout are recovered.
+  Future<bool> syncTableStatusesAfterReconnect() async {
+    if (_isRefreshing || _isReconnectSyncing) return false;
+    _isReconnectSyncing = true;
+    try {
+      await ensureLoaded();
+      final businessId =
+          _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+      if (businessId.isEmpty) return false;
+      final result = await repository.syncStatuses(businessId: businessId);
+      if (result.success) {
+        await _commitSyncResult(businessId, result);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('FloorPlanState.syncTableStatusesAfterReconnect warning: $e');
+      return false;
+    } finally {
+      _isReconnectSyncing = false;
+    }
+  }
+
   Future<void> _commitSyncResult(
     String businessId,
     FloorPlanSyncResult result,
@@ -324,6 +350,31 @@ class FloorPlanState extends ChangeNotifier {
   // call, then fire notifyListeners() for instant UI repaint.
   // None of them call the API — they are used AFTER a successful API call.
 
+  /// Executes table state & storage mutations strictly sequentially per [tableId]
+  /// so concurrent orders affecting different tables run independently while
+  /// multiple updates for the same table preserve exact arrival order.
+  ///
+  /// When the queue for [tableId] is idle, [action] begins immediately in the
+  /// current microtask so synchronous in-memory visibility is preserved.
+  Future<void> _enqueueForTable(
+    int tableId,
+    Future<void> Function() action,
+  ) {
+    final prev = _tableActionQueues[tableId];
+    final Future<void> currentRun = prev == null
+        ? action()
+        : prev.catchError((_) {}).then((_) => action());
+
+    late final Future<void> tracked;
+    tracked = currentRun.whenComplete(() {
+      if (identical(_tableActionQueues[tableId], tracked)) {
+        _tableActionQueues.remove(tableId);
+      }
+    });
+    _tableActionQueues[tableId] = tracked;
+    return tracked;
+  }
+
   /// Called after a Dine-In order is successfully placed (Kitchen In).
   ///
   /// Marks the table as Reserved with the new active order, locally and in
@@ -332,44 +383,46 @@ class FloorPlanState extends ChangeNotifier {
     required int tableId,
     required int orderId,
     required String orderNumber,
-  }) async {
-    await _mutateTable(tableId, (t) => t.copyWith(
+  }) =>
+      _enqueueForTable(tableId, () async {
+        await _mutateTable(tableId, (t) => t.copyWith(
+              status: 'Reserved',
+              hasActiveOrder: true,
+              activeOrderId: orderId,
+              activeOrderNumber: orderNumber,
+            ));
+
+        await _persistTableStatus(
+          tableId: tableId,
           status: 'Reserved',
           hasActiveOrder: true,
           activeOrderId: orderId,
           activeOrderNumber: orderNumber,
-        ));
-
-    await _persistTableStatus(
-      tableId: tableId,
-      status: 'Reserved',
-      hasActiveOrder: true,
-      activeOrderId: orderId,
-      activeOrderNumber: orderNumber,
-    );
-  }
+        );
+      });
 
   /// Called after a Dine-In order is completed / payment done / table released.
   ///
   /// Marks the table as Available locally and in SQLite. No API call.
-  Future<void> onTableReleased({required int tableId}) async {
-    await _mutateTable(tableId, (t) => t.copyWith(
+  Future<void> onTableReleased({required int tableId}) =>
+      _enqueueForTable(tableId, () async {
+        await _mutateTable(tableId, (t) => t.copyWith(
+              status: 'Available',
+              hasActiveOrder: false,
+              clearActiveOrder: true,
+            ));
+
+        await _persistTableStatus(
+          tableId: tableId,
           status: 'Available',
           hasActiveOrder: false,
-          clearActiveOrder: true,
-        ));
+        );
 
-    await _persistTableStatus(
-      tableId: tableId,
-      status: 'Available',
-      hasActiveOrder: false,
-    );
-
-    await OrderSqlite.instance.clearActiveOrdersForTable(
-      tableId,
-      businessId: _businessId,
-    );
-  }
+        await OrderSqlite.instance.clearActiveOrdersForTable(
+          tableId,
+          businessId: _businessId,
+        );
+      });
 
   /// Called after a manual reserve/unreserve toggle (Available ↔ Reserved).
   ///
@@ -378,20 +431,21 @@ class FloorPlanState extends ChangeNotifier {
   Future<void> onTableStatusChanged({
     required int tableId,
     required String status,
-  }) async {
-    await _mutateTable(tableId, (t) => t.copyWith(
-          status: status,
-        ));
+  }) =>
+      _enqueueForTable(tableId, () async {
+        await _mutateTable(tableId, (t) => t.copyWith(
+              status: status,
+            ));
 
-    final existing = _tableById[tableId];
-    await _persistTableStatus(
-      tableId: tableId,
-      status: status,
-      hasActiveOrder: existing?.hasActiveOrder ?? false,
-      activeOrderId: existing?.activeOrderId,
-      activeOrderNumber: existing?.activeOrderNumber,
-    );
-  }
+        final existing = _tableById[tableId];
+        await _persistTableStatus(
+          tableId: tableId,
+          status: status,
+          hasActiveOrder: existing?.hasActiveOrder ?? false,
+          activeOrderId: existing?.activeOrderId,
+          activeOrderNumber: existing?.activeOrderNumber,
+        );
+      });
 
   // ── Real-time event handlers (Socket.IO) ──────────────────────────────────
 
@@ -405,41 +459,43 @@ class FloorPlanState extends ChangeNotifier {
         : int.tryParse(data['table_id']?.toString() ?? '');
     if (tableId == null) return;
 
-    final status = data['status'] as String?;
-    final hasActiveOrder = data['has_active_order'] == true ||
-        data['has_active_order'] == 1 ||
-        data['has_active_order'] == '1';
-    final activeOrderId = data['active_order_id'] is int
-        ? data['active_order_id'] as int?
-        : int.tryParse(data['active_order_id']?.toString() ?? '');
-    final activeOrderNumber = data['active_order_number'] as String?;
+    await _enqueueForTable(tableId, () async {
+      final status = data['status'] as String?;
+      final hasActiveOrder = data['has_active_order'] == true ||
+          data['has_active_order'] == 1 ||
+          data['has_active_order'] == '1';
+      final activeOrderId = data['active_order_id'] is int
+          ? data['active_order_id'] as int?
+          : int.tryParse(data['active_order_id']?.toString() ?? '');
+      final activeOrderNumber = data['active_order_number'] as String?;
 
-    if (status != null) {
-      await _mutateTable(tableId, (t) => t.copyWith(
-            status: status,
-            hasActiveOrder: hasActiveOrder,
-            activeOrderId: hasActiveOrder ? (activeOrderId ?? t.activeOrderId) : null,
-            activeOrderNumber:
-                hasActiveOrder ? (activeOrderNumber ?? t.activeOrderNumber) : null,
-            clearActiveOrder: !hasActiveOrder,
-          ));
+      if (status != null) {
+        await _mutateTable(tableId, (t) => t.copyWith(
+              status: status,
+              hasActiveOrder: hasActiveOrder,
+              activeOrderId: hasActiveOrder ? (activeOrderId ?? t.activeOrderId) : null,
+              activeOrderNumber:
+                  hasActiveOrder ? (activeOrderNumber ?? t.activeOrderNumber) : null,
+              clearActiveOrder: !hasActiveOrder,
+            ));
 
-      await _persistTableStatus(
-        tableId: tableId,
-        status: status,
-        hasActiveOrder: hasActiveOrder,
-        activeOrderId: hasActiveOrder ? activeOrderId : null,
-        activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
-      );
-
-      if (status == 'Available' ||
-          (data.containsKey('has_active_order') && !hasActiveOrder)) {
-        await OrderSqlite.instance.clearActiveOrdersForTable(
-          tableId,
-          businessId: _businessId,
+        await _persistTableStatus(
+          tableId: tableId,
+          status: status,
+          hasActiveOrder: hasActiveOrder,
+          activeOrderId: hasActiveOrder ? activeOrderId : null,
+          activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
         );
+
+        if (status == 'Available' ||
+            (data.containsKey('has_active_order') && !hasActiveOrder)) {
+          await OrderSqlite.instance.clearActiveOrdersForTable(
+            tableId,
+            businessId: _businessId,
+          );
+        }
       }
-    }
+    });
   }
 
   /// Handles an incoming `order.created` / `order.updated` Socket.IO event.
@@ -451,39 +507,41 @@ class FloorPlanState extends ChangeNotifier {
     final tableId = event.tableId;
     if (tableId == null) return;
 
-    final isClosed = event.isCompleted || event.orderStatus == 'Cancelled';
-    final targetStatus = isClosed ? 'Available' : 'Reserved';
-    final hasActive = !isClosed;
-    final activeId = isClosed ? null : event.orderId;
-    final activeNum = isClosed ? null : event.orderNumber;
+    await _enqueueForTable(tableId, () async {
+      final isClosed = event.isCompleted || event.orderStatus == 'Cancelled';
+      final targetStatus = isClosed ? 'Available' : 'Reserved';
+      final hasActive = !isClosed;
+      final activeId = isClosed ? null : event.orderId;
+      final activeNum = isClosed ? null : event.orderNumber;
 
-    await _mutateTable(tableId, (t) => t.copyWith(
-          status: targetStatus,
-          hasActiveOrder: hasActive,
-          activeOrderId: activeId,
-          activeOrderNumber: activeNum,
-          clearActiveOrder: isClosed,
-        ));
+      await _mutateTable(tableId, (t) => t.copyWith(
+            status: targetStatus,
+            hasActiveOrder: hasActive,
+            activeOrderId: activeId,
+            activeOrderNumber: activeNum,
+            clearActiveOrder: isClosed,
+          ));
 
-    await _persistTableStatus(
-      tableId: tableId,
-      status: targetStatus,
-      hasActiveOrder: hasActive,
-      activeOrderId: activeId,
-      activeOrderNumber: activeNum,
-    );
-
-    if (isClosed) {
-      if (event.orderStatus == 'Cancelled') {
-        await OrderSqlite.instance.deleteOrder(event.orderId);
-      } else {
-        await OrderSqlite.instance.updateOrderStatus(event.orderId, event.orderStatus);
-      }
-      await OrderSqlite.instance.clearActiveOrdersForTable(
-        tableId,
-        businessId: _businessId,
+      await _persistTableStatus(
+        tableId: tableId,
+        status: targetStatus,
+        hasActiveOrder: hasActive,
+        activeOrderId: activeId,
+        activeOrderNumber: activeNum,
       );
-    }
+
+      if (isClosed) {
+        if (event.orderStatus == 'Cancelled') {
+          await OrderSqlite.instance.deleteOrder(event.orderId);
+        } else {
+          await OrderSqlite.instance.updateOrderStatus(event.orderId, event.orderStatus);
+        }
+        await OrderSqlite.instance.clearActiveOrdersForTable(
+          tableId,
+          businessId: _businessId,
+        );
+      }
+    });
   }
 
   // ── Session lifecycle ─────────────────────────────────────────────────────
@@ -498,9 +556,11 @@ class FloorPlanState extends ChangeNotifier {
     _tables = const [];
     _tablesByFloor = const {};
     _tableById = const {};
+    _tableActionQueues.clear();
     _businessId = '';
     _status = FloorPlanStatus.idle;
     _isRefreshing = false;
+    _isReconnectSyncing = false;
     _hasTriggeredLaunchStatusSync = false;
     _launchStatusSyncFuture = null;
     _lastError = null;

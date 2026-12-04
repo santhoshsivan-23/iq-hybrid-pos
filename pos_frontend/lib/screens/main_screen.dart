@@ -10,7 +10,6 @@ import '../services/auth_service.dart';
 import '../services/barcode_scanner_service.dart';
 import '../services/business_module_service.dart';
 import '../services/cash_float_service.dart';
-import '../services/socket_service.dart';
 import '../services/terminal_service.dart';
 import '../services/today_report_background_service.dart';
 import '../widgets/api_error_toaster.dart';
@@ -59,28 +58,13 @@ class _MainScreenState extends State<MainScreen> {
   /// False → grid view  (icon only,    72 px wide)
   bool _isListView = true;
 
-  /// Bumped whenever a live order arrives. Order-list screens take it as their
-  /// [Key], so Flutter rebuilds them from scratch and they refetch — that keeps
-  /// the refresh here instead of every screen needing its own socket listener.
-  int _liveOrderRevision = 0;
-
   UserModel? _currentUser;
-
-  /// Subscribed here directly.
-  ///
-  /// This used to arrive through the alert-card overlay that wrapped the shell,
-  /// which meant the refresh was a side effect of showing a popup. The popup is
-  /// gone — arrivals are collected in the header's bell now — but the boards
-  /// still have to notice an order landed, so the subscription moved to the one
-  /// widget that was always going to outlive it.
-  StreamSubscription<OrderEvent>? _orderSub;
 
   @override
   void initState() {
     super.initState();
     _loadUser();
     AuthService.instance.activeUserNotifier.addListener(_onActiveUserChanged);
-    _orderSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
     SettingsService.instance.getViewOrdersMode().then((_) {
       if (mounted) setState(() {});
     });
@@ -108,7 +92,6 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   void dispose() {
-    _orderSub?.cancel();
     AuthService.instance.activeUserNotifier.removeListener(_onActiveUserChanged);
     SettingsService.instance.syncRevision.removeListener(_onSettingsSynced);
     super.dispose();
@@ -123,11 +106,6 @@ class _MainScreenState extends State<MainScreen> {
 
   void _onSettingsSynced() {
     if (mounted) setState(() {});
-  }
-
-  void _onLiveOrder(OrderEvent event) {
-    if (!mounted) return;
-    setState(() => _liveOrderRevision++);
   }
 
   void _toggleSidebar() {
@@ -279,7 +257,6 @@ class _MainScreenState extends State<MainScreen> {
         return ViewOrdersScreen(onMenuToggle: _toggleSidebar);
       case PosSection.salesHistory:
         return SalesHistoryScreen(
-          key: ValueKey('history-$_liveOrderRevision'),
           onMenuToggle: _toggleSidebar,
         );
       case PosSection.cashShifts:

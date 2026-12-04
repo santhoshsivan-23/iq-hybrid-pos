@@ -51,33 +51,66 @@ class CashFloatService {
 
   StreamSubscription? _socketSub;
   StreamSubscription? _orderSub;
+  Timer? _shiftRefreshDebounce;
+  bool _isShiftRefreshRunning = false;
+  bool _shiftRefreshQueued = false;
 
   void _initSocketListeners() {
     _socketSub = SocketService.instance.onCashFloatEvent.listen((event) {
       final evType = event['event']?.toString();
       if (evType == 'opened' || evType == 'transaction') {
-        fetchCurrentShift().then((shift) {
-          if (shift != null && shift.id > 0) {
-            SettingsService.instance.setLocalShiftId(shift.id);
-          }
-        });
+        _scheduleShiftRefresh(persistShiftId: true);
       } else if (evType == 'closed') {
+        _shiftRefreshDebounce?.cancel();
+        _shiftRefreshQueued = false;
         currentShift.value = null;
         isOpen.value = false;
         SettingsService.instance.setLocalShiftId(null);
       }
     });
 
-    // When an order is completed or refunded on any terminal, update our live drawer balance
-    _orderSub = SocketService.instance.onOrderChanged.listen((_) {
-      if (isOpen.value) {
-        fetchCurrentShift();
-      }
+    // Only order events that settle payment or reverse drawer totals (Completed,
+    // Refunded, Cancelled) can change cash drawer totals — skip KitchenIn/Pending.
+    _orderSub = SocketService.instance.onOrderChanged.listen((event) {
+      if (!isOpen.value) return;
+      final affectsDrawer = event.isCompleted ||
+          event.isRefunded ||
+          event.orderStatus == 'Cancelled';
+      if (!affectsDrawer) return;
+      _scheduleShiftRefresh();
     });
+  }
+
+  void _scheduleShiftRefresh({bool persistShiftId = false}) {
+    _shiftRefreshDebounce?.cancel();
+    _shiftRefreshDebounce = Timer(const Duration(milliseconds: 350), () {
+      _runCoalescedShiftRefresh(persistShiftId: persistShiftId);
+    });
+  }
+
+  Future<void> _runCoalescedShiftRefresh({bool persistShiftId = false}) async {
+    if (_isShiftRefreshRunning) {
+      _shiftRefreshQueued = true;
+      return;
+    }
+    _isShiftRefreshRunning = true;
+    try {
+      do {
+        _shiftRefreshQueued = false;
+        final shift = await fetchCurrentShift();
+        if (persistShiftId && shift != null && shift.id > 0) {
+          await SettingsService.instance.setLocalShiftId(shift.id);
+        }
+      } while (_shiftRefreshQueued);
+    } finally {
+      _isShiftRefreshRunning = false;
+    }
   }
 
   /// Clean up subscriptions if needed
   void dispose() {
+    _shiftRefreshDebounce?.cancel();
+    _shiftRefreshDebounce = null;
     _socketSub?.cancel();
     _orderSub?.cancel();
   }

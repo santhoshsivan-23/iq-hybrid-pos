@@ -69,6 +69,8 @@ class _OdsScreenState extends State<OdsScreen> {
   StreamSubscription<KitchenTicketEvent>? _updatedSub;
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
+  int _fetchSeq = 0;
 
   @override
   void initState() {
@@ -94,6 +96,7 @@ class _OdsScreenState extends State<OdsScreen> {
     _updatedSub?.cancel();
     _readySub?.cancel();
     _closedSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -104,6 +107,9 @@ class _OdsScreenState extends State<OdsScreen> {
     _updatedSub = SocketService.instance.onTicketUpdated.listen(_onTicketCreated);
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
+    _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (mounted) _fetchTickets(showSpinner: false);
+    });
   }
 
   /// A ticket arrived or reopened to KitchenIn — move it to Preparing.
@@ -177,6 +183,7 @@ class _OdsScreenState extends State<OdsScreen> {
   // ── Data load ─────────────────────────────────────────────
 
   Future<void> _fetchTickets({bool showSpinner = true}) async {
+    final seq = ++_fetchSeq;
     if (showSpinner) setState(() => _isLoading = true);
 
     try {
@@ -189,7 +196,7 @@ class _OdsScreenState extends State<OdsScreen> {
         OrderService.instance.getKitchenTickets(status: 'Ready',     orderType: orderType),
       ]);
 
-      if (!mounted) return;
+      if (!mounted || seq != _fetchSeq) return;
 
       final rawPrep = results[0]['success'] == true
           ? (results[0]['tickets'] as List<dynamic>? ?? [])

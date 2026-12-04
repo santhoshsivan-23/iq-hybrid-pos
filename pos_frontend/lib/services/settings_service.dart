@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -90,6 +91,7 @@ class SettingsService {
   List<TaxItemModel> _cachedTaxes = const [];
   List<TaxGroupModel> _cachedTaxGroups = const [];
   TaxGroupModel? _cachedActiveTaxGroup;
+  Future<void>? _tablePrefsTail;
   List<TaxItemModel> get cachedTaxes => _cachedTaxes;
   List<TaxGroupModel> get cachedTaxGroups => _cachedTaxGroups;
   TaxGroupModel? get cachedActiveTaxGroup => _cachedActiveTaxGroup;
@@ -3018,8 +3020,42 @@ class SettingsService {
     }
   }
 
+  Future<T> _enqueueTablePrefsWrite<T>(Future<T> Function() action) {
+    final prev = _tablePrefsTail;
+    final completer = Completer<T>();
+    late final Future<void> nextTail;
+    final Future<T> run = prev == null
+        ? Future<T>.sync(action)
+        : prev.catchError((_) {}).then((_) => action());
+    nextTail = run.then((result) {
+      if (!completer.isCompleted) completer.complete(result);
+    }, onError: (Object err, StackTrace st) {
+      if (!completer.isCompleted) completer.completeError(err, st);
+    }).whenComplete(() {
+      if (identical(_tablePrefsTail, nextTail)) {
+        _tablePrefsTail = null;
+      }
+    });
+    _tablePrefsTail = nextTail;
+    return completer.future;
+  }
+
+  /// Waits for any queued table preference writes to finish and resets the tail.
+  @visibleForTesting
+  Future<void> drainTablePrefsQueue() async {
+    final tail = _tablePrefsTail;
+    if (tail != null) {
+      await tail.catchError((_) {});
+    }
+    _tablePrefsTail = null;
+  }
+
   /// Replaces the tables stored in SharedPreferences.
-  Future<void> saveLocalTables(List<TableModel> tables) async {
+  Future<void> saveLocalTables(List<TableModel> tables) {
+    return _enqueueTablePrefsWrite(() => _saveLocalTablesUnsafe(tables));
+  }
+
+  Future<void> _saveLocalTablesUnsafe(List<TableModel> tables) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
@@ -3031,39 +3067,45 @@ class SettingsService {
     }
   }
 
-  Future<void> upsertLocalTable(TableModel table) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!prefs.containsKey(prefSyncedTablesKey)) return;
-      final existing = await getLocalTables();
-      final idx = existing.indexWhere((t) => t.id == table.id);
-      if (idx == -1) {
-        existing.add(table);
-      } else {
-        existing[idx] = table;
-      }
-      await saveLocalTables(existing);
-    } catch (_) {}
+  Future<void> upsertLocalTable(TableModel table) {
+    return _enqueueTablePrefsWrite(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!prefs.containsKey(prefSyncedTablesKey)) return;
+        final existing = await getLocalTables();
+        final idx = existing.indexWhere((t) => t.id == table.id);
+        if (idx == -1) {
+          existing.add(table);
+        } else {
+          existing[idx] = table;
+        }
+        await _saveLocalTablesUnsafe(existing);
+      } catch (_) {}
+    });
   }
 
-  Future<void> removeLocalTable(int tableId) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!prefs.containsKey(prefSyncedTablesKey)) return;
-      final existing = await getLocalTables();
-      existing.removeWhere((t) => t.id == tableId);
-      await saveLocalTables(existing);
-    } catch (_) {}
+  Future<void> removeLocalTable(int tableId) {
+    return _enqueueTablePrefsWrite(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!prefs.containsKey(prefSyncedTablesKey)) return;
+        final existing = await getLocalTables();
+        existing.removeWhere((t) => t.id == tableId);
+        await _saveLocalTablesUnsafe(existing);
+      } catch (_) {}
+    });
   }
 
-  Future<void> removeLocalTablesForFloor(int floorId) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!prefs.containsKey(prefSyncedTablesKey)) return;
-      final existing = await getLocalTables();
-      existing.removeWhere((t) => t.floorId == floorId);
-      await saveLocalTables(existing);
-    } catch (_) {}
+  Future<void> removeLocalTablesForFloor(int floorId) {
+    return _enqueueTablePrefsWrite(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!prefs.containsKey(prefSyncedTablesKey)) return;
+        final existing = await getLocalTables();
+        existing.removeWhere((t) => t.floorId == floorId);
+        await _saveLocalTablesUnsafe(existing);
+      } catch (_) {}
+    });
   }
 
   Future<void> updateLocalTableStatus({
@@ -3072,22 +3114,24 @@ class SettingsService {
     required bool hasActiveOrder,
     int? activeOrderId,
     String? activeOrderNumber,
-  }) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!prefs.containsKey(prefSyncedTablesKey)) return;
-      final existing = await getLocalTables();
-      final idx = existing.indexWhere((t) => t.id == tableId);
-      if (idx == -1) return;
-      final t = existing[idx];
-      existing[idx] = t.copyWith(
-        status: status,
-        hasActiveOrder: hasActiveOrder,
-        activeOrderId: hasActiveOrder ? activeOrderId : null,
-        activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
-      );
-      await saveLocalTables(existing);
-    } catch (_) {}
+  }) {
+    return _enqueueTablePrefsWrite(() async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!prefs.containsKey(prefSyncedTablesKey)) return;
+        final existing = await getLocalTables();
+        final idx = existing.indexWhere((t) => t.id == tableId);
+        if (idx == -1) return;
+        final t = existing[idx];
+        existing[idx] = t.copyWith(
+          status: status,
+          hasActiveOrder: hasActiveOrder,
+          activeOrderId: hasActiveOrder ? activeOrderId : null,
+          activeOrderNumber: hasActiveOrder ? activeOrderNumber : null,
+        );
+        await _saveLocalTablesUnsafe(existing);
+      } catch (_) {}
+    });
   }
 
   /// Returns tables stored in SharedPreferences, optionally filtered by [floorId].

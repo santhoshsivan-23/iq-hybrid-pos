@@ -84,22 +84,30 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
   final Set<int> _printingIds = {};
 
   StreamSubscription<OrderEvent>? _orderChangedSub;
-  StreamSubscription<OrderEvent>? _orderCreatedSub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
+  Timer? _refreshDebounce;
+  bool _refreshQueued = false;
+  int _ongoingRequestSeq = 0;
+  int _completedRequestSeq = 0;
 
   @override
   void initState() {
     super.initState();
     _initData();
 
-    // Listen to real-time order creation and updates
+    // Listen on unified order stream (debounced) filtered to Smart Ordering events.
     _orderChangedSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
-    _orderCreatedSub = SocketService.instance.onOrderCreated.listen(_onLiveOrder);
+    _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (!mounted) return;
+      _scheduleLiveRefresh();
+    });
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
     _orderChangedSub?.cancel();
-    _orderCreatedSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -113,11 +121,35 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
 
   void _onLiveOrder(OrderEvent event) {
     if (!mounted) return;
-    // Real-time refresh for newly placed or updated Smart Ordering orders
-    if (_selectedTab == SmartOrderTab.ongoing) {
-      if (_completingIds.isEmpty) {
-        _fetchOngoingOrders(showSpinner: false);
+    if (!event.isSmartOrdering) return;
+    _scheduleLiveRefresh();
+  }
+
+  void _scheduleLiveRefresh() {
+    if (_completingIds.isNotEmpty) {
+      _refreshQueued = true;
+      return;
+    }
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      if (_completingIds.isNotEmpty) {
+        _refreshQueued = true;
+        return;
       }
+      if (_selectedTab == SmartOrderTab.ongoing) {
+        _fetchOngoingOrders(showSpinner: false);
+      } else {
+        _fetchCompletedOrders(showSpinner: false);
+      }
+    });
+  }
+
+  void _flushQueuedRefresh() {
+    if (_completingIds.isNotEmpty || !_refreshQueued) return;
+    _refreshQueued = false;
+    if (_selectedTab == SmartOrderTab.ongoing) {
+      _fetchOngoingOrders(showSpinner: false);
     } else {
       _fetchCompletedOrders(showSpinner: false);
     }
@@ -137,6 +169,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
   // ═════════════════════════════════════════════════════════════════════════
 
   Future<void> _fetchOngoingOrders({bool showSpinner = true}) async {
+    final requestSeq = ++_ongoingRequestSeq;
     if (showSpinner) {
       setState(() {
         _isLoadingOngoing = true;
@@ -154,7 +187,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         businessId: businessId,
       );
 
-      if (!mounted) return;
+      if (!mounted || requestSeq != _ongoingRequestSeq) return;
 
       if (res['success'] == true) {
         final list = (res['orders'] as List<dynamic>? ?? []);
@@ -180,13 +213,14 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
-      final err = ApiErrorHelper.fromException(e);
-      ApiErrorToaster.showIfStandardFailure(context, result: err);
-      setState(() {
-        _isLoadingOngoing = false;
-        _ongoingError = err['message']?.toString();
-      });
+      if (mounted && requestSeq == _ongoingRequestSeq) {
+        final err = ApiErrorHelper.fromException(e);
+        ApiErrorToaster.showIfStandardFailure(context, result: err);
+        setState(() {
+          _isLoadingOngoing = false;
+          _ongoingError = err['message']?.toString();
+        });
+      }
     }
   }
 
@@ -313,8 +347,10 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         _completingIds.remove(orderId);
         _expandedOrderIds.remove(orderId);
       });
+      _flushQueuedRefresh();
     } else {
       setState(() => _completingIds.remove(orderId));
+      _flushQueuedRefresh();
     }
   }
 
@@ -333,6 +369,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
   }
 
   Future<void> _fetchCompletedOrders({bool showSpinner = true}) async {
+    final requestSeq = ++_completedRequestSeq;
     if (showSpinner) {
       setState(() {
         _isLoadingCompleted = true;
@@ -349,7 +386,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
 
       // 2. Fetch current Cash Register shift
       final shift = await CashFloatService.instance.fetchCurrentShift();
-      if (mounted) {
+      if (mounted && requestSeq == _completedRequestSeq) {
         setState(() => _currentShift = shift);
       }
 
@@ -373,7 +410,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         endTime: endTimeStr,
       );
 
-      if (!mounted) return;
+      if (!mounted || requestSeq != _completedRequestSeq) return;
 
       if (res['success'] == true) {
         final list = (res['orders'] as List<dynamic>? ?? []);
@@ -398,7 +435,7 @@ class SmartOrderingScreenState extends State<SmartOrderingScreen> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestSeq != _completedRequestSeq) return;
       final err = ApiErrorHelper.fromException(e);
       ApiErrorToaster.showIfStandardFailure(context, result: err);
       setState(() {

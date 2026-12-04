@@ -18,6 +18,7 @@ import '../printing/inbuilt_printer.dart';
 import '../printing/label_printer_commands.dart';
 import '../printing/logo_label_commands.dart';
 import '../printing/lan_printer.dart';
+import '../printing/printer_job_queue.dart';
 import '../printing/usb_printer.dart';
 import '../state/product_catalog.dart';
 import '../utils/api_error_helper.dart';
@@ -1486,7 +1487,8 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   }
 
   /// Routes one receipt to one printer, LAN over raw TCP or USB via the
-  /// Windows spooler — same branch as the JS `sendReceiptToPrinter`.
+  /// serialized per-printer FIFO queue so background auto-prints and manual
+  /// cashier prints targeting the same printer never overlap.
   Future<void> sendReceiptToPrinter(
     PrinterSettings printer,
     ReceiptData receiptData,
@@ -1499,23 +1501,28 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
     final payload = receiptData.copyWith(paperSize: printer.paperSize);
 
-    if (sendReceiptOverride != null) {
-      await sendReceiptOverride!(printer, payload);
-      return;
-    }
+    await PrinterJobQueue.instance.enqueue(
+      PrinterJobQueue.printerLogicalKey(printer),
+      () async {
+        if (sendReceiptOverride != null) {
+          await sendReceiptOverride!(printer, payload);
+          return;
+        }
 
-    if (printer.connectionType == 'lan') {
-      final buffer = await buildReceiptBuffer(payload);
-      await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
-    } else {
-      await printViaUsb(
-        // The name is what the operator reads; the key is what the platform
-        // answers to. They are the same string on Windows and on anything
-        // saved before the two were split, hence the fallback.
-        deviceName: printer.usbDeviceKey ?? printer.printerName,
-        receipt: payload,
-      );
-    }
+        if (printer.connectionType == 'lan') {
+          final buffer = await buildReceiptBuffer(payload);
+          await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
+        } else {
+          await printViaUsb(
+            // The name is what the operator reads; the key is what the platform
+            // answers to. They are the same string on Windows and on anything
+            // saved before the two were split, hence the fallback.
+            deviceName: printer.usbDeviceKey ?? printer.printerName,
+            receipt: payload,
+          );
+        }
+      },
+    );
   }
 
   Future<void> _sendRawLabelBytes(
@@ -1523,13 +1530,18 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     ReceiptData labelReceipt,
     Uint8List labelBytes,
   ) async {
-    if (sendLabelOverride != null) {
-      await sendLabelOverride!(printer, labelReceipt, labelBytes);
-      return;
-    }
-    await sendRawToUsb(
-      deviceName: printer.usbDeviceKey ?? printer.printerName,
-      bytes: labelBytes,
+    await PrinterJobQueue.instance.enqueue(
+      PrinterJobQueue.printerLogicalKey(printer),
+      () async {
+        if (sendLabelOverride != null) {
+          await sendLabelOverride!(printer, labelReceipt, labelBytes);
+          return;
+        }
+        await sendRawToUsb(
+          deviceName: printer.usbDeviceKey ?? printer.printerName,
+          bytes: labelBytes,
+        );
+      },
     );
   }
 
@@ -1733,6 +1745,23 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     ReceiptData receiptData, {
     bool forceReprint = false,
     bool isIncrementalDelta = false,
+  }) {
+    final orderKey = (receiptData.order.orderNumber ?? '').trim().toLowerCase();
+    final lockKey = orderKey.isEmpty ? 'labels:anon' : 'labels:order:$orderKey';
+    return PrinterJobQueue.instance.enqueue(
+      lockKey,
+      () => _printProductLabelsSerialized(
+        receiptData,
+        forceReprint: forceReprint,
+        isIncrementalDelta: isIncrementalDelta,
+      ),
+    );
+  }
+
+  Future<PrintResult> _printProductLabelsSerialized(
+    ReceiptData receiptData, {
+    required bool forceReprint,
+    required bool isIncrementalDelta,
   }) async {
     if (isRefundReceiptData(receiptData)) {
       return const PrintResult(success: false, error: 'No printable label items.');
@@ -2617,14 +2646,19 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
     for (final printer in targetPrinters) {
       try {
-        if (printer.connectionType == 'lan') {
-          await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
-        } else {
-          await sendRawToUsb(
-            deviceName: printer.usbDeviceKey ?? printer.printerName,
-            bytes: rawBytes,
-          );
-        }
+        await PrinterJobQueue.instance.enqueue(
+          PrinterJobQueue.printerLogicalKey(printer),
+          () async {
+            if (printer.connectionType == 'lan') {
+              await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
+            } else {
+              await sendRawToUsb(
+                deviceName: printer.usbDeviceKey ?? printer.printerName,
+                bytes: rawBytes,
+              );
+            }
+          },
+        );
         printed.add(printer.printerName);
       } catch (err) {
         failures.add('${printer.printerName}: ${_message(err)}');
@@ -2683,16 +2717,21 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
     for (final printer in eligiblePrinters) {
       try {
-        if (reportPrintDispatcherOverride != null) {
-          await reportPrintDispatcherOverride!(printer, rawBytes);
-        } else if (printer.connectionType == 'lan') {
-          await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
-        } else {
-          await sendRawToUsb(
-            deviceName: printer.usbDeviceKey ?? printer.printerName,
-            bytes: rawBytes,
-          );
-        }
+        await PrinterJobQueue.instance.enqueue(
+          PrinterJobQueue.printerLogicalKey(printer),
+          () async {
+            if (reportPrintDispatcherOverride != null) {
+              await reportPrintDispatcherOverride!(printer, rawBytes);
+            } else if (printer.connectionType == 'lan') {
+              await sendToLanPrinter(printer.ipAddress, printer.port, rawBytes);
+            } else {
+              await sendRawToUsb(
+                deviceName: printer.usbDeviceKey ?? printer.printerName,
+                bytes: rawBytes,
+              );
+            }
+          },
+        );
         printed.add(printer.printerName);
       } catch (err) {
         failures.add('${printer.printerName}: ${_message(err)}');
@@ -2761,14 +2800,19 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
           instructionText: instructionText,
         );
 
-        if (printer.connectionType == 'lan') {
-          await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
-        } else {
-          await sendRawToUsb(
-            deviceName: printer.usbDeviceKey ?? printer.printerName,
-            bytes: buffer,
-          );
-        }
+        await PrinterJobQueue.instance.enqueue(
+          PrinterJobQueue.printerLogicalKey(printer),
+          () async {
+            if (printer.connectionType == 'lan') {
+              await sendToLanPrinter(printer.ipAddress, printer.port, buffer);
+            } else {
+              await sendRawToUsb(
+                deviceName: printer.usbDeviceKey ?? printer.printerName,
+                bytes: buffer,
+              );
+            }
+          },
+        );
         printed.add(printer.printerName);
       } catch (err) {
         failures.add('${printer.printerName}: ${_message(err)}');

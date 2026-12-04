@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../constants/app_constants.dart';
 import '../models/receipt_model.dart';
 import '../models/receipt_routing_model.dart';
 import '../printing/esc_pos.dart';
@@ -25,8 +26,10 @@ class ReceiptAutoPrint {
   bool skipOwnTerminal = true;
 
   StreamSubscription<OrderEvent>? _sub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
 
   bool _running = false;
+  bool _isSyncingReconnect = false;
 
   /// Orders currently in flight to prevent concurrent duplicate print jobs.
   final Set<int> _inFlight = {};
@@ -119,6 +122,7 @@ class ReceiptAutoPrint {
 
     // Listen on the unified order feed (which receives both order.created and order.updated).
     _sub = SocketService.instance.onOrderChanged.listen(_handleEvent);
+    _reconnectedSub = SocketService.instance.onReconnected.listen(_syncMissedCompletedOrders);
   }
 
   /// Stops listening. Called on logout or when the app is disposed.
@@ -126,9 +130,70 @@ class ReceiptAutoPrint {
     _running = false;
     _sub?.cancel();
     _sub = null;
+    _reconnectedSub?.cancel();
+    _reconnectedSub = null;
+    _isSyncingReconnect = false;
     _inFlight.clear();
     _printedOrderIds.clear();
     _completeAllLocalQuickSaleCheckouts();
+  }
+
+  /// Recovers customer receipts for external Completed orders that settled while
+  /// Socket.IO was disconnected since [disconnectedAt] without touching old history.
+  Future<void> _syncMissedCompletedOrders(DateTime? disconnectedAt) async {
+    if (!_running || _isSyncingReconnect || disconnectedAt == null) return;
+    final currentTerminal = TerminalService.instance.current;
+    if (currentTerminal == null || !currentTerminal.isPrimary) return;
+    if (!PrintGate.allowed) return;
+
+    _isSyncingReconnect = true;
+    try {
+      final roleActive =
+          await PrinterService.instance.isRoleActive(ReceiptRole.orderReceipt);
+      final labelActive =
+          await PrinterService.instance.hasActiveUsbLabelPrinter();
+      if (!roleActive && !labelActive) return;
+
+      final cutoff = disconnectedAt.subtract(const Duration(seconds: 5));
+      final res = await OrderService.instance.getOrders(
+        page: 1,
+        limit: 25,
+        status: OrderService.statusCompleted,
+      );
+      if (res['success'] != true || !_running) return;
+
+      final orders = res['orders'] as List<dynamic>? ?? const [];
+      for (final raw in orders) {
+        if (!_running) break;
+        if (raw is! Map) continue;
+        final map = Map<String, dynamic>.from(raw);
+        final orderId = AppConstants.parseInt(map['id'] ?? map['order_id']);
+        if (orderId <= 0 || isAlreadyPrinted(orderId)) continue;
+
+        final termId = map['terminal_id'] == null
+            ? null
+            : AppConstants.parseInt(map['terminal_id']);
+        final orderSource = (map['order_source']?.toString() ?? '').trim().toLowerCase();
+        final isSmartOrder = orderSource == 'smart ordering' || orderSource == 'smart_ordering';
+        final isOwnTerminal = termId == null || termId == currentTerminal.id;
+        if (isOwnTerminal && !isSmartOrder) continue;
+
+        final rawTime = map['updated_at']?.toString() ?? map['created_at']?.toString();
+        final dt = rawTime != null ? DateTime.tryParse(rawTime)?.toUtc() : null;
+        if (dt == null || dt.isBefore(cutoff)) continue;
+
+        if (!_inFlight.add(orderId)) continue;
+        try {
+          if (isAlreadyPrinted(orderId)) continue;
+          await _printReceiptForOrder(orderId);
+        } finally {
+          _inFlight.remove(orderId);
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isSyncingReconnect = false;
+    }
   }
 
   bool get isRunning => _running;
@@ -213,6 +278,7 @@ class ReceiptAutoPrint {
           document: PrintDocument.receipt,
         ),
       );
+      markAsPrinted(orderId);
     } catch (e) {
       // Non-fatal: the order is already saved; a failed auto-print is logged
       // but must not surface as a crash or user-visible error.

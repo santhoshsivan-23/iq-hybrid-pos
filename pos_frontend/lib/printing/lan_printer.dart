@@ -2,12 +2,26 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'printer_job_queue.dart';
+
 /// Direct port of `electron/printing/lanPrinter.js`.
 ///
 /// Opens a raw TCP socket to the printer (typically port 9100), writes the
-/// ESC/POS buffer and closes. A 5 second timeout guards the whole exchange,
-/// matching the JavaScript behaviour and error message.
+/// ESC/POS buffer and closes. Jobs to the same `ipAddress:port` are serialized
+/// sequentially via [PrinterJobQueue] so concurrent incoming orders never open
+/// conflicting TCP sockets to the same printer.
 Future<void> sendToLanPrinter(
+  String? ipAddress,
+  int? port,
+  Uint8List buffer,
+) {
+  return PrinterJobQueue.instance.enqueue(
+    PrinterJobQueue.lanTransportKey(ipAddress, port),
+    () => _sendToLanPrinterDirect(ipAddress, port, buffer),
+  );
+}
+
+Future<void> _sendToLanPrinterDirect(
   String? ipAddress,
   int? port,
   Uint8List buffer,

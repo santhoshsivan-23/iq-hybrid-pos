@@ -85,6 +85,9 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   final Set<int> _voidingIds = {};
 
   StreamSubscription<OrderEvent>? _orderSub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
+  Timer? _refreshDebounce;
+  int _fetchSeq = 0;
 
   /// Set when a live order lands while a status write is in flight. Refetching
   /// mid-write would overwrite the optimistic update with a row the server has
@@ -99,13 +102,19 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
     // Subscribed here rather than relying on the shell to rebuild this screen:
     // that path only fires on a Primary terminal with the alert overlay
     // mounted, and a board that silently stops updating is worse than one that
-    // never did. Refetching is cheap and idempotent.
+    // never did.
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+    _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (!mounted) return;
+      _scheduleDebouncedRefresh();
+    });
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
     _orderSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -113,14 +122,40 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
     if (!mounted) return;
     // Dine-In belongs to the Kitchen In board, not this one.
     if (event.isDineIn) return;
-    // Completed Quick Sale orders are never shown on this board; skip refetch.
-    if (event.isCompleted) return;
 
-    if (_busyIds.isNotEmpty) {
+    // Completed / Cancelled Quick Sale orders drop off in place without HTTP refetch.
+    if (event.isCompleted || event.orderStatus == OrderService.statusCancelled) {
+      final hasMatch = _orders.any(
+        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == event.orderId,
+      );
+      if (hasMatch && !_busyIds.contains(event.orderId)) {
+        setState(() {
+          _orders.removeWhere(
+            (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == event.orderId,
+          );
+          _expandedOrderIds.remove(event.orderId);
+        });
+      }
+      return;
+    }
+
+    if (_busyIds.isNotEmpty || _voidingIds.isNotEmpty) {
       _refreshQueued = true;
       return;
     }
-    _fetchOrders(showSpinner: false);
+    _scheduleDebouncedRefresh();
+  }
+
+  void _scheduleDebouncedRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      if (_busyIds.isNotEmpty || _voidingIds.isNotEmpty) {
+        _refreshQueued = true;
+        return;
+      }
+      _fetchOrders(showSpinner: false);
+    });
   }
 
   /// Pulls both live columns of the board.
@@ -132,6 +167,7 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   /// a spinner every time another terminal rings an order would make it
   /// unusable during a rush.
   Future<void> _fetchOrders({bool showSpinner = true}) async {
+    final seq = ++_fetchSeq;
     if (showSpinner) setState(() => _isLoading = true);
 
     final pending = await OrderService.instance.getQuickSaleOrders(
@@ -141,7 +177,7 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
       status: OrderService.statusKitchenIn,
     );
 
-    if (!mounted) return;
+    if (!mounted || seq != _fetchSeq) return;
 
     final merged = <dynamic>[
       if (pending['success'] == true) ...(pending['orders'] as List<dynamic>? ?? []),
@@ -172,7 +208,7 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   /// Releases a finished write and runs any refresh that arrived during it.
   void _finishWrite(int orderId) {
     _busyIds.remove(orderId);
-    if (_busyIds.isEmpty && _refreshQueued) {
+    if (_busyIds.isEmpty && _voidingIds.isEmpty && _refreshQueued) {
       _refreshQueued = false;
       _fetchOrders(showSpinner: false);
     }

@@ -68,17 +68,19 @@ class NotificationCenter extends ChangeNotifier {
   NotificationCenter._();
   static final NotificationCenter instance = NotificationCenter._();
 
-  /// How many orders the bell remembers.
+  /// Maximum recent notifications kept behind the header bell.
   ///
-  /// Ten is about a service's worth of recent arrivals and fits a dropdown
-  /// without scrolling. An eleventh pushes the oldest off — this is a "what
-  /// just happened" list, and Sales History is where the full record lives.
-  static const int maxItems = 10;
+  /// Sized to hold heavy multi-device bursts (e.g. 15+ simultaneous orders)
+  /// without truncating active arrivals. Order boards read directly from the
+  /// order APIs & Socket.IO streams and never depend on this list.
+  static const int maxItems = 50;
 
   static const String _prefsKey = 'header_order_notifications';
 
   final List<OrderNotification> _items = [];
   int _unread = 0;
+  bool _isPersisting = false;
+  bool _persistDirty = false;
 
   StreamSubscription<OrderEvent>? _sub;
 
@@ -168,18 +170,29 @@ class NotificationCenter extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
+    if (_isPersisting) {
+      _persistDirty = true;
+      return;
+    }
+    _isPersisting = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _prefsKey,
-        jsonEncode({
-          'unread': _unread,
-          'items': _items.map((n) => n.toJson()).toList(),
-        }),
-      );
-    } catch (_) {
-      // A list that fails to save is worth nothing to interrupt anybody over —
-      // it is still correct in memory for this session.
+      do {
+        _persistDirty = false;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(
+            _prefsKey,
+            jsonEncode({
+              'unread': _unread,
+              'items': _items.map((n) => n.toJson()).toList(),
+            }),
+          );
+        } catch (_) {
+          // Non-fatal: in-memory notification state remains accurate.
+        }
+      } while (_persistDirty);
+    } finally {
+      _isPersisting = false;
     }
   }
 

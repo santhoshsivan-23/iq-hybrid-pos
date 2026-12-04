@@ -82,6 +82,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   StreamSubscription<KitchenTicketEvent>? _closedSub;
   StreamSubscription<bool>? _connSub;
   bool _wasDisconnected = false;
+  int _fetchSeq = 0;
 
   @override
   void initState() {
@@ -353,6 +354,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   /// Loads all existing non-closed kitchen tickets once using a single API call.
   Future<void> _fetchAllOrders({bool showSpinner = true}) async {
+    final seq = ++_fetchSeq;
     if (showSpinner) setState(() => _isLoading = true);
 
     try {
@@ -364,7 +366,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         businessId: currentBiz,
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _fetchSeq) return;
 
       final allTickets = res['success'] == true
           ? (res['tickets'] as List<dynamic>? ?? [])

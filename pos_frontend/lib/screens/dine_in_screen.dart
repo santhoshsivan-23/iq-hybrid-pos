@@ -356,8 +356,11 @@ class _DineInScreenState extends State<DineInScreen>
 
   StreamSubscription<OrderEvent>? _orderSub;
   StreamSubscription<Map<String, dynamic>>? _tableSub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
   Timer? _servingScheduleTimer;
   int? _lastScheduleMinuteKey;
+  int? _reloadTableInFlightId;
+  TableModel? _reloadTableQueued;
 
   int _minuteKey(DateTime dt) =>
       dt.year * 100000000 +
@@ -399,6 +402,13 @@ class _DineInScreenState extends State<DineInScreen>
     // this screen's own responsibilities (order reload for open cart).
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
     _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
+    _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (!mounted) return;
+      final open = _cartTable;
+      if (open != null && !_cartState.hasLocalEdits) {
+        _reloadOpenTableCart(open);
+      }
+    });
 
     _lastScheduleMinuteKey = _minuteKey(DateTime.now());
     _servingScheduleTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -425,6 +435,7 @@ class _DineInScreenState extends State<DineInScreen>
     stopBarcodeScanning();
     _orderSub?.cancel();
     _tableSub?.cancel();
+    _reconnectedSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -641,8 +652,28 @@ class _DineInScreenState extends State<DineInScreen>
   }
 
   /// Pulls the open table's order again after it changed on the server (e.g. Sub-terminal clicked Kitchen In).
+  /// Coalesces multiple rapid updates for the same table via single-flight + pending re-check.
   Future<void> _reloadOpenTableCart(TableModel table) async {
-    await _openTableCart(table, reopenIfClosed: false);
+    if (_reloadTableInFlightId == table.id) {
+      _reloadTableQueued = table;
+      return;
+    }
+    _reloadTableInFlightId = table.id;
+    TableModel? target = table;
+    try {
+      while (target != null && mounted) {
+        final currentTarget = target;
+        _reloadTableQueued = null;
+        if (_cartTable?.id != currentTarget.id || _cartState.hasLocalEdits) {
+          break;
+        }
+        await _openTableCart(currentTarget, reopenIfClosed: false);
+        target = _reloadTableQueued;
+      }
+    } finally {
+      _reloadTableInFlightId = null;
+      _reloadTableQueued = null;
+    }
   }
 
   // ── HELPERS ──────────────────────────────────────────────────

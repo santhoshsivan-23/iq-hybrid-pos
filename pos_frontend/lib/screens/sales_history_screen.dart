@@ -11,7 +11,6 @@ import '../services/printer_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/report_email_service.dart';
-import '../services/socket_service.dart';
 import '../utils/api_error_helper.dart';
 import '../utils/refund_calculator.dart';
 import '../widgets/api_error_toaster.dart';
@@ -40,7 +39,6 @@ class SalesHistoryScreen extends StatefulWidget {
 
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   bool _isLoading = true;
-  StreamSubscription<OrderEvent>? _orderChangedSub;
 
   // Filter state
   String _selectedStatusFilter = 'All'; // 'All' | 'Completed' | 'Pending' | 'Canceled'
@@ -65,15 +63,6 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   void initState() {
     super.initState();
     _fetchData();
-    _orderChangedSub = SocketService.instance.onOrderChanged.listen((_) {
-      if (mounted) _fetchData();
-    });
-  }
-
-  @override
-  void dispose() {
-    _orderChangedSub?.cancel();
-    super.dispose();
   }
 
   Future<void> _fetchData({int? page}) async {

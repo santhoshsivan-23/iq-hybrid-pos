@@ -61,6 +61,9 @@ class KitchenInScreenState extends State<KitchenInScreen> {
   final Set<int> _voidingIds = {};
 
   StreamSubscription<OrderEvent>? _orderSub;
+  StreamSubscription<DateTime?>? _reconnectedSub;
+  Timer? _refreshDebounce;
+  int _fetchSeq = 0;
 
   /// Live order arrived while a completion was in flight — flush after.
   bool _refreshQueued = false;
@@ -76,11 +79,17 @@ class KitchenInScreenState extends State<KitchenInScreen> {
     // it was supposed to be cooking. The Quick Sale board next door has watched
     // the live feed all along; this is the same treatment.
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
+    _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (!mounted) return;
+      _scheduleDebouncedRefresh();
+    });
   }
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
     _orderSub?.cancel();
+    _reconnectedSub?.cancel();
     super.dispose();
   }
 
@@ -88,8 +97,22 @@ class KitchenInScreenState extends State<KitchenInScreen> {
     if (!mounted) return;
     // Quick Sales belong to the Kitchen In (T) board, not this one.
     if (!event.isDineIn) return;
-    // Completed Dine-In orders leave the kitchen queue; skip refetch.
-    if (event.isCompleted) return;
+
+    // Completed / Cancelled Dine-In orders drop off in place without HTTP refetch.
+    if (event.isCompleted || event.orderStatus == OrderService.statusCancelled) {
+      final hasMatch = _orders.any(
+        (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == event.orderId,
+      );
+      if (hasMatch && !_completingIds.contains(event.orderId)) {
+        setState(() {
+          _orders.removeWhere(
+            (o) => AppConstants.parseInt((o as Map<String, dynamic>)['id']) == event.orderId,
+          );
+          _expandedOrderIds.remove(event.orderId);
+        });
+      }
+      return;
+    }
 
     // A refetch mid-completion or mid-void would resurrect the card before the
     // server has committed the update/deletion.
@@ -98,16 +121,29 @@ class KitchenInScreenState extends State<KitchenInScreen> {
       return;
     }
 
-    _fetchKitchenOrders(showSpinner: false);
+    _scheduleDebouncedRefresh();
+  }
+
+  void _scheduleDebouncedRefresh() {
+    _refreshDebounce?.cancel();
+    _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      if (_completingIds.isNotEmpty || _voidingIds.isNotEmpty) {
+        _refreshQueued = true;
+        return;
+      }
+      _fetchKitchenOrders(showSpinner: false);
+    });
   }
 
   /// [showSpinner] is false for a socket-driven refresh: blanking the board to
   /// a spinner every time another terminal rings an order would make it
   /// unreadable during a rush.
   Future<void> _fetchKitchenOrders({bool showSpinner = true}) async {
+    final seq = ++_fetchSeq;
     if (showSpinner) setState(() => _isLoading = true);
     final res = await OrderService.instance.getKitchenInOrders();
-    if (!mounted) return;
+    if (!mounted || seq != _fetchSeq) return;
     setState(() {
       _orders    = res['success'] == true ? (res['orders'] as List<dynamic>? ?? []) : <dynamic>[];
       _isLoading = false;
