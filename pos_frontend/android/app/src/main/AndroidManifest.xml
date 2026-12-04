@@ -48,6 +48,9 @@
          hardware where the service is never queried or bound. -->
     <uses-permission android:name="com.pax.permission.PRINTER"/>
 
+    <!-- Required to query and launch Android package installer for self-updates on API 26+. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+
     <!-- Exported barcode sheets go to Downloads/IQ POS/Barcode PDF, where the
          File Manager can find them. Android 10 and up reach that folder through
          MediaStore, which needs no permission at all — this is only for the
@@ -103,6 +106,16 @@
         <meta-data
             android:name="io.flutter.embedding.android.EnableImpeller"
             android:value="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.app_update.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/app_update_paths" />
+        </provider>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
@@ -113,6 +126,13 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:mimeType="application/vnd.android.package-archive"/>
+        </intent>
+        <intent>
+            <action android:name="android.settings.MANAGE_UNKNOWN_APP_SOURCES"/>
         </intent>
         <!-- Built-in POS printer background services (Android 11+ visibility). -->
         <package android:name="woyou.aidlservice.jiuiv5"/>

@@ -9,6 +9,9 @@ class AppConstants {
   static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
   /// Static fallback base URL used for Dynamic QR printing when no non-local URL is configured.
   static const String dynamicQrBaseUrl = 'http://192.168.1.6:5173';
+  static const String appUpdateLatestEndpoint = '/api/app-update/latest';
+  static const String gitHubLatestReleaseApiUrl =
+      'https://api.github.com/repos/santhoshsivan-23/iq-restaurant-pos/releases/latest';
   static const String registerEndpoint = '/api/auth/register';
   static const String loginEndpoint = '/api/auth/login';
   static const String validateSessionEndpoint = '/api/auth/validate-session';

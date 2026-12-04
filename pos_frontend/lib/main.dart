@@ -7,6 +7,7 @@ import 'constants/app_constants.dart';
 import 'data/business_details_sqlite.dart';
 import 'data/user_sqlite.dart';
 import 'screens/app_restart_loading_screen.dart';
+import 'screens/app_update_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/main_screen.dart';
@@ -37,6 +38,23 @@ void main() async {
   // them to temporarily appear via system edge-swipe gestures and auto-hide afterward.
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+  // Always open onto the App Update Check screen first before any login/home screen.
+  // Existing startup license validation and session restoration run when continuing
+  // into the resolved POS route.
+  runApp(
+    RestartWidget(
+      initialRoute: '/update-check',
+      builder: (route) => POSApp(
+        initialRoute: route,
+        onResolveNextRoute: resolvePostUpdateStartupRoute,
+      ),
+    ),
+  );
+}
+
+/// Executes the existing startup session restoration, license check, route
+/// resolution, and terminal service initialization once the update screen continues.
+Future<String> resolvePostUpdateStartupRoute() async {
   // Restore any active SQLite user credentials before validating license on startup.
   if (!await AuthService.instance.isLoggedIn()) {
     final activeRecord = await UserSqlite.instance.getActiveUser();
@@ -46,21 +64,17 @@ void main() async {
   }
 
   // Validate license on startup (calls POS Modules API, updates locally stored expiration date)
-  final licenseResult = await StartupLicenseService.instance.validateStartupLicense();
-  final initialRoute = await resolveStartupRoute(
+  final licenseResult =
+      await StartupLicenseService.instance.validateStartupLicense();
+  final nextRoute = await resolveStartupRoute(
     licenseExpired: licenseResult.isExpired,
   );
 
-  if (initialRoute == '/main') {
+  if (nextRoute == '/main') {
     unawaited(startActiveTerminalServices());
   }
 
-  runApp(
-    RestartWidget(
-      initialRoute: initialRoute,
-      builder: (route) => POSApp(initialRoute: route),
-    ),
-  );
+  return nextRoute;
 }
 
 /// Resolves which screen the app opens onto on normal startup or reopen.
@@ -194,7 +208,13 @@ class POSApp extends StatefulWidget {
   }
 
   final String initialRoute;
-  const POSApp({super.key, required this.initialRoute});
+  final Future<String> Function()? onResolveNextRoute;
+
+  const POSApp({
+    super.key,
+    required this.initialRoute,
+    this.onResolveNextRoute,
+  });
 
   @override
   State<POSApp> createState() => _POSAppState();
@@ -206,6 +226,13 @@ class _POSAppState extends State<POSApp> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialRoute != '/update-check') {
+      _scheduleLicenseReminder();
+    }
+  }
+
+  void _scheduleLicenseReminder() {
+    _licenseReminderTimer?.cancel();
     _licenseReminderTimer = Timer(
       LicenseReminderService.instance.startupDelay,
       () {
@@ -234,6 +261,17 @@ class _POSAppState extends State<POSApp> {
       theme: _buildTheme(),
       initialRoute: widget.initialRoute,
       routes: {
+        '/update-check': (_) => AppUpdateScreen(
+              resolveNextRoute:
+                  widget.onResolveNextRoute ?? resolvePostUpdateStartupRoute,
+              onNavigateNext: (nextRoute) {
+                _scheduleLicenseReminder();
+                POSApp.navigatorKey.currentState?.pushNamedAndRemoveUntil(
+                  nextRoute,
+                  (_) => false,
+                );
+              },
+            ),
         '/login': (_) => const LoginScreen(),
         '/user-selection': (_) => const UserSelectionScreen(),
         '/register': (_) => const RegisterScreen(),

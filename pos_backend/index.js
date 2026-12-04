@@ -138,6 +138,7 @@ app.get('/superadmin/business-settings', (req, res) => {
 const smartOrderRoutes = require('./routes/smartOrderRoutes');
 const categoryProductFilterRoutes = require('./routes/categoryProductFilterRoutes');
 const superAdminRoutes = require('./routes/superAdminRoutes');
+const appUpdateRoutes = require('./routes/appUpdateRoutes');
 
 // Global attachUser for all /api endpoints to decode JWT if present
 app.use('/api', attachUser);
@@ -145,6 +146,7 @@ app.use('/api', attachUser);
 // Public / Platform routes (no business_id requirement)
 app.use('/api/auth', authRoutes);
 app.use('/api/superadmin', superAdminRoutes);
+app.use('/api/app-update', appUpdateRoutes);
 
 // POS & Restaurant Module Routes (Mandatory Business ID First Validation)
 app.use('/api/categories', requireBusinessId, categoryRoutes);
