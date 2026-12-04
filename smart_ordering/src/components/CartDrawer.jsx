@@ -8,6 +8,7 @@ import {
   HiOutlineInformationCircle,
 } from 'react-icons/hi2';
 import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
+import OrderCustomizationLines from './OrderCustomizationLines';
 
 export default function CartDrawer({
   isTakeaway = false,
@@ -132,16 +133,7 @@ export default function CartDrawer({
                       <div className="order-item-name" style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', lineHeight: 1.3 }}>
                         {item.product_name}
                       </div>
-                      {item.modifiers && item.modifiers.length > 0 && (
-                        <div className="order-item-meta" style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                          + {item.modifiers.map((m) => m.name).join(', ')}
-                        </div>
-                      )}
-                      {item.product_type === 'combo' && item.combo_items && (
-                        <div className="order-item-meta" style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                          Combo: {item.combo_items.map((ci) => ci.name).join(', ')}
-                        </div>
-                      )}
+                      <OrderCustomizationLines item={item} />
                       <div style={{ fontSize: '13px', fontWeight: 600, color: '#059669', marginTop: '3px' }}>
                         ₹{item.unitPrice.toFixed(2)} each
                       </div>

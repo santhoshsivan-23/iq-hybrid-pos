@@ -49,6 +49,8 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
   String? _errorMessage;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
   bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
@@ -68,6 +70,8 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
     try {
       final success = await ProductCatalog.instance.syncUpdatedProducts(
         _pendingProductIds,
+        modifierIds: _pendingModifierIds,
+        modifierSetIds: _pendingModifierSetIds,
         syncModifiersToo: _hasModifierChanges,
       );
       if (!mounted) return;
@@ -119,6 +123,8 @@ class _QuickSalePlaceOrderDialogState extends State<QuickSalePlaceOrderDialog> {
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
         _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });
@@ -501,6 +507,8 @@ class _QuickSalePendingOrderDialogState
   double? _savedTotal;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
   bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
@@ -520,6 +528,8 @@ class _QuickSalePendingOrderDialogState
     try {
       final success = await ProductCatalog.instance.syncUpdatedProducts(
         _pendingProductIds,
+        modifierIds: _pendingModifierIds,
+        modifierSetIds: _pendingModifierSetIds,
         syncModifiersToo: _hasModifierChanges,
       );
       if (!mounted) return;
@@ -576,18 +586,25 @@ class _QuickSalePendingOrderDialogState
           Navigator.of(context).pop(res);
           return;
         }
-        final msg = res['message']?.toString() ?? '';
-        final isSync = msg.toLowerCase().contains('out of sync') ||
-            msg.toLowerCase().contains('updated in the admin panel');
-        final sanitized = isSync
-            ? msg
-            : ApiErrorHelper.sanitizeFailureMessage(msg);
-        if (!isSync) {
-          ApiErrorToaster.showIfStandardFailure(context, result: res);
+        final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+        if (syncEx != null) {
+          setState(() {
+            _isLoading = false;
+            _isSyncRequired = true;
+            _pendingProductIds = syncEx.pendingProductIds;
+            _pendingModifierIds = syncEx.pendingModifierIds;
+            _pendingModifierSetIds = syncEx.pendingModifierSetIds;
+            _hasModifierChanges = syncEx.hasModifierUpdates;
+            _errorMessage = syncEx.message;
+          });
+          return;
         }
+        final msg = res['message']?.toString() ?? '';
+        final sanitized = ApiErrorHelper.sanitizeFailureMessage(msg);
+        ApiErrorToaster.showIfStandardFailure(context, result: res);
         setState(() {
           _isLoading = false;
-          _isSyncRequired = isSync;
+          _isSyncRequired = false;
           _errorMessage = sanitized;
         });
       }
@@ -597,6 +614,8 @@ class _QuickSalePendingOrderDialogState
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
         _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });

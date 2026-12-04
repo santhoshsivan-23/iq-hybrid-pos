@@ -75,8 +75,9 @@ Future<void> startActiveTerminalServices() async {
   ReceiptAutoPrint.instance.start();
   unawaited(NotificationCenter.instance.start());
 
-  // Pre-load the floor plan, product catalogue, and local label settings from SQLite / local storage.
-  unawaited(FloorPlanState.instance.ensureLoaded());
+  // Pre-load the floor plan, product catalogue, and local label settings from SQLite / local storage,
+  // while syncing latest floor/table statuses once at launch/terminal entry.
+  unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
   unawaited(ProductCatalog.instance.ensureLoaded());
   unawaited(SettingsService.instance.getLabelPrintingSettings());
   unawaited(SettingsService.instance.getBarcodeLabelPrintingSettings());

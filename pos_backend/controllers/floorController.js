@@ -256,9 +256,97 @@ async function saveFloorPlanLayout(req, res) {
   }
 }
 
+// GET /api/floors/statuses - Lightweight floor & table status summary for app launch
+async function getFloorTableStatuses(req, res) {
+  try {
+    const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
+
+    const [[floors], [tables], [activeOrders]] = await Promise.all([
+      db.execute(
+        'SELECT id, name FROM floors WHERE business_id = ? ORDER BY id ASC',
+        [businessId]
+      ),
+      db.execute(
+        'SELECT id, floor_id, table_name, status, pax FROM tables WHERE business_id = ? ORDER BY id ASC',
+        [businessId]
+      ),
+      db.execute(
+        `SELECT id, table_id, order_number
+         FROM transactions
+         WHERE business_id = ?
+           AND order_type = 'DineIn'
+           AND order_status IN ('Pending', 'KitchenIn')
+           AND table_id IS NOT NULL
+         ORDER BY id DESC`,
+        [businessId]
+      ),
+    ]);
+
+    const activeOrderByTable = new Map();
+    for (const row of activeOrders) {
+      const tid = Number(row.table_id);
+      if (tid > 0 && !activeOrderByTable.has(tid)) {
+        activeOrderByTable.set(tid, {
+          active_order_id: Number(row.id),
+          active_order_number: row.order_number || null,
+        });
+      }
+    }
+
+    const tablesByFloor = new Map();
+    for (const t of tables) {
+      const tid = Number(t.id);
+      const fid = Number(t.floor_id);
+      const active = activeOrderByTable.get(tid);
+      const hasActiveOrder = Boolean(active);
+      const normalizedStatus = hasActiveOrder
+        ? 'Reserved'
+        : (t.status === 'Reserved' ? 'Reserved' : 'Available');
+
+      if (!tablesByFloor.has(fid)) {
+        tablesByFloor.set(fid, []);
+      }
+      tablesByFloor.get(fid).push({
+        id: tid,
+        floor_id: fid,
+        table_name: t.table_name,
+        status: normalizedStatus,
+        pax: parseInt(t.pax || 0, 10),
+        has_active_order: hasActiveOrder,
+        active_order_id: active ? active.active_order_id : null,
+        active_order_number: active ? active.active_order_number : null,
+      });
+    }
+
+    const payloadFloors = floors.map((f) => {
+      const floorId = Number(f.id);
+      const floorTables = tablesByFloor.get(floorId) || [];
+      return {
+        id: floorId,
+        name: f.name,
+        table_count: floorTables.length,
+        tables: floorTables,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      floors: payloadFloors,
+    });
+  } catch (error) {
+    console.error('getFloorTableStatuses error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  }
+}
+
 module.exports = {
   addFloor,
   getFloors,
+  getFloorTableStatuses,
   updateFloor,
   deleteFloor,
   saveFloorPlanLayout,

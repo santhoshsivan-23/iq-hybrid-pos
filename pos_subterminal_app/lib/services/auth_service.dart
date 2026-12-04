@@ -106,4 +106,7 @@ class AuthService {
       if (terminalId != null && terminalId > 0) 'X-Terminal-Id': '$terminalId',
     };
   }
+
+  Future<Map<String, String>> getAuthHeaders({bool isJson = false}) =>
+      authHeaders(json: isJson);
 }

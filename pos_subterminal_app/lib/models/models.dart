@@ -5,6 +5,7 @@ import '../utils/kitchen_delta.dart';
 import '../utils/serving_schedule_helper.dart';
 import 'modifier_model.dart';
 
+export 'floor_table_model.dart';
 export 'modifier_model.dart';
 
 /// Data shapes the Mobile POS reads from the backend.
@@ -472,79 +473,7 @@ class ProductModel {
   String? get absoluteImageUrl => resolvedImageUrl;
 }
 
-// ── Floor plan ──────────────────────────────────────
-
-class FloorModel {
-  final int id;
-  final String name;
-  final int tableCount;
-
-  const FloorModel({
-    required this.id,
-    required this.name,
-    this.tableCount = 0,
-  });
-
-  factory FloorModel.fromJson(Map<String, dynamic> json) => FloorModel(
-        id: AppConstants.parseInt(json['id']),
-        name: json['name']?.toString() ?? '',
-        tableCount: AppConstants.parseInt(json['table_count']),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'table_count': tableCount,
-      };
-}
-
-class TableModel {
-  final int id;
-  final int floorId;
-  final String? floorName;
-  final String tableName;
-  final String status;
-  final bool hasActiveOrder;
-
-  const TableModel({
-    required this.id,
-    required this.floorId,
-    this.floorName,
-    required this.tableName,
-    this.status = 'Available',
-    this.hasActiveOrder = false,
-  });
-
-  factory TableModel.fromJson(Map<String, dynamic> json) {
-    final rawActive = json['has_active_order'];
-    final bool active = rawActive == true ||
-        rawActive == 1 ||
-        rawActive == '1' ||
-        rawActive == 'true';
-
-    return TableModel(
-      id: AppConstants.parseInt(json['id']),
-      floorId: AppConstants.parseInt(json['floor_id']),
-      floorName: json['floor_name']?.toString(),
-      tableName: json['table_name']?.toString() ?? '',
-      status: json['status']?.toString() ?? 'Available',
-      hasActiveOrder: active,
-    );
-  }
-
-  bool get isAvailable => status == 'Available' && !hasActiveOrder;
-  bool get isReserved => status == 'Reserved' && !hasActiveOrder;
-  bool get isInKitchen => hasActiveOrder;
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'floor_id': floorId,
-        if (floorName != null) 'floor_name': floorName,
-        'table_name': tableName,
-        'status': status,
-        'has_active_order': hasActiveOrder,
-      };
-}
+// ── Floor plan models exported from floor_table_model.dart ──
 
 // ── Cart ────────────────────────────────────────────
 

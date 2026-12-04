@@ -9,6 +9,7 @@ import 'screens/terminal_selection_screen.dart';
 import 'services/auth_service.dart';
 import 'services/pos_service.dart';
 import 'services/settings_service.dart';
+import 'state/floor_plan_state.dart';
 import 'state/menu_layout_preference.dart';
 import 'state/product_catalog.dart';
 
@@ -39,6 +40,7 @@ Future<void> main() async {
       // latest Tax Group, Normal Tax, and Round-Off rules are ready.
       await SettingsService.instance.ensureLoaded();
       unawaited(SettingsService.instance.syncSettings());
+      unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
       unawaited(ProductCatalog.instance.ensureLoaded());
     }
   }

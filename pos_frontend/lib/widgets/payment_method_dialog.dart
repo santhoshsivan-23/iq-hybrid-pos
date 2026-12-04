@@ -174,6 +174,8 @@ class _PaymentMethodSelectionDialogState
   String? _errorMessage;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
   bool _hasModifierChanges = false;
   bool _isUpdating = false;
   List<Map<String, dynamic>> _methods = const [];
@@ -215,6 +217,8 @@ class _PaymentMethodSelectionDialogState
     try {
       final success = await ProductCatalog.instance.syncUpdatedProducts(
         _pendingProductIds,
+        modifierIds: _pendingModifierIds,
+        modifierSetIds: _pendingModifierSetIds,
         syncModifiersToo: _hasModifierChanges,
       );
       if (!mounted) return;
@@ -366,6 +370,8 @@ class _PaymentMethodSelectionDialogState
           _isLoading = false;
           _isSyncRequired = true;
           _pendingProductIds = e.pendingProductIds;
+          _pendingModifierIds = e.pendingModifierIds;
+          _pendingModifierSetIds = e.pendingModifierSetIds;
           _hasModifierChanges = e.hasModifierUpdates;
           _errorMessage = e.message;
         });

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../constants/app_constants.dart';
+import '../services/product_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
 import 'api_error_toaster.dart';
@@ -67,6 +69,12 @@ class OrderCompletedDialog extends StatefulWidget {
 class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
   bool _isLoading = true;
   String? _errorMessage;
+  bool _isSyncRequired = false;
+  List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
+  bool _hasModifierChanges = false;
+  bool _isUpdatingSync = false;
   String? _completedOrderNum;
   double? _paidTotal;
 
@@ -76,10 +84,44 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
     _runCompletion();
   }
 
+  Future<void> _handleUpdateSync() async {
+    if (_isUpdatingSync) return;
+    setState(() {
+      _isUpdatingSync = true;
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final ok = await ProductCatalog.instance.syncUpdatedProducts(
+      _pendingProductIds,
+      modifierIds: _pendingModifierIds,
+      modifierSetIds: _pendingModifierSetIds,
+      syncModifiersToo: _hasModifierChanges,
+    );
+    if (!mounted) return;
+
+    _isUpdatingSync = false;
+    if (ok) {
+      _isSyncRequired = false;
+      await _runCompletion();
+    } else {
+      final errMsg = ApiErrorHelper.sanitizeFailureMessage(
+        ProductCatalog.instance.lastError,
+      );
+      ApiErrorToaster.showIfStandardFailure(context, message: errMsg);
+      setState(() {
+        _isLoading = false;
+        _isSyncRequired = true;
+        _errorMessage = errMsg;
+      });
+    }
+  }
+
   Future<void> _runCompletion() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _isSyncRequired = false;
     });
 
     try {
@@ -90,6 +132,7 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
         setState(() {
           _isLoading = false;
           _errorMessage = null;
+          _isSyncRequired = false;
           _completedOrderNum = res['order_number'] as String? ?? widget.orderNum;
           _paidTotal = res['grand_total'] != null
               ? AppConstants.parseDouble(res['grand_total'])
@@ -98,15 +141,39 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
                   : widget.initialPaidTotal);
         });
       } else {
-        final msg = ApiErrorHelper.sanitizeFailureMessage(
-          res['message']?.toString(),
-        );
-        ApiErrorToaster.showIfStandardFailure(context, message: msg);
-        setState(() {
-          _isLoading = false;
-          _errorMessage = msg;
-        });
+        final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+        if (syncEx != null) {
+          setState(() {
+            _isLoading = false;
+            _isSyncRequired = true;
+            _pendingProductIds = syncEx.pendingProductIds;
+            _pendingModifierIds = syncEx.pendingModifierIds;
+            _pendingModifierSetIds = syncEx.pendingModifierSetIds;
+            _hasModifierChanges = syncEx.hasModifierUpdates;
+            _errorMessage = syncEx.message;
+          });
+        } else {
+          final msg = ApiErrorHelper.sanitizeFailureMessage(
+            res['message']?.toString(),
+          );
+          ApiErrorToaster.showIfStandardFailure(context, message: msg);
+          setState(() {
+            _isLoading = false;
+            _errorMessage = msg;
+          });
+        }
       }
+    } on ProductSyncRequiredException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _isSyncRequired = true;
+        _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
+        _hasModifierChanges = e.hasModifierUpdates;
+        _errorMessage = e.message;
+      });
     } catch (err) {
       if (!mounted) return;
       final raw = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
@@ -220,7 +287,7 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: _runCompletion,
+                  onPressed: _isSyncRequired ? _handleUpdateSync : _runCompletion,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppConstants.posGreen,
                     foregroundColor: Colors.white,
@@ -231,7 +298,7 @@ class _OrderCompletedDialogState extends State<OrderCompletedDialog> {
                     elevation: 0,
                   ),
                   child: Text(
-                    'Retry',
+                    _isSyncRequired ? 'Update Product' : 'Retry',
                     style: GoogleFonts.inter(
                       color: Colors.white,
                       fontWeight: FontWeight.w600,

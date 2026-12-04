@@ -1,3 +1,4 @@
+import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 import 'auth_service.dart';
 import 'pos_service.dart';
@@ -17,6 +18,7 @@ import 'settings_service.dart';
 /// same restaurant's staff signing in tomorrow — pay for a download.
 Future<void> signOut() async {
   ProductCatalog.instance.endSession();
+  FloorPlanState.instance.endSession();
   SettingsService.instance.endSession();
   await PosService.instance.clearTerminal();
   await AuthService.instance.logout();

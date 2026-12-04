@@ -14,17 +14,8 @@ import {
   HiPlus,
 } from 'react-icons/hi2';
 import { FaTrashCan, FaMinus, FaPlus } from 'react-icons/fa6';
-
-function formatModifiers(mods) {
-  if (!mods || mods.length === 0) return '';
-  const countMap = new Map();
-  for (const m of mods) {
-    countMap.set(m.name, (countMap.get(m.name) || 0) + 1);
-  }
-  return Array.from(countMap.entries())
-    .map(([name, count]) => (count > 1 ? `${name} (x${count})` : name))
-    .join(', ');
-}
+import OrderCustomizationLines from '../components/OrderCustomizationLines';
+import { hasProductCustomizations } from '../utils/modifierSelection';
 
 function RecommendedProductCard({ product, onAdd }) {
   const [imgSrc, setImgSrc] = useState(null);
@@ -613,16 +604,7 @@ export default function CartView({
                   <div style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a', lineHeight: 1.3 }}>
                     {item.product_name}
                   </div>
-                  {item.modifiers && item.modifiers.length > 0 && (
-                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                      + {formatModifiers(item.modifiers)}
-                    </div>
-                  )}
-                  {item.product_type === 'combo' && item.combo_items && (
-                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                      Combo: {item.combo_items.map((ci) => ci.name).join(', ')}
-                    </div>
-                  )}
+                  <OrderCustomizationLines item={item} />
                   <div style={{ fontSize: '13px', fontWeight: 600, color: '#059669', marginTop: '3px' }}>
                     ₹{item.unitPrice.toFixed(2)} each
                   </div>
@@ -831,7 +813,15 @@ export default function CartView({
                   <RecommendedProductCard
                     key={`rec-prod-${p.id}`}
                     product={p}
-                    onAdd={onAddToCart}
+                    onAdd={(prod) => {
+                      if (prod.product_type === 'combo' && onOpenComboModal) {
+                        onOpenComboModal(prod);
+                      } else if (hasProductCustomizations(prod) && onOpenModifierModal) {
+                        onOpenModifierModal(prod);
+                      } else if (onAddToCart) {
+                        onAddToCart(prod);
+                      }
+                    }}
                   />
                 ))}
               </div>

@@ -72,6 +72,8 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
   double? _savedTotal;
   bool _isSyncRequired = false;
   List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
   bool _hasModifierChanges = false;
   bool _isUpdating = false;
 
@@ -91,6 +93,8 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
     try {
       final success = await ProductCatalog.instance.syncUpdatedProducts(
         _pendingProductIds,
+        modifierIds: _pendingModifierIds,
+        modifierSetIds: _pendingModifierSetIds,
         syncModifiersToo: _hasModifierChanges,
       );
       if (!mounted) return;
@@ -145,20 +149,27 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
               : widget.initialTotal;
         });
       } else {
-        final msg = res['message']?.toString() ?? '';
-        final isSync = msg.toLowerCase().contains('out of sync') ||
-            msg.toLowerCase().contains('updated in the admin panel');
-        final sanitized = isSync
-            ? msg
-            : ApiErrorHelper.sanitizeFailureMessage(msg);
-        if (!isSync) {
+        final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+        if (syncEx != null) {
+          setState(() {
+            _isLoading = false;
+            _isSyncRequired = true;
+            _pendingProductIds = syncEx.pendingProductIds;
+            _pendingModifierIds = syncEx.pendingModifierIds;
+            _pendingModifierSetIds = syncEx.pendingModifierSetIds;
+            _hasModifierChanges = syncEx.hasModifierUpdates;
+            _errorMessage = syncEx.message;
+          });
+        } else {
+          final msg = res['message']?.toString() ?? '';
+          final sanitized = ApiErrorHelper.sanitizeFailureMessage(msg);
           ApiErrorToaster.showIfStandardFailure(context, result: res);
+          setState(() {
+            _isLoading = false;
+            _isSyncRequired = false;
+            _errorMessage = sanitized;
+          });
         }
-        setState(() {
-          _isLoading = false;
-          _isSyncRequired = isSync;
-          _errorMessage = sanitized;
-        });
       }
     } on ProductSyncRequiredException catch (e) {
       if (!mounted) return;
@@ -166,6 +177,8 @@ class _KitchenInDialogState extends State<KitchenInDialog> {
         _isLoading = false;
         _isSyncRequired = true;
         _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
         _hasModifierChanges = e.hasModifierUpdates;
         _errorMessage = e.message;
       });

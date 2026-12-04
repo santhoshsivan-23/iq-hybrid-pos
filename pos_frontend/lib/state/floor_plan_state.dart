@@ -76,6 +76,8 @@ class FloorPlanState extends ChangeNotifier {
 
   FloorPlanStatus _status = FloorPlanStatus.idle;
   bool _isRefreshing = false;
+  bool _hasTriggeredLaunchStatusSync = false;
+  Future<bool>? _launchStatusSyncFuture;
   String? _lastError;
   bool _lastErrorOffline = false;
   DateTime? _lastSyncedAt;
@@ -89,6 +91,7 @@ class FloorPlanState extends ChangeNotifier {
   bool get isInitialLoading =>
       _status == FloorPlanStatus.loading && _floors.isEmpty;
   bool get isRefreshing => _isRefreshing;
+  bool get hasTriggeredLaunchStatusSync => _hasTriggeredLaunchStatusSync;
   bool get isReady => _status == FloorPlanStatus.ready;
   String? get lastError => _lastError;
   bool get lastErrorOffline => _lastErrorOffline;
@@ -259,16 +262,7 @@ class FloorPlanState extends ChangeNotifier {
     _isRefreshing = false;
 
     if (result.success) {
-      _businessId = businessId;
-      _applyFromSync(result);
-      _lastError = null;
-      _lastErrorOffline = false;
-      notifyListeners();
-      try {
-        final settings = SettingsService.instance;
-        await settings.saveLocalFloors(result.floors);
-        await settings.saveLocalTables(result.tables);
-      } catch (_) {}
+      await _commitSyncResult(businessId, result);
       return true;
     } else {
       _lastError = result.message;
@@ -276,6 +270,52 @@ class FloorPlanState extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  /// App-launch lightweight synchronization: reads cached data first for
+  /// instant display via [ensureLoaded], then calls the lightweight floor/table
+  /// status endpoint ONCE per app launch to update statuses immediately.
+  ///
+  /// Repeated calls (e.g. during normal screen navigation) are no-ops.
+  Future<bool> syncTableStatusesOnLaunch() async {
+    if (_hasTriggeredLaunchStatusSync) {
+      return await (_launchStatusSyncFuture ?? Future<bool>.value(false));
+    }
+    _hasTriggeredLaunchStatusSync = true;
+    final future = _runLaunchStatusSync();
+    _launchStatusSyncFuture = future;
+    return await future;
+  }
+
+  Future<bool> _runLaunchStatusSync() async {
+    await ensureLoaded();
+
+    final businessId =
+        _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
+    final result = await repository.syncStatuses(businessId: businessId);
+
+    if (result.success) {
+      await _commitSyncResult(businessId, result);
+      return true;
+    }
+
+    return false;
+  }
+
+  Future<void> _commitSyncResult(
+    String businessId,
+    FloorPlanSyncResult result,
+  ) async {
+    _businessId = businessId;
+    _applyFromSync(result);
+    _lastError = null;
+    _lastErrorOffline = false;
+    notifyListeners();
+    try {
+      final settings = SettingsService.instance;
+      await settings.saveLocalFloors(result.floors);
+      await settings.saveLocalTables(result.tables);
+    } catch (_) {}
   }
 
   // ── Immediate local mutations ─────────────────────────────────────────────
@@ -461,6 +501,8 @@ class FloorPlanState extends ChangeNotifier {
     _businessId = '';
     _status = FloorPlanStatus.idle;
     _isRefreshing = false;
+    _hasTriggeredLaunchStatusSync = false;
+    _launchStatusSyncFuture = null;
     _lastError = null;
     _lastErrorOffline = false;
     _lastSyncedAt = null;

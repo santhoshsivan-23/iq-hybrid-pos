@@ -1040,16 +1040,9 @@ async function resolveOrderItemsWithModifiers(
     const pType = dbProduct?.product_type || (raw.product_type === 'combo' ? 'combo' : 'normal');
     norm.product_type = pType;
 
-    // Smart Ordering keeps its own existing legacy path untouched
-    if (isSmartOrder) {
-      norm.base_price = norm.price;
-      norm.modifiers_total = 0;
-      norm.combo_items = [];
-      norm.combo_items_json = null;
-      norm.resolved_modifiers = [];
-      serverSubtotal = roundMoney(serverSubtotal + norm.total);
-      continue;
-    }
+    // Legacy Smart Ordering callers that omit modifiers on a product with no
+    // required sets pass cleanly through validation below and resolve modifiers
+    // identically to POS orders.
 
     if (pType === 'combo' && dbProduct) {
       const includedDbItems = comboItemsByComboId.get(Number(dbProduct.id)) || [];

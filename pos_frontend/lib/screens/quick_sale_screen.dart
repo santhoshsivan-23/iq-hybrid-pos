@@ -227,11 +227,55 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
     if (SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() {});
+        if (!mounted) return;
+        _reconcileCartWithCatalog();
+        setState(() {});
       });
       return;
     }
+    _reconcileCartWithCatalog();
     setState(() {});
+  }
+
+  void _reconcileCartWithCatalog() {
+    final allMods = _catalog.modifiers;
+    final allSets = _catalog.modifierSets;
+    for (var idx = 0; idx < _cart.length; idx++) {
+      final item = _cart[idx];
+      final res = reconcileCartItemWithCatalog(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        legacyModifiers: item.selectedModifiers,
+        currentCustomPrice: item.customPrice,
+        allModifiers: allMods,
+        allModifierSets: allSets,
+        productLookup: _catalog.productById,
+      );
+      if (res.changed) {
+        _cart[idx] = _CartItem(
+          product: res.product,
+          quantity: item.quantity,
+          customPrice: res.customPrice,
+          selectedModifiers: item.selectedModifiers,
+          modifierEntries: res.modifierEntries,
+          comboSelections: res.comboSelections,
+        );
+      }
+    }
+  }
+
+  String? _findCartModifierError() {
+    for (final item in _cart) {
+      final err = validateCartItemModifiersAfterSync(
+        product: item.product,
+        modifierEntries: item.modifierEntries,
+        comboSelections: item.comboSelections,
+        getSetsForProduct: _catalog.getModifierSetsForProduct,
+      );
+      if (err != null) return err;
+    }
+    return null;
   }
 
   // ── BARCODE SCANNING ────────────────────────────────
@@ -2164,6 +2208,12 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
       return;
     }
 
+    final modErr = _findCartModifierError();
+    if (modErr != null) {
+      _showSnackBar(modErr, isError: true);
+      return;
+    }
+
     // 5. Quick Sale – Place Order Popup
     // Immediately display the existing Place Order popup with its exact height and width.
     // Initially, show only a loader inside the popup while the API request is processing.
@@ -2331,6 +2381,8 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         );
 
         if (res['success'] != true) {
+          final syncEx = ProductSyncRequiredException.tryFromResponseMap(res);
+          if (syncEx != null) throw syncEx;
           throw Exception(
             res['message'] ?? ApiErrorHelper.standardErrorMessage,
           );

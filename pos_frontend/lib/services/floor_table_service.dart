@@ -431,4 +431,63 @@ class FloorTableService {
       return ApiErrorHelper.fromException(e);
     }
   }
+
+  /// Lightweight launch-time API: retrieves all floors and their tables
+  /// along with the latest statuses (`GET /api/floors/statuses`) without QR
+  /// generation, layout geometry, products, or full order details.
+  Future<Map<String, dynamic>> getFloorTableStatuses() async {
+    try {
+      final businessId = await _resolveBusinessId();
+      final q = businessId.isNotEmpty
+          ? '?business_id=${Uri.encodeComponent(businessId)}'
+          : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/statuses$q');
+      final response = await client
+          .get(uri, headers: await AuthService.instance.getAuthHeaders())
+          .timeout(const Duration(seconds: 10));
+      final body = ApiErrorHelper.fromHttpResponse(response);
+
+      if (body['success'] != true) {
+        return {
+          ...body,
+          'floors': <FloorModel>[],
+          'tables': <TableModel>[],
+        };
+      }
+
+      final rawFloors = body['floors'] as List<dynamic>? ?? const [];
+      final floors = <FloorModel>[];
+      final tables = <TableModel>[];
+
+      for (final rawF in rawFloors) {
+        if (rawF is! Map) continue;
+        final floorMap = Map<String, dynamic>.from(rawF);
+        final floor = FloorModel.fromJson(floorMap);
+        floors.add(floor);
+
+        final rawTables = floorMap['tables'] as List<dynamic>? ?? const [];
+        for (final rawT in rawTables) {
+          if (rawT is! Map) continue;
+          final tableMap = Map<String, dynamic>.from(rawT);
+          tableMap['floor_id'] ??= floor.id;
+          tableMap['floor_name'] ??= floor.name;
+          tables.add(TableModel.fromJson(tableMap));
+        }
+      }
+
+      return {
+        'success': true,
+        'floors': floors,
+        'tables': tables,
+      };
+    } catch (e) {
+      return ApiErrorHelper.fromException(
+        e,
+        extra: {
+          'floors': <FloorModel>[],
+          'tables': <TableModel>[],
+        },
+      );
+    }
+  }
 }

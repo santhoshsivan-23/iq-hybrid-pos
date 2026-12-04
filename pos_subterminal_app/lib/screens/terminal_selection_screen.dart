@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
@@ -6,6 +7,7 @@ import '../services/auth_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
 import '../services/settings_service.dart';
+import '../state/floor_plan_state.dart';
 
 /// Sub terminal picker, shown after sign-in.
 ///
@@ -132,6 +134,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     }
 
     await PosService.instance.selectTerminal(terminal);
+    unawaited(FloorPlanState.instance.syncTableStatusesOnLaunch());
     try {
       await SettingsService.instance
           .syncSettings()

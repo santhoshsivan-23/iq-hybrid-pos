@@ -10,8 +10,10 @@ import '../printing/esc_pos.dart';
 import '../services/auth_service.dart';
 import '../services/print_gate.dart';
 import '../services/printer_service.dart';
+import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/terminal_service.dart';
+import '../state/product_catalog.dart';
 import '../utils/api_error_helper.dart';
 import '../utils/currency.dart';
 import '../utils/refund_calculator.dart';
@@ -99,6 +101,12 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
 
   bool _isLoadingReceipt = false;
   String? _receiptError;
+  bool _isSyncRequired = false;
+  List<int> _pendingProductIds = const [];
+  List<int> _pendingModifierIds = const [];
+  List<int> _pendingModifierSetIds = const [];
+  bool _hasModifierChanges = false;
+  bool _isUpdatingSync = false;
   ReceiptOrder? _order;
   List<ReceiptItem>? _items;
   String? _resolvedBusinessName;
@@ -148,11 +156,23 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       if (!mounted) return;
       setState(() {
         _isLoadingReceipt = false;
+        _isSyncRequired = false;
         _order = payload.order;
         _items = payload.items;
         _resolvedBusinessName = payload.businessName ?? widget.businessName;
       });
       _run();
+    } on ProductSyncRequiredException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingReceipt = false;
+        _isSyncRequired = true;
+        _pendingProductIds = e.pendingProductIds;
+        _pendingModifierIds = e.pendingModifierIds;
+        _pendingModifierSetIds = e.pendingModifierSetIds;
+        _hasModifierChanges = e.hasModifierUpdates;
+        _receiptError = e.message;
+      });
     } catch (err) {
       if (!mounted) return;
       final raw = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
@@ -160,7 +180,38 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
       ApiErrorToaster.showIfStandardFailure(context, message: sanitized);
       setState(() {
         _isLoadingReceipt = false;
+        _isSyncRequired = false;
         _receiptError = sanitized;
+      });
+    }
+  }
+
+  Future<void> _handleSyncFromReceiptError() async {
+    if (_isUpdatingSync) return;
+    setState(() {
+      _isUpdatingSync = true;
+      _receiptError = null;
+      _isLoadingReceipt = true;
+    });
+    final ok = await ProductCatalog.instance.syncUpdatedProducts(
+      _pendingProductIds,
+      modifierIds: _pendingModifierIds,
+      modifierSetIds: _pendingModifierSetIds,
+      syncModifiersToo: _hasModifierChanges,
+    );
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop(false);
+    } else {
+      final errMsg = ApiErrorHelper.sanitizeFailureMessage(
+        ProductCatalog.instance.lastError,
+      );
+      ApiErrorToaster.showIfStandardFailure(context, message: errMsg);
+      setState(() {
+        _isUpdatingSync = false;
+        _isLoadingReceipt = false;
+        _isSyncRequired = true;
+        _receiptError = errMsg;
       });
     }
   }
@@ -878,17 +929,40 @@ class _ReceiptPreviewDialogState extends State<ReceiptPreviewDialog> {
                 decoration: const BoxDecoration(
                   border: Border(top: BorderSide(color: AppConstants.posBorder)),
                 ),
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppConstants.posTextMedium,
-                    minimumSize: const Size.fromHeight(42),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10)),
-                  ),
-                  child: Text('Close',
-                      style: GoogleFonts.inter(
-                          color: Colors.white, fontWeight: FontWeight.w700)),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isUpdatingSync ? null : () => Navigator.of(context).pop(false),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppConstants.posTextMedium,
+                          minimumSize: const Size.fromHeight(42),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                        ),
+                        child: Text('Close',
+                            style: GoogleFonts.inter(
+                                color: Colors.white, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                    if (_isSyncRequired) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: _isUpdatingSync ? null : _handleSyncFromReceiptError,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppConstants.posGreen,
+                            minimumSize: const Size.fromHeight(42),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                          ),
+                          child: Text('Update Product',
+                              style: GoogleFonts.inter(
+                                  color: Colors.white, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               )
             else if (!_isLoadingReceipt && order != null)

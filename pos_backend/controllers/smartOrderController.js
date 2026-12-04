@@ -32,25 +32,33 @@ async function hydrateSmartOrderProducts(products, businessId, { normalizeTopSel
 
     if (prod.product_type === 'combo') {
       const [comboItems] = await db.execute(
-        `SELECT ci.id, ci.item_product_id, p.name, p.price, p.product_type
+        `SELECT ci.id AS combo_item_id, p.id, p.id AS item_product_id, p.business_id,
+                p.name, p.price, p.category_id, c.name AS category_name, p.product_type
          FROM combo_items ci
          JOIN products p ON ci.item_product_id = p.id
+         LEFT JOIN categories c ON p.category_id = c.id
          WHERE ci.combo_id = ?
-         ORDER BY ci.id ASC`,
+         ORDER BY p.id ASC`,
         [prod.id]
       );
-      prod.combo_items = normalizeTopSelling
-        ? comboItems.map((ci) => ({
-            id: ci.id,
-            item_product_id: ci.item_product_id,
-            name: ci.name,
-            price: parseFloat(ci.price || 0),
-            product_type: ci.product_type || 'normal',
-          }))
-        : comboItems;
+      prod.combo_items = comboItems.map((ci) => ({
+        id: Number(ci.id),
+        combo_item_id: Number(ci.combo_item_id),
+        item_product_id: Number(ci.item_product_id),
+        business_id: ci.business_id ? String(ci.business_id).trim() : String(businessId),
+        category_id: ci.category_id != null ? Number(ci.category_id) : null,
+        category_name: ci.category_name || null,
+        product_type: ci.product_type || 'normal',
+        name: ci.name,
+        price: parseFloat(ci.price || 0),
+        modifiers: [],
+        modifier_sets: [],
+      }));
     } else {
       prod.combo_items = [];
     }
+
+    prod.modifier_sets = [];
   }
 
   await attachModifierSetsToFormattedProducts(db, businessId, products);

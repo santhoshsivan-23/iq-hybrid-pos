@@ -1,4 +1,6 @@
 import React from 'react';
+import OrderCustomizationLines from '../components/OrderCustomizationLines';
+import { extractOrderItemDisplay } from '../utils/modifierSelection';
 
 export default function CurrentOrderView({
   tableNameDisplay,
@@ -44,12 +46,15 @@ export default function CurrentOrderView({
         {/* Neat & Compact Items List with Max-Height Scrolling */}
         <div className="order-items-scroll-box">
           {activeOrder.items && activeOrder.items.length > 0 ? (
-            activeOrder.items.map((item, idx) => (
+            activeOrder.items.map((item, idx) => {
+              const { mainName } = extractOrderItemDisplay(item);
+              return (
               <div key={idx} className="order-item-row compact">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
                   <span className="order-item-qty compact">×{item.quantity}</span>
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="order-item-name compact">{item.product_name}</div>
+                    <div className="order-item-name compact">{mainName}</div>
+                    <OrderCustomizationLines item={item} compact />
                     {item.price && (
                       <div className="order-item-meta compact">₹{parseFloat(item.price).toFixed(2)} each</div>
                     )}
@@ -59,7 +64,8 @@ export default function CurrentOrderView({
                   ₹{parseFloat(item.total || item.price * item.quantity).toFixed(2)}
                 </div>
               </div>
-            ))
+              );
+            })
           ) : (
             <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', padding: '14px' }}>
               Order placed. Kitchen is preparing your dishes.

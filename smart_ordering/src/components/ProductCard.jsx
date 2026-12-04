@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HiPlus, HiMinus } from 'react-icons/hi2';
 import { fetchImageBlobUrl } from '../api/api';
+import { getSelectableModifierSets, hasProductCustomizations } from '../utils/modifierSelection';
 
 function getDishIcon(name = '', type = '') {
   if (type === 'combo') return '🍱';
@@ -58,8 +59,13 @@ export default function ProductCard({
     };
   }, [product.image_url]);
 
-  const isModifier = product.product_type === 'modifier';
   const isCombo = product.product_type === 'combo';
+  const hasModifierSets = getSelectableModifierSets(product).length > 0;
+  const isLegacyModifier =
+    product.product_type === 'modifier' &&
+    Array.isArray(product.modifiers) &&
+    product.modifiers.length > 0;
+  const isModifier = !isCombo && (hasModifierSets || isLegacyModifier || hasProductCustomizations(product));
   const isVeg = !product.name.toLowerCase().includes('chicken') &&
     !product.name.toLowerCase().includes('meat') &&
     !product.name.toLowerCase().includes('fish') &&
@@ -70,10 +76,24 @@ export default function ProductCard({
 
   const showImage = imgSrc && !imgError;
 
+  const handleCardAction = () => {
+    if (isCombo) {
+      onOpenComboModal(product);
+    } else if (isModifier) {
+      onOpenModifierModal(product);
+    } else {
+      onAddToCart(product);
+    }
+  };
+
   // ── LAYOUT 2: Modern 2 in a Row Grid Design ──
   if (layout === 'layout_2') {
     return (
-      <div className="product-card layout-2">
+      <div
+        className="product-card layout-2"
+        onClick={handleCardAction}
+        style={{ cursor: 'pointer' }}
+      >
         {/* TOP: Image box with floating Veg/Type indicators */}
         <div className="product-img-frame-v2">
           {showImage ? (
@@ -152,6 +172,7 @@ export default function ProductCard({
 
             <div
               className="product-action-btn-wrap"
+              onClick={(e) => e.stopPropagation()}
               style={{
                 marginLeft: 'auto',
                 display: 'flex',
@@ -234,7 +255,11 @@ export default function ProductCard({
 
   // ── LAYOUT 1 (Default): Standard Horizontal Card ──
   return (
-    <div className="product-card">
+    <div
+      className="product-card"
+      onClick={handleCardAction}
+      style={{ cursor: 'pointer' }}
+    >
       {/* ── LEFT: Product Image & Fallback ── */}
       <div className="product-card-left">
         <div className="product-img-frame">
@@ -290,7 +315,7 @@ export default function ProductCard({
             ₹{parseFloat(product.price || 0).toFixed(2)}
           </div>
 
-          <div className="product-action-btn-wrap">
+          <div className="product-action-btn-wrap" onClick={(e) => e.stopPropagation()}>
             {isModifier ? (
               <button
                 className={`btn-add-item ${qtyInCart > 0 ? 'added' : ''}`}

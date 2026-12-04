@@ -432,21 +432,47 @@ class _InventoryScreenState extends State<InventoryScreen>
         return false;
       }
 
-      // Search query filter
+      // Search query filter (matches product fields or assigned modifier sets/modifiers)
       if (query.isNotEmpty) {
         final name = p.name.toLowerCase();
         final sku = (p.sku ?? '').toLowerCase();
         final brand = (p.brand ?? '').toLowerCase();
         final subtitle = (p.subtitle ?? '').toLowerCase();
+        final matchesAssignedMod = _assignedModifierSetsForProduct(
+          p,
+          catalogMods: allMods,
+          catalogSets: allSets,
+        ).any(
+          (s) =>
+              s.name.toLowerCase().contains(query) ||
+              s.modifiers.any((m) => m.name.toLowerCase().contains(query)),
+        );
         if (!name.contains(query) &&
             !sku.contains(query) &&
             !brand.contains(query) &&
-            !subtitle.contains(query)) {
+            !subtitle.contains(query) &&
+            !matchesAssignedMod) {
           return false;
         }
       }
       return true;
     }).toList();
+
+    // Surface newly synchronized / recently updated products first instead of
+    // leaving them behind older IDs past page 1.
+    filtered.sort((a, b) {
+      final aTime = a.updatedAt != null ? DateTime.tryParse(a.updatedAt!) : null;
+      final bTime = b.updatedAt != null ? DateTime.tryParse(b.updatedAt!) : null;
+      if (aTime != null && bTime != null) {
+        final cmp = bTime.compareTo(aTime);
+        if (cmp != 0) return cmp;
+      } else if (bTime != null) {
+        return 1;
+      } else if (aTime != null) {
+        return -1;
+      }
+      return b.id.compareTo(a.id);
+    });
 
     _modifiers = allMods.where((m) {
       if (statusFilter.isNotEmpty && m.status.toLowerCase() != statusFilter) {
@@ -2080,258 +2106,7 @@ class _InventoryScreenState extends State<InventoryScreen>
                         ],
                       ),
                       for (var product in _products)
-                        TableRow(
-                          decoration: BoxDecoration(
-                            color: product.isCombo
-                                ? const Color(0xFFFFFBEB) // Light orange background
-                                : product.isModifier
-                                    ? const Color(0xFFFAF5FF) // Light violet/purple background
-                                    : Colors.white, // Standard normal product background
-                            border: Border(
-                              bottom: BorderSide(
-                                color: product.isCombo
-                                    ? const Color(0xFFFDE68A)
-                                    : product.isModifier
-                                        ? const Color(0xFFE9D5FF)
-                                        : const Color(0xFFF0F0F0),
-                                width: product.isCombo || product.isModifier ? 1.2 : 1.0,
-                              ),
-                              left: BorderSide(
-                                color: product.isCombo
-                                    ? const Color(0xFFF59E0B) // Orange border accent
-                                    : product.isModifier
-                                        ? const Color(0xFF8B5CF6) // Violet/purple border accent
-                                        : Colors.transparent,
-                                width: product.isCombo || product.isModifier ? 4.0 : 0.0,
-                              ),
-                            ),
-                          ),
-                          children: [
-                            // Product Info
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 14,
-                              ),
-                              child: InkWell(
-                                onTap: (product.isModifier || product.isCombo)
-                                    ? () => _openItemDetailsPopup(product)
-                                    : null,
-                                borderRadius: BorderRadius.circular(8),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 44,
-                                      height: 44,
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: product.isCombo
-                                              ? const Color(0xFFF59E0B) // Orange border
-                                              : product.isModifier
-                                                  ? const Color(0xFF8B5CF6) // Violet/purple border
-                                                  : const Color(0xFFE5E7EB),
-                                          width: product.isCombo || product.isModifier ? 2.0 : 1.0,
-                                        ),
-                                      ),
-                                      child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: ProductImage(
-                                          product: product,
-                                          fit: BoxFit.cover,
-                                          fallback: Container(
-                                            color: product.isCombo
-                                                ? const Color(0xFFFEF3C7)
-                                                : product.isModifier
-                                                    ? const Color(0xFFF3E8FF)
-                                                    : const Color(0xFFF3F4F6),
-                                            alignment: Alignment.center,
-                                            child: const Icon(
-                                              Icons.image_outlined,
-                                              color: Color(0xFF9CA3AF),
-                                              size: 20,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 14),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            product.name,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            softWrap: true,
-                                            style: GoogleFonts.inter(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 14,
-                                              height: 1.25,
-                                              color: AppConstants.posTextDark,
-                                            ),
-                                          ),
-                                          if (product.subtitle != null &&
-                                              product.subtitle!.isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(top: 2),
-                                              child: Text(
-                                                product.subtitle!,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 12,
-                                                  color: AppConstants.posTextMedium,
-                                                ),
-                                              ),
-                                            )
-                                          else if (product.isCombo && product.comboItems.isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(top: 2),
-                                              child: Text(
-                                                '${product.comboItems.length} items included',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 11.5,
-                                                  color: const Color(0xFFB45309),
-                                                ),
-                                              ),
-                                            )
-                                          else if (product.isModifier && product.modifiers.isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(top: 2),
-                                              child: Text(
-                                                '${product.modifiers.length} options available',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: GoogleFonts.inter(
-                                                  fontSize: 11.5,
-                                                  color: const Color(0xFF6D28D9),
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-
-                            // Product Type Badge
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 18,
-                              ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _buildProductTypeBadge(product),
-                              ),
-                            ),
-
-                            // Category
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 18,
-                              ),
-                              child: Text(
-                                product.categoryName ?? 'Uncategorized',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13,
-                                  color: AppConstants.posTextMedium,
-                                ),
-                              ),
-                            ),
-
-                            // Price
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 18,
-                              ),
-                              child: Text(
-                                '₹${product.price.toStringAsFixed(2)}',
-                                style: GoogleFonts.inter(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppConstants.posTextDark,
-                                ),
-                              ),
-                            ),
-
-                            // Status Tag
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 18,
-                              ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: product.isActive
-                                        ? AppConstants.posGreenLight
-                                        : const Color(0xFFF3F4F6),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    product.status,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: product.isActive
-                                          ? AppConstants.posGreen
-                                          : const Color(0xFF6B7280),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-
-                            // Actions (Availability, Edit & Delete) — hidden on Sub-Terminal
-                            if (!_isSubTerminal)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 10,
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Flexible(child: _buildStockToggle(product)),
-                                    const SizedBox(width: 2),
-                                    _iconAction(
-                                      icon: Icons.edit_outlined,
-                                      color: const Color(0xFF3B82F6),
-                                      tooltip: 'Edit',
-                                      onPressed: () =>
-                                          _openProductDrawer(product: product),
-                                    ),
-                                    _iconAction(
-                                      icon: Icons.delete_outline_rounded,
-                                      color: AppConstants.posRed,
-                                      tooltip: 'Delete',
-                                      onPressed: () =>
-                                          _confirmDeleteProduct(product),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
+                        _buildProductTableRow(product),
                     ],
                   ),
                 ),
@@ -2454,43 +2229,358 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
-  Widget _buildProductTypeBadge(ProductModel product) {
-    if (product.isModifier) {
-      return InkWell(
-        onTap: () => _openItemDetailsPopup(product),
-        borderRadius: BorderRadius.circular(8),
-        child: Tooltip(
-          message: 'Click to view modifier details',
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF3E8FF),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFF8B5CF6), width: 1.2),
-            ),
+  List<ResolvedModifierSet> _assignedModifierSetsForProduct(
+    ProductModel product, {
+    List<ModifierModel>? catalogMods,
+    List<ModifierSetModel>? catalogSets,
+  }) {
+    final mods = catalogMods ?? ProductCatalog.instance.modifiers;
+    final sets = catalogSets ?? ProductCatalog.instance.modifierSets;
+    final modsById = {for (final m in mods) m.id: m};
+    final useCatalogSets = sets.isNotEmpty || mods.isNotEmpty;
+    final matchedSets = useCatalogSets
+        ? sets.where((ms) => ms.productIds.contains(product.id)).toList()
+        : product.modifierSets.toList();
+
+    matchedSets.sort((a, b) {
+      final cmp = a.displayOrder.compareTo(b.displayOrder);
+      return cmp != 0 ? cmp : a.id.compareTo(b.id);
+    });
+
+    final resolved = <ResolvedModifierSet>[];
+    for (final ms in matchedSets) {
+      final resolvedMods = <ModifierModel>[];
+      if (modsById.isNotEmpty) {
+        for (final mid in ms.modifierIds) {
+          final m = modsById[mid];
+          if (m != null) resolvedMods.add(m);
+        }
+      }
+      if (resolvedMods.isEmpty && ms.inlineModifiers.isNotEmpty) {
+        resolvedMods.addAll(ms.inlineModifiers);
+      }
+      resolved.add(
+        ResolvedModifierSet(
+          modifierSet: ms,
+          modifiers: List<ModifierModel>.unmodifiable(resolvedMods),
+        ),
+      );
+    }
+    return resolved;
+  }
+
+  String _formatAssignedModifiersSummary(List<ResolvedModifierSet> assignedSets) {
+    if (assignedSets.isEmpty) return '';
+    final parts = <String>[];
+    for (final set in assignedSets) {
+      if (set.modifiers.isEmpty) {
+        parts.add(set.name);
+      } else {
+        parts.add('${set.name}: ${set.modifiers.map((m) => m.name).join(', ')}');
+      }
+    }
+    return parts.join(' • ');
+  }
+
+  TableRow _buildProductTableRow(ProductModel product) {
+    final assignedSets = _assignedModifierSetsForProduct(product);
+    final hasAssignedMods = assignedSets.isNotEmpty;
+    final assignedSummary = _formatAssignedModifiersSummary(assignedSets);
+    final comboItemModSets = product.isCombo
+        ? product.comboItems
+            .expand((item) => _assignedModifierSetsForProduct(item))
+            .toList(growable: false)
+        : const <ResolvedModifierSet>[];
+    final comboModSummary = _formatAssignedModifiersSummary(comboItemModSets);
+    final isModHighlight = product.isModifier || hasAssignedMods;
+    final canInspect = product.isModifier || product.isCombo || hasAssignedMods;
+
+    return TableRow(
+      decoration: BoxDecoration(
+        color: product.isCombo
+            ? const Color(0xFFFFFBEB)
+            : isModHighlight
+                ? const Color(0xFFFAF5FF)
+                : Colors.white,
+        border: Border(
+          bottom: BorderSide(
+            color: product.isCombo
+                ? const Color(0xFFFDE68A)
+                : isModHighlight
+                    ? const Color(0xFFE9D5FF)
+                    : const Color(0xFFF0F0F0),
+            width: product.isCombo || isModHighlight ? 1.2 : 1.0,
+          ),
+          left: BorderSide(
+            color: product.isCombo
+                ? const Color(0xFFF59E0B)
+                : isModHighlight
+                    ? const Color(0xFF8B5CF6)
+                    : Colors.transparent,
+            width: product.isCombo || isModHighlight ? 4.0 : 0.0,
+          ),
+        ),
+      ),
+      children: [
+        // Product Info
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 14,
+          ),
+          child: InkWell(
+            onTap: canInspect ? () => _openItemDetailsPopup(product) : null,
+            borderRadius: BorderRadius.circular(8),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.tune_rounded, size: 12, color: Color(0xFF7C3AED)),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    'Modifier (${product.modifiers.length})',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF6D28D9),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: product.isCombo
+                          ? const Color(0xFFF59E0B)
+                          : isModHighlight
+                              ? const Color(0xFF8B5CF6)
+                              : const Color(0xFFE5E7EB),
+                      width: product.isCombo || isModHighlight ? 2.0 : 1.0,
                     ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ProductImage(
+                      product: product,
+                      fit: BoxFit.cover,
+                      fallback: Container(
+                        color: product.isCombo
+                            ? const Color(0xFFFEF3C7)
+                            : isModHighlight
+                                ? const Color(0xFFF3E8FF)
+                                : const Color(0xFFF3F4F6),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.image_outlined,
+                          color: Color(0xFF9CA3AF),
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        product.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                          height: 1.25,
+                          color: AppConstants.posTextDark,
+                        ),
+                      ),
+                      if (product.subtitle != null &&
+                          product.subtitle!.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            product.subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                        ),
+                      if (assignedSummary.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            assignedSummary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF6D28D9),
+                            ),
+                          ),
+                        )
+                      else if (product.isCombo && product.comboItems.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            '${product.comboItems.length} items included',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              color: const Color(0xFFB45309),
+                            ),
+                          ),
+                        )
+                      else if (product.isModifier &&
+                          product.modifiers.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            '${product.modifiers.length} options available',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              color: const Color(0xFF6D28D9),
+                            ),
+                          ),
+                        ),
+                      if (product.isCombo && comboModSummary.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            comboModSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: const Color(0xFF6D28D9),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
         ),
-      );
-    } else if (product.isCombo) {
+
+        // Product Type Badge
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 18,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _buildProductTypeBadge(
+              product,
+              assignedSets: assignedSets,
+            ),
+          ),
+        ),
+
+        // Category
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 18,
+          ),
+          child: Text(
+            product.categoryName ?? 'Uncategorized',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              color: AppConstants.posTextMedium,
+            ),
+          ),
+        ),
+
+        // Price
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 18,
+          ),
+          child: Text(
+            '₹${product.price.toStringAsFixed(2)}',
+            style: GoogleFonts.inter(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+        ),
+
+        // Status Tag
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 18,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 4,
+              ),
+              decoration: BoxDecoration(
+                color: product.isActive
+                    ? AppConstants.posGreenLight
+                    : const Color(0xFFF3F4F6),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                product.status,
+                style: GoogleFonts.inter(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: product.isActive
+                      ? AppConstants.posGreen
+                      : const Color(0xFF6B7280),
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // Actions (Availability, Edit & Delete) — hidden on Sub-Terminal
+        if (!_isSubTerminal)
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 10,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: _buildStockToggle(product)),
+                const SizedBox(width: 2),
+                _iconAction(
+                  icon: Icons.edit_outlined,
+                  color: const Color(0xFF3B82F6),
+                  tooltip: 'Edit',
+                  onPressed: () => _openProductDrawer(product: product),
+                ),
+                _iconAction(
+                  icon: Icons.delete_outline_rounded,
+                  color: AppConstants.posRed,
+                  tooltip: 'Delete',
+                  onPressed: () => _confirmDeleteProduct(product),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildProductTypeBadge(
+    ProductModel product, {
+    List<ResolvedModifierSet>? assignedSets,
+  }) {
+    final sets = assignedSets ?? _assignedModifierSetsForProduct(product);
+    if (product.isCombo) {
       return InkWell(
         onTap: () => _openItemDetailsPopup(product),
         borderRadius: BorderRadius.circular(8),
@@ -2521,6 +2611,46 @@ class _InventoryScreenState extends State<InventoryScreen>
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                       color: const Color(0xFFB45309),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else if (sets.isNotEmpty || product.isModifier) {
+      final modCount = sets.isNotEmpty
+          ? sets.fold<int>(0, (sum, s) => sum + s.modifiers.length)
+          : product.modifiers.length;
+      final badgeText =
+          sets.isNotEmpty ? 'Modifiers ($modCount)' : 'Modifier ($modCount)';
+      return InkWell(
+        onTap: () => _openItemDetailsPopup(product),
+        borderRadius: BorderRadius.circular(8),
+        child: Tooltip(
+          message: 'Click to view modifier details',
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3E8FF),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF8B5CF6), width: 1.2),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.tune_rounded, size: 12, color: Color(0xFF7C3AED)),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    badgeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF6D28D9),
                     ),
                   ),
                 ),
@@ -2750,7 +2880,375 @@ class _InventoryScreenState extends State<InventoryScreen>
   }
 
   void _openItemDetailsPopup(ProductModel product) {
-    if (product.isModifier) {
+    final assignedSets = _assignedModifierSetsForProduct(product);
+    if (!product.isCombo && assignedSets.isNotEmpty) {
+      final totalMods =
+          assignedSets.fold<int>(0, (sum, s) => sum + s.modifiers.length);
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          contentPadding: const EdgeInsets.all(24),
+          title: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3E8FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF8B5CF6), width: 1.2),
+                ),
+                child: const Icon(
+                  Icons.tune_rounded,
+                  color: Color(0xFF7C3AED),
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.name,
+                      style: GoogleFonts.inter(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: AppConstants.posTextDark,
+                      ),
+                    ),
+                    Text(
+                      '${assignedSets.length} Modifier ${assignedSets.length == 1 ? 'Set' : 'Sets'} • $totalMods assigned ${totalMods == 1 ? 'modifier' : 'modifiers'}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: const Color(0xFF6D28D9),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE5E7EB)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'CATEGORY',
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            product.categoryName ?? 'General',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'BASE PRICE',
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '₹${product.price.toStringAsFixed(2)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posGreen,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'STATUS',
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppConstants.posTextMedium,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            product.status,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: product.status == 'Active'
+                                  ? AppConstants.posGreen
+                                  : AppConstants.posRed,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'ASSIGNED MODIFIER SETS (${assignedSets.length})',
+                  style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: assignedSets.length,
+                    separatorBuilder: (_, index) => const SizedBox(height: 10),
+                    itemBuilder: (context, idx) {
+                      final set = assignedSets[idx];
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFE9D5FF)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    set.name,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppConstants.posTextDark,
+                                    ),
+                                  ),
+                                ),
+                                if (!set.modifierSet.isActive)
+                                  Container(
+                                    margin: const EdgeInsets.only(right: 6),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF3F4F6),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'Inactive',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: const Color(0xFF6B7280),
+                                      ),
+                                    ),
+                                  ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF3E8FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    set.rulesSummary,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: const Color(0xFF6D28D9),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (set.modifiers.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  'No modifiers assigned to this set.',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: AppConstants.posTextMedium,
+                                  ),
+                                ),
+                              )
+                            else ...[
+                              const SizedBox(height: 8),
+                              for (int mIdx = 0; mIdx < set.modifiers.length; mIdx++)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 22,
+                                        height: 22,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF3E8FF),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          '${mIdx + 1}',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: const Color(0xFF7C3AED),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          set.modifiers[mIdx].name,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppConstants.posTextDark,
+                                          ),
+                                        ),
+                                      ),
+                                      if (!set.modifiers[mIdx].isActive)
+                                        Container(
+                                          margin: const EdgeInsets.only(right: 6),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFF3F4F6),
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            'Inactive',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 10,
+                                              color: const Color(0xFF6B7280),
+                                            ),
+                                          ),
+                                        ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF0FDF4),
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(
+                                            color: const Color(0xFFBBF7D0),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '+ ₹${set.modifiers[mIdx].price.toStringAsFixed(2)}',
+                                          style: GoogleFonts.inter(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppConstants.posGreen,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF9FAFB),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: AppConstants.posTextMedium,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'View-only popup. Manage sets under the Modifier Set tab.',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            color: AppConstants.posTextMedium,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF8B5CF6),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+              ),
+              child: Text(
+                'Close',
+                style: GoogleFonts.inter(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else if (product.isModifier) {
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -3224,6 +3722,8 @@ class _InventoryScreenState extends State<InventoryScreen>
                           ),
                           itemBuilder: (context, idx) {
                             final item = product.comboItems[idx];
+                            final itemSets = _assignedModifierSetsForProduct(item);
+                            final itemModText = _formatAssignedModifiersSummary(itemSets);
                             return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 8),
                               child: Row(
@@ -3247,13 +3747,30 @@ class _InventoryScreenState extends State<InventoryScreen>
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
-                                    child: Text(
-                                      item.name,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppConstants.posTextDark,
-                                      ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.name,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppConstants.posTextDark,
+                                          ),
+                                        ),
+                                        if (itemModText.isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 2),
+                                            child: Text(
+                                              itemModText,
+                                              style: GoogleFonts.inter(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: const Color(0xFF6D28D9),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                   if (item.price > 0)
