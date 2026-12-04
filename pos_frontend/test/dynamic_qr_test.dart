@@ -218,6 +218,62 @@ void main() {
       ]));
     });
 
+    test('getDynamicQrBaseUrl and createDynamicTableQR use http://192.168.1.6:5173 when unset or localhost', () async {
+      // setUp seeds 'smart_ordering_base_url': 'http://localhost:5173'
+      expect(
+        await SettingsService.instance.getDynamicQrBaseUrl(),
+        equals(AppConstants.dynamicQrBaseUrl),
+      );
+
+      // Unset storage also resolves to http://192.168.1.6:5173
+      SharedPreferences.setMockInitialValues({
+        AppConstants.prefToken: 'tok-test',
+        AppConstants.prefUser: _testUser.toJsonString(),
+      });
+      expect(
+        await SettingsService.instance.getDynamicQrBaseUrl(),
+        equals('http://192.168.1.6:5173'),
+      );
+
+      Map<String, dynamic>? capturedBody;
+      SettingsService.instance.client = MockClient((request) async {
+        if (request.url.path == '/api/tables/13/dynamic-qr') {
+          capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'is_dynamic': true,
+              'token': 'lan_tok_1',
+              'qr_url': 'http://192.168.1.6:5173/?tableId=13&business_id=988&token=lan_tok_1',
+            }),
+            201,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final dyn = await SettingsService.instance.createDynamicTableQR(
+        13,
+        businessId: '988',
+      );
+      expect(capturedBody?['base_url'], equals('http://192.168.1.6:5173'));
+      expect(
+        dyn?['qr_url'],
+        startsWith('http://192.168.1.6:5173/'),
+      );
+
+      // Explicit non-local domain in settings is preserved
+      SharedPreferences.setMockInitialValues({
+        AppConstants.prefToken: 'tok-test',
+        AppConstants.prefUser: _testUser.toJsonString(),
+        'smart_ordering_base_url': 'https://order.example.com/',
+      });
+      expect(
+        await SettingsService.instance.getDynamicQrBaseUrl(),
+        equals('https://order.example.com'),
+      );
+    });
+
     testWidgets('SmartOrderQrDialog does NOT fall back to Static QR when requireDynamicToken fails', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

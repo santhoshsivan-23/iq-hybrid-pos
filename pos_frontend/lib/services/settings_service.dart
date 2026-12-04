@@ -1205,7 +1205,21 @@ class SettingsService {
       }
     } catch (_) {}
 
-    return 'http://localhost:5173';
+    return AppConstants.dynamicQrBaseUrl;
+  }
+
+  /// Resolves the Smart Ordering base URL used for Dynamic QR printing.
+  /// Returns static [AppConstants.dynamicQrBaseUrl] whenever unset or
+  /// pointing to a local loopback address (`localhost` / `127.0.0.1`).
+  Future<String> getDynamicQrBaseUrl() async {
+    final configured = (await getSmartOrderingBaseUrl())
+        .trim()
+        .replaceAll(RegExp(r'/+$'), '');
+    final host = Uri.tryParse(configured)?.host.toLowerCase() ?? '';
+    if (configured.isEmpty || host == 'localhost' || host == '127.0.0.1') {
+      return AppConstants.dynamicQrBaseUrl;
+    }
+    return configured;
   }
 
   // ── Combined fetch from local data for Card 4 ───────────────────────────
@@ -1537,10 +1551,15 @@ class SettingsService {
         headers['X-Business-Id'] = effectiveBiz;
       }
 
+      final trimmedBase = baseUrl?.trim().replaceAll(RegExp(r'/+$'), '') ?? '';
+      final effectiveBaseUrl = trimmedBase.isNotEmpty
+          ? trimmedBase
+          : await getDynamicQrBaseUrl();
+
       final payload = <String, dynamic>{
         if (effectiveBiz.isNotEmpty) 'business_id': effectiveBiz,
         'order_id': ?orderId,
-        if (baseUrl != null && baseUrl.trim().isNotEmpty) 'base_url': baseUrl.trim(),
+        if (effectiveBaseUrl.isNotEmpty) 'base_url': effectiveBaseUrl,
       };
 
       final response = await client

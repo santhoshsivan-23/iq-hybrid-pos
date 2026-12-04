@@ -1426,7 +1426,7 @@ class _DineInScreenState extends State<DineInScreen>
         : (FloorPlanState.instance.currentBusinessId.isNotEmpty
             ? FloorPlanState.instance.currentBusinessId
             : await SettingsService.resolveCurrentBusinessId());
-    final baseUrl = await SettingsService.instance.getSmartOrderingBaseUrl();
+    final baseUrl = await SettingsService.instance.getDynamicQrBaseUrl();
 
     if (!mounted) return;
     SmartOrderQrDialog.show(
