@@ -57,6 +57,11 @@
     { value: 'true', label: 'Enabled (Track Stock Quantity)' },
   ];
 
+  var LABEL_PRINTER_OPTIONS = [
+    { value: 'false', label: 'Disabled (0)' },
+    { value: 'true', label: 'Enabled (1)' },
+  ];
+
   var WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   var WEEKDAY_ALIASES = {
@@ -115,6 +120,7 @@
     { key: 'sku', label: 'SKU', type: 'text', maxlength: 100, placeholder: 'SKU-001' },
     { key: 'brand', label: 'Brand', type: 'text', maxlength: 100, placeholder: 'House' },
     { key: 'track_stock', label: 'Track Stock', type: 'select', options: TRACK_STOCK_OPTIONS, def: 'false' },
+    { key: 'label_printer_enabled', label: 'Label Printer', type: 'select', options: LABEL_PRINTER_OPTIONS, def: 'false' },
     { key: 'stock', label: 'Stock Quantity', type: 'number', step: '1', min: '0', placeholder: '0' },
     { key: 'status', label: 'Status', type: 'select', options: STATUSES, def: 'Active' },
     { key: 'stock_status', label: 'Availability', type: 'select', options: STOCK_STATUSES, def: 'InStock' },
@@ -131,6 +137,7 @@
       sku: '',
       brand: '',
       track_stock: 'false',
+      label_printer_enabled: 'false',
       stock: '',
       status: 'Active',
       stock_status: 'InStock',
@@ -175,6 +182,12 @@
     draft.brand = row.brand || '';
     var isTracked = row.track_stock === true || row.track_stock === 1 || row.track_stock === '1' || row.track_stock === 'true';
     draft.track_stock = isTracked ? 'true' : 'false';
+    var isLabelEnabled =
+      row.label_printer_enabled === true ||
+      row.label_printer_enabled === 1 ||
+      row.label_printer_enabled === '1' ||
+      row.label_printer_enabled === 'true';
+    draft.label_printer_enabled = isLabelEnabled ? 'true' : 'false';
     draft.stock = isTracked && row.stock !== null && row.stock !== undefined ? String(row.stock) : '';
     draft.status = row.status === 'Inactive' ? 'Inactive' : 'Active';
     draft.stock_status = row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
@@ -326,6 +339,11 @@
    */
   function toPayload(draft) {
     var isTracked = draft.track_stock === true || draft.track_stock === 'true' || draft.track_stock === 1 || draft.track_stock === '1';
+    var isLabelEnabled =
+      draft.label_printer_enabled === true ||
+      draft.label_printer_enabled === 'true' ||
+      draft.label_printer_enabled === 1 ||
+      draft.label_printer_enabled === '1';
     var body = {
       name: String(draft.name || '').trim(),
       subtitle: String(draft.subtitle || '').trim() || null,
@@ -336,6 +354,7 @@
       brand: String(draft.brand || '').trim() || null,
       price: parseFloat(draft.price),
       track_stock: isTracked,
+      label_printer_enabled: isLabelEnabled ? 1 : 0,
       stock: isTracked ? (String(draft.stock || '').trim() === '' ? 0 : Math.max(0, parseInt(draft.stock, 10) || 0)) : 0,
       status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
       stock_status: draft.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',

@@ -27,6 +27,7 @@ enum PosSection {
   terminals,
   stockManagement,
   viewOrders,
+  salesCommission,
 }
 
 extension PosSectionInfo on PosSection {
@@ -75,6 +76,8 @@ extension PosSectionInfo on PosSection {
         return 'Stock Management';
       case PosSection.viewOrders:
         return 'View Orders';
+      case PosSection.salesCommission:
+        return 'Sales Commission';
     }
   }
 
@@ -122,6 +125,8 @@ extension PosSectionInfo on PosSection {
         return Icons.inventory_2_outlined;
       case PosSection.viewOrders:
         return Icons.layers_rounded;
+      case PosSection.salesCommission:
+        return Icons.percent_rounded;
     }
   }
 }
@@ -162,5 +167,6 @@ const List<PosSection> kHeaderSettingsSections = [
   PosSection.reports,
   PosSection.analysis,
   PosSection.settings,
+  PosSection.salesCommission,
   PosSection.stockManagement,
 ];

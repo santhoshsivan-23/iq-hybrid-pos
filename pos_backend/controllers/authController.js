@@ -50,6 +50,10 @@ function publicUser(user, expirationDate, companyNameOverride) {
     industry: user.industry,
     role: user.role,
     status: user.status,
+    sales_commission_percentage:
+      user.sales_commission_percentage != null
+        ? Number(user.sales_commission_percentage)
+        : null,
     created_at: user.created_at,
     expiration_date: toDateString(expirationDate),
     license_days_remaining: daysRemaining(expirationDate),

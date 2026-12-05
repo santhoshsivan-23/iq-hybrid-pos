@@ -44,6 +44,7 @@
     'Availability',
     'Image',
     'Sequence',
+    'Label Printer',
   ];
 
   var PREVIEW_PAGE_SIZE = 100;
@@ -214,7 +215,7 @@
             escapeHtml(state.templateError) +
           '</div>' +
           '<div class="portal-xl-defaults-box">' +
-            '<div><strong>Pre-populated Defaults per Row:</strong> Track Stock = <code>disabled</code> · Status = <code>active</code> · Availability = <code>instock</code></div>' +
+            '<div><strong>Pre-populated Defaults per Row:</strong> Track Stock = <code>disabled</code> · Status = <code>active</code> · Availability = <code>instock</code> · Label Printer = <em>empty</em> (OFF / <code>0</code>; type <code>enable</code> to set <code>1</code>)</div>' +
             '<div class="portal-xl-col-chips">' + chipsHtml + '</div>' +
           '</div>' +
         '</form>';
@@ -308,7 +309,7 @@
       var rowsHtml = '';
       if (pageRows.length === 0) {
         rowsHtml =
-          '<tr><td colspan="15" style="text-align:center;padding:24px;color:var(--text-med);">No rows match the selected filter.</td></tr>';
+          '<tr><td colspan="16" style="text-align:center;padding:24px;color:var(--text-med);">No rows match the selected filter.</td></tr>';
       } else {
         rowsHtml = pageRows
           .map(function (r) {
@@ -339,6 +340,11 @@
                 '<td><code>' + escapeHtml(r.availability) + '</code></td>' +
                 '<td class="portal-xl-img-cell" title="' + escapeHtml(r.image || '') + '">' + escapeHtml(r.image || '—') + '</td>' +
                 '<td>' + escapeHtml(r.sequence === '' || r.sequence === undefined || r.sequence === null ? '—' : r.sequence) + '</td>' +
+                '<td>' +
+                  (r.label_printer_enabled
+                    ? '<span class="portal-xl-badge valid">enable (1)</span>'
+                    : (r.label_printer ? '<code>' + escapeHtml(r.label_printer) + '</code>' : '<span style="color:var(--text-med);">— (0)</span>')) +
+                '</td>' +
                 '<td class="portal-xl-err-cell">' + escapeHtml(r.error_message || '—') + '</td>' +
               '</tr>'
             );
@@ -384,7 +390,7 @@
             '<thead><tr>' +
               '<th>Row</th><th>Result</th><th>Product Name</th><th>Price</th><th>Category</th>' +
               '<th>Subtitle</th><th>SKU</th><th>Brand</th><th>Track Stock</th><th>Stock Qty</th>' +
-              '<th>Status</th><th>Availability</th><th>Image</th><th>Sequence</th><th>Validation Error</th>' +
+              '<th>Status</th><th>Availability</th><th>Image</th><th>Sequence</th><th>Label Printer</th><th>Validation Error</th>' +
             '</tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
           '</table>' +

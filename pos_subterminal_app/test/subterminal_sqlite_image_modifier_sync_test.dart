@@ -196,8 +196,8 @@ void main() {
     }
   });
 
-  group('SQLite v7 schema & legacy v2 migration', () {
-    test('upgrades an outdated v2 database cleanly to v7 and stores linked modifiers', () async {
+  group('SQLite v8 schema & legacy v2 migration', () {
+    test('upgrades an outdated v2 database cleanly to v8 and stores linked modifiers & label_printer_enabled', () async {
       ffi.sqfliteFfiInit();
       final legacyDbDir = await Directory(
         p.join(tempDir.path, 'legacy_v2'),
@@ -260,9 +260,11 @@ void main() {
             name: 'Smash Burger',
             categoryId: 1,
             categoryName: 'Burgers',
+            productType: 'normal',
             price: 12.50,
             trackStock: true,
             stock: 15,
+            labelPrinterEnabled: true,
             imageUrl: '/uploads/burger.png',
             localImagePath: 'C:/tmp/burger.png',
           ),
@@ -285,18 +287,19 @@ void main() {
         syncedAt: DateTime.utc(2026, 11, 30, 10),
       );
 
-      // Reopen a fresh SQLite cache instance to prove v7 persistence.
+      // Reopen a fresh SQLite cache instance to prove v8 persistence.
       final freshReader = SqliteProductCache();
       await freshReader.open();
       final cached = await freshReader.read('988');
       expect(cached.products.single.localImagePath, 'C:/tmp/burger.png');
       expect(cached.products.single.trackStock, isTrue);
       expect(cached.products.single.stock, 15);
+      expect(cached.products.single.labelPrinterEnabled, isTrue);
       expect(cached.modifiers.map((m) => m.name), ['Bacon', 'Cheddar']);
       expect(cached.modifierSets.single.productIds, [101]);
       expect(cached.modifierSets.single.modifierIds, [11, 12]);
 
-      // Inspect raw SQLite v7 schema tables & link rows directly.
+      // Inspect raw SQLite v8 schema tables & link rows directly.
       final rawDb = await ffi.databaseFactoryFfi.openDatabase(dbPath);
       final tables = await rawDb.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table'",
@@ -315,7 +318,12 @@ void main() {
         ]),
       );
       final versionRows = await rawDb.rawQuery('PRAGMA user_version');
-      expect(versionRows.first['user_version'], 7);
+      expect(versionRows.first['user_version'], 8);
+      final rawProdRows = await rawDb.rawQuery(
+        'SELECT label_printer_enabled FROM products WHERE business_id = ? AND id = ?',
+        ['988', 101],
+      );
+      expect(rawProdRows.single['label_printer_enabled'], 1);
       final productLinks = await rawDb.rawQuery(
         'SELECT * FROM modifier_set_products WHERE business_id = ?',
         ['988'],

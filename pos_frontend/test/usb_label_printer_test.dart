@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/data/printer_sqlite.dart';
 import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_cache_sqlite.dart';
 import 'package:flutter_frontend/data/product_repository.dart';
 import 'package:flutter_frontend/models/printer_settings_model.dart';
 import 'package:flutter_frontend/models/product_model.dart';
@@ -21,6 +23,7 @@ import 'package:flutter_frontend/screens/barcode_scanner_screen.dart';
 import 'package:flutter_frontend/screens/printers_screen.dart';
 import 'package:flutter_frontend/services/barcode_label_print_service.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
 
 // Note: uses the real InbuiltPrinterManager stubbed via detectOverride below.
 
@@ -360,8 +363,8 @@ void main() {
         businessName: 'Siva Cafe',
         order: const ReceiptOrder(orderNumber: 'ORD-500', total: 250),
         items: const [
-          ReceiptItem(cartItemId: 1, productId: 1, name: 'Tea', quantity: 2, lineTotal: 100),
-          ReceiptItem(cartItemId: 2, productId: 2, name: 'Bun', quantity: 1, lineTotal: 150),
+          ReceiptItem(cartItemId: 1, productId: 1, labelPrinterEnabled: true, name: 'Tea', quantity: 2, lineTotal: 100),
+          ReceiptItem(cartItemId: 2, productId: 2, labelPrinterEnabled: true, name: 'Bun', quantity: 1, lineTotal: 150),
         ],
       );
 
@@ -426,7 +429,7 @@ void main() {
         const ReceiptData(
           order: ReceiptOrder(orderNumber: 'ORD-777', total: 90),
           items: [
-            ReceiptItem(cartItemId: 1, name: 'Iced Latte', quantity: 2, lineTotal: 180),
+            ReceiptItem(cartItemId: 1, labelPrinterEnabled: true, name: 'Iced Latte', quantity: 2, lineTotal: 180),
           ],
         ),
       );
@@ -454,7 +457,7 @@ void main() {
       await PrinterService.instance.printKitchenReceipt(
         const ReceiptData(
           order: ReceiptOrder(orderNumber: 'DINE-12', orderType: 'DineIn', tableName: 'T2'),
-          items: [ReceiptItem(cartItemId: 0, productId: 5, name: 'Burger', quantity: 1, lineTotal: 120)],
+          items: [ReceiptItem(cartItemId: 0, productId: 5, labelPrinterEnabled: true, name: 'Burger', quantity: 1, lineTotal: 120)],
         ),
         isIncrementalDelta: true,
       );
@@ -464,8 +467,8 @@ void main() {
         const ReceiptData(
           order: ReceiptOrder(orderNumber: 'DINE-12', orderType: 'DineIn', tableName: 'T2'),
           items: [
-            ReceiptItem(cartItemId: 0, productId: 5, name: 'Burger', quantity: 1, lineTotal: 120),
-            ReceiptItem(cartItemId: 1, productId: 6, name: 'Shake', quantity: 1, lineTotal: 90),
+            ReceiptItem(cartItemId: 0, productId: 5, labelPrinterEnabled: true, name: 'Burger', quantity: 1, lineTotal: 120),
+            ReceiptItem(cartItemId: 1, productId: 6, labelPrinterEnabled: true, name: 'Shake', quantity: 1, lineTotal: 90),
           ],
         ),
         isIncrementalDelta: true,
@@ -476,8 +479,8 @@ void main() {
         const ReceiptData(
           order: ReceiptOrder(orderNumber: 'DINE-12', orderType: 'DineIn', tableName: 'T2'),
           items: [
-            ReceiptItem(cartItemId: 0, productId: 5, name: 'Burger', quantity: 2, lineTotal: 240),
-            ReceiptItem(cartItemId: 1, productId: 6, name: 'Shake', quantity: 1, lineTotal: 90),
+            ReceiptItem(cartItemId: 0, productId: 5, labelPrinterEnabled: true, name: 'Burger', quantity: 2, lineTotal: 240),
+            ReceiptItem(cartItemId: 1, productId: 6, labelPrinterEnabled: true, name: 'Shake', quantity: 1, lineTotal: 90),
           ],
         ),
       );
@@ -983,6 +986,151 @@ void main() {
       await PrinterService.instance.toggleUsbLabelPrinter(3, true);
       await tester.pumpAndSettle();
       expect(find.text('Print Label'), findsNothing);
+    });
+  });
+
+  group('Per-product Label Printer filtering & receipt isolation', () {
+    test(
+        'USB Label Printer prints ONLY products with SQLite label_printer_enabled == 1 while Receipt & Kitchen printers still receive all items',
+        () async {
+      final dbDir = Directory.systemTemp.createTempSync('pos_lbl_filter_test');
+      final prevCache = ProductRepository.instance.cache;
+      final prevResolver = ProductCatalog.instance.resolveBusinessId;
+      SqliteProductCache.directoryOverride = dbDir.path;
+      ProductRepository.instance.cache = SqliteProductCache();
+      ProductCatalog.instance.resolveBusinessId = () async => '100';
+      await ProductCatalog.instance.resetForTests();
+
+      addTearDown(() async {
+        await ProductCatalog.instance.resetForTests();
+        ProductCatalog.instance.resolveBusinessId = prevResolver;
+        ProductRepository.instance.cache = prevCache;
+        SqliteProductCache.directoryOverride = null;
+        try {
+          dbDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
+      final coldCoffee = ProductModel(
+        id: 201,
+        name: 'Cold Coffee',
+        sku: 'CC-201',
+        price: 120,
+        labelPrinterEnabled: true,
+      );
+      final waterBottle = ProductModel(
+        id: 202,
+        name: 'Water Bottle',
+        sku: 'WB-202',
+        price: 20,
+        labelPrinterEnabled: false,
+      );
+      await ProductRepository.instance.cache.replaceCatalog(
+        businessId: '100',
+        products: [coldCoffee, waterBottle],
+        categories: const [],
+        syncedAt: DateTime.utc(2026, 12, 5),
+      );
+      await ProductCatalog.instance.ensureLoaded();
+      expect(ProductCatalog.instance.productById(201)?.labelPrinterEnabled, isTrue);
+      expect(ProductCatalog.instance.productById(202)?.labelPrinterEnabled, isFalse);
+
+      seedPrinters([
+        lanRow(id: 1, name: 'Counter LAN', order: true, kitchen: true),
+        usbRow(id: 2, name: 'Pass USB Receipt', order: true, kitchen: true, labelPrinterToggle: true),
+        usbRow(id: 3, name: 'Cup Label USB', order: true, kitchen: true, labelPrinterToggle: false),
+      ]);
+
+      final receiptJobs = <(String printer, PrintDocument doc, List<String> itemNames)>[];
+      final labelJobs = <(String printer, String tspl)>[];
+
+      PrinterService.instance.sendReceiptOverride = (printer, data) async {
+        receiptJobs.add((
+          printer.printerName,
+          data.document,
+          data.items.map((i) => i.name).toList(),
+        ));
+      };
+      PrinterService.instance.sendLabelOverride = (printer, _, bytes) async {
+        labelJobs.add((printer.printerName, utf8.decode(bytes)));
+      };
+
+      // Note: ReceiptItem intentionally leaves labelPrinterEnabled null so filtering proves SQLite/ProductCatalog lookup.
+      const mixedOrder = ReceiptData(
+        businessName: 'Cafe Aroma',
+        order: ReceiptOrder(orderNumber: 'ORD-901', total: 260),
+        items: [
+          ReceiptItem(cartItemId: 1, productId: 201, name: 'Cold Coffee', quantity: 2, lineTotal: 240),
+          ReceiptItem(cartItemId: 2, productId: 202, name: 'Water Bottle', quantity: 1, lineTotal: 20),
+        ],
+      );
+
+      await PrinterService.instance.printKitchenReceipt(mixedOrder);
+      final orderRes = await PrinterService.instance.printOrderReceipt(mixedOrder);
+      expect(orderRes.success, isTrue);
+
+      // Receipt and Kitchen printers MUST contain ALL items regardless of label_printer_enabled
+      final receiptEntries = receiptJobs.where((j) => j.$2 == PrintDocument.receipt).toList();
+      final kitchenEntries = receiptJobs.where((j) => j.$2 == PrintDocument.kitchenTicket).toList();
+      expect(receiptEntries, hasLength(2));
+      expect(kitchenEntries, hasLength(2));
+      for (final job in [...receiptEntries, ...kitchenEntries]) {
+        expect(job.$3, containsAll(['Cold Coffee', 'Water Bottle']));
+      }
+
+      // USB Label Printer MUST print ONLY Cold Coffee (2 labels), completely skipping Water Bottle
+      expect(labelJobs, hasLength(1));
+      expect(labelJobs.single.$1, 'Cup Label USB');
+      expect(labelJobs.single.$2, contains('Cold Coffee'));
+      expect(labelJobs.single.$2, isNot(contains('Water Bottle')));
+      expect(RegExp(r'PRINT 1,1').allMatches(labelJobs.single.$2).length, 2);
+
+      // Order with only label-disabled products emits ZERO labels while Receipt still prints normally
+      receiptJobs.clear();
+      labelJobs.clear();
+      const disabledOnlyOrder = ReceiptData(
+        businessName: 'Cafe Aroma',
+        order: ReceiptOrder(orderNumber: 'ORD-902', total: 40),
+        items: [
+          ReceiptItem(cartItemId: 1, productId: 202, name: 'Water Bottle', quantity: 2, lineTotal: 40),
+        ],
+      );
+      final noLabelRes = await PrinterService.instance.printOrderReceipt(disabledOnlyOrder);
+      expect(noLabelRes.success, isTrue);
+      expect(labelJobs, isEmpty);
+      expect(receiptJobs.where((j) => j.$2 == PrintDocument.receipt), hasLength(2));
+    });
+
+    test('ReceiptItem.fromOrderItem fallback parses label_printer_enabled when catalog has no entry', () async {
+      await ProductCatalog.instance.resetForTests();
+      seedPrinters([
+        usbRow(id: 3, name: 'Cup Label USB', labelPrinterToggle: false),
+      ]);
+
+      final sent = <String>[];
+      PrinterService.instance.sendLabelOverride = (_, _, bytes) async {
+        sent.add(utf8.decode(bytes));
+      };
+
+      final items = ReceiptData.itemsFromOrderMap({
+        'items': [
+          {'id': 1, 'product_id': 9901, 'product_name': 'Latte', 'quantity': 1, 'price': 100, 'label_printer_enabled': 1},
+          {'id': 2, 'product_id': 9902, 'product_name': 'Crisps', 'quantity': 1, 'price': 30, 'label_printer_enabled': 0},
+          {'id': 3, 'product_id': 9903, 'product_name': 'Muffin', 'quantity': 1, 'price': 60},
+        ],
+      });
+
+      final res = await PrinterService.instance.printOrderReceipt(
+        ReceiptData(
+          order: const ReceiptOrder(orderNumber: 'ORD-903', total: 190),
+          items: items,
+        ),
+      );
+      expect(res.success, isTrue);
+      expect(sent, hasLength(1));
+      expect(sent.single, contains('Latte'));
+      expect(sent.single, isNot(contains('Crisps')));
+      expect(sent.single, isNot(contains('Muffin')));
     });
   });
 }

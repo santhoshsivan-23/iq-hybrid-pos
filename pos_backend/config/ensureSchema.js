@@ -1535,6 +1535,11 @@ async function ensureStockManagementSchema() {
         'track_stock',
         'TINYINT(1) NOT NULL DEFAULT 0 AFTER stock'
       );
+      await ensureColumn(
+        'products',
+        'label_printer_enabled',
+        'TINYINT(1) NOT NULL DEFAULT 0 AFTER track_stock'
+      );
       await ensureProductServingScheduleSchema();
       await ensureIndex('products', 'idx_products_stock_track', 'status, track_stock, stock');
       await ensureIndex('products', 'idx_products_updated_at', 'updated_at');
@@ -2989,6 +2994,201 @@ async function ensureReportGenerationJobsSchema() {
   }
 }
 
+/**
+ * Sales Commission configuration, product/category commission groups,
+ * user commission percentage, order commission summary columns, and
+ * immutable per-order commission ledger (`order_commissions`).
+ *
+ * Intentionally never modifies `products` or `categories`.
+ */
+async function ensureSalesCommissionSchema() {
+  try {
+    if (await tableExists('users')) {
+      await ensureColumn(
+        'users',
+        'sales_commission_percentage',
+        'DECIMAL(5,2) NULL DEFAULT NULL'
+      );
+    }
+
+    for (const ordTable of ['orders', 'transactions']) {
+      if (!(await tableExists(ordTable))) continue;
+      await ensureColumn(ordTable, 'commission_type', 'VARCHAR(32) NULL DEFAULT NULL');
+      await ensureColumn(ordTable, 'commission_percentage', 'DECIMAL(5,2) NULL DEFAULT NULL');
+      await ensureColumn(ordTable, 'commission_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn(ordTable, 'commission_calculated_at', 'TIMESTAMP NULL DEFAULT NULL');
+      await ensureIndex(ordTable, `idx_${ordTable}_biz_comm_user`, 'business_id, user_id, order_status');
+    }
+
+    if (!(await tableExists('sales_commission_configs'))) {
+      await db.query(`
+        CREATE TABLE sales_commission_configs (
+          id                      INT AUTO_INCREMENT PRIMARY KEY,
+          business_id             VARCHAR(50) NOT NULL,
+          commission_type         ENUM('None', 'Fixed', 'Percentage') NOT NULL DEFAULT 'None',
+          minimum_order_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          fixed_commission_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          commission_percentage   DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+          status                  ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_scc_biz (business_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table sales_commission_configs');
+    } else {
+      await ensureColumn('sales_commission_configs', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('sales_commission_configs', 'commission_type', "ENUM('None', 'Fixed', 'Percentage') NOT NULL DEFAULT 'None'");
+      await ensureColumn('sales_commission_configs', 'minimum_order_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('sales_commission_configs', 'fixed_commission_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('sales_commission_configs', 'commission_percentage', 'DECIMAL(5,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('sales_commission_configs', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureUniqueIndex('sales_commission_configs', 'uq_scc_biz', 'business_id');
+    }
+
+    if (!(await tableExists('commission_groups'))) {
+      await db.query(`
+        CREATE TABLE commission_groups (
+          id                   INT AUTO_INCREMENT PRIMARY KEY,
+          business_id          VARCHAR(50) NOT NULL,
+          name                 VARCHAR(150) NOT NULL,
+          target_type          ENUM('Product', 'Category') NOT NULL,
+          commission_type      ENUM('Fixed', 'Percentage') NOT NULL,
+          minimum_order_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          commission_value     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          status               ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          is_deleted           TINYINT(1) NOT NULL DEFAULT 0,
+          created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          KEY idx_cg_biz_status (business_id, is_deleted, status, target_type),
+          KEY idx_cg_biz_name (business_id, name)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table commission_groups');
+    } else {
+      await ensureColumn('commission_groups', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('commission_groups', 'name', 'VARCHAR(150) NOT NULL');
+      await ensureColumn('commission_groups', 'target_type', "ENUM('Product', 'Category') NOT NULL");
+      await ensureColumn('commission_groups', 'commission_type', "ENUM('Fixed', 'Percentage') NOT NULL");
+      await ensureColumn('commission_groups', 'minimum_order_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('commission_groups', 'commission_value', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureColumn('commission_groups', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
+      await ensureColumn('commission_groups', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('commission_groups', 'idx_cg_biz_status', 'business_id, is_deleted, status, target_type');
+      await ensureIndex('commission_groups', 'idx_cg_biz_name', 'business_id, name');
+    }
+
+    if (!(await tableExists('commission_group_products'))) {
+      await db.query(`
+        CREATE TABLE commission_group_products (
+          id                  INT AUTO_INCREMENT PRIMARY KEY,
+          business_id         VARCHAR(50) NOT NULL,
+          commission_group_id INT NOT NULL,
+          product_id          INT NOT NULL,
+          created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_cgp_group_product (commission_group_id, product_id),
+          KEY idx_cgp_biz_prod (business_id, product_id),
+          KEY idx_cgp_biz_group (business_id, commission_group_id),
+          CONSTRAINT fk_cgp_group FOREIGN KEY (commission_group_id) REFERENCES commission_groups(id) ON DELETE CASCADE,
+          CONSTRAINT fk_cgp_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table commission_group_products');
+    } else {
+      await ensureColumn('commission_group_products', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureUniqueIndex('commission_group_products', 'uq_cgp_group_product', 'commission_group_id, product_id');
+      await ensureIndex('commission_group_products', 'idx_cgp_biz_prod', 'business_id, product_id');
+      await ensureIndex('commission_group_products', 'idx_cgp_biz_group', 'business_id, commission_group_id');
+    }
+
+    if (!(await tableExists('commission_group_categories'))) {
+      await db.query(`
+        CREATE TABLE commission_group_categories (
+          id                  INT AUTO_INCREMENT PRIMARY KEY,
+          business_id         VARCHAR(50) NOT NULL,
+          commission_group_id INT NOT NULL,
+          category_id         INT NOT NULL,
+          created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_cgc_group_category (commission_group_id, category_id),
+          KEY idx_cgc_biz_cat (business_id, category_id),
+          KEY idx_cgc_biz_group (business_id, commission_group_id),
+          CONSTRAINT fk_cgc_group FOREIGN KEY (commission_group_id) REFERENCES commission_groups(id) ON DELETE CASCADE,
+          CONSTRAINT fk_cgc_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table commission_group_categories');
+    } else {
+      await ensureColumn('commission_group_categories', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureUniqueIndex('commission_group_categories', 'uq_cgc_group_category', 'commission_group_id, category_id');
+      await ensureIndex('commission_group_categories', 'idx_cgc_biz_cat', 'business_id, category_id');
+      await ensureIndex('commission_group_categories', 'idx_cgc_biz_group', 'business_id, commission_group_id');
+    }
+
+    if (!(await tableExists('order_commissions'))) {
+      await db.query(`
+        CREATE TABLE order_commissions (
+          id                   INT AUTO_INCREMENT PRIMARY KEY,
+          business_id          VARCHAR(50) NOT NULL,
+          order_id             INT NOT NULL,
+          order_item_id        INT NULL DEFAULT NULL,
+          user_id              INT NULL DEFAULT NULL,
+          username             VARCHAR(150) NULL DEFAULT NULL,
+          product_id           INT NULL DEFAULT NULL,
+          product_name         VARCHAR(255) NULL DEFAULT NULL,
+          category_id          INT NULL DEFAULT NULL,
+          category_name        VARCHAR(150) NULL DEFAULT NULL,
+          commission_group_id  INT NULL DEFAULT NULL,
+          group_name           VARCHAR(150) NULL DEFAULT NULL,
+          rule_source          ENUM('product_group', 'category_group', 'staff_user', 'business_config') NOT NULL,
+          commission_type      ENUM('Fixed', 'Percentage') NOT NULL,
+          minimum_order_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          configured_value     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          eligible_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          commission_amount    DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+          created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_oc_biz_user_date (business_id, user_id, created_at),
+          KEY idx_oc_biz_order (business_id, order_id),
+          KEY idx_oc_biz_source (business_id, rule_source, commission_type)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table order_commissions');
+    } else {
+      await ensureColumn('order_commissions', 'business_id', 'VARCHAR(50) NOT NULL');
+      await ensureColumn('order_commissions', 'product_name', 'VARCHAR(255) NULL DEFAULT NULL');
+      await ensureColumn('order_commissions', 'category_name', 'VARCHAR(150) NULL DEFAULT NULL');
+      await ensureColumn('order_commissions', 'group_name', 'VARCHAR(150) NULL DEFAULT NULL');
+      await ensureColumn('order_commissions', 'minimum_order_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
+      await ensureIndex('order_commissions', 'idx_oc_biz_user_date', 'business_id, user_id, created_at');
+      await ensureIndex('order_commissions', 'idx_oc_biz_order', 'business_id, order_id');
+      await ensureIndex('order_commissions', 'idx_oc_biz_source', 'business_id, rule_source, commission_type');
+    }
+
+    // Align collations of all 5 commission tables with core POS tables (utf8mb4_general_ci)
+    // so multi-table joins on `business_id` never hit ER_CANT_AGGREGATE_2COLLATIONS.
+    for (const commTable of [
+      'sales_commission_configs',
+      'commission_group_products',
+      'commission_group_categories',
+      'commission_groups',
+      'order_commissions',
+    ]) {
+      const [colRows] = await db.query(
+        `SELECT TABLE_COLLATION
+           FROM INFORMATION_SCHEMA.TABLES
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1`,
+        [commTable]
+      );
+      if (colRows[0]?.TABLE_COLLATION && colRows[0].TABLE_COLLATION !== 'utf8mb4_general_ci') {
+        await db.query(
+          `ALTER TABLE \`${commTable}\` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci`
+        );
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureSalesCommissionSchema failed:', error.message);
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -3024,6 +3224,7 @@ module.exports = {
   ensureProductServingScheduleSchema,
   ensureTransactionsSchema,
   ensureModifierSetsSchema,
+  ensureSalesCommissionSchema,
 };
 
 

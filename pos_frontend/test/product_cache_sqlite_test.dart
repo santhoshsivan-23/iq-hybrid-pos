@@ -4,6 +4,8 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import 'package:flutter_frontend/data/product_cache_sqlite.dart';
 import 'package:flutter_frontend/models/category_model.dart';
@@ -448,6 +450,137 @@ void main() {
       // Search scoped by businessId
       final otherShopResults = await cache.searchProducts(_otherShop, 'Burger');
       expect(otherShopResults, isEmpty);
+    });
+  });
+
+  group('label_printer_enabled v8 schema & migration', () {
+    test('defaults label_printer_enabled to 0 and persists 1/0 across read, scan, and search', () async {
+      final cache = SqliteProductCache();
+      await cache.replaceCatalog(
+        businessId: _shop,
+        products: [
+          ProductModel(
+            id: 10,
+            name: 'Default Label Off',
+            sku: 'LBL-OFF',
+            price: 50,
+          ),
+          ProductModel(
+            id: 11,
+            name: 'Label Sticker Drink',
+            sku: 'LBL-ON',
+            price: 80,
+            labelPrinterEnabled: true,
+          ),
+        ],
+        categories: const [],
+        syncedAt: DateTime.utc(2026, 12, 5),
+      );
+
+      final rawPath = p.join(directory.path, 'pos_product_catalog.db');
+      ffi.sqfliteFfiInit();
+      final rawDb = await ffi.databaseFactoryFfi.openDatabase(rawPath);
+      final rows = await rawDb.rawQuery(
+        'SELECT id, label_printer_enabled FROM products WHERE business_id = ? ORDER BY id ASC',
+        [_shop],
+      );
+      expect(rows.map((r) => (r['id'], r['label_printer_enabled'])).toList(), [
+        (10, 0),
+        (11, 1),
+      ]);
+      await rawDb.close();
+
+      final fresh = SqliteProductCache();
+      final read = await fresh.read(_shop);
+      expect(read.products.firstWhere((p) => p.id == 10).labelPrinterEnabled, isFalse);
+      expect(read.products.firstWhere((p) => p.id == 11).labelPrinterEnabled, isTrue);
+
+      final scanned = await fresh.findByScanCode(_shop, 'LBL-ON');
+      expect(scanned?.labelPrinterEnabled, isTrue);
+
+      final searched = await fresh.searchProducts(_shop, 'Label Sticker');
+      expect(searched.single.labelPrinterEnabled, isTrue);
+    });
+
+    test('migrates existing v7 SQLite DB to v8 without dropping cached products', () async {
+      ffi.sqfliteFfiInit();
+      final dbPath = p.join(directory.path, 'pos_product_catalog.db');
+      final legacyDb = await ffi.databaseFactoryFfi.openDatabase(
+        dbPath,
+        options: ffi.OpenDatabaseOptions(
+          version: 7,
+          onCreate: (db, version) async {
+            await db.execute('''
+              CREATE TABLE products (
+                id INTEGER NOT NULL,
+                business_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                subtitle TEXT,
+                category_id INTEGER,
+                category_name TEXT,
+                sku TEXT,
+                barcode TEXT,
+                brand TEXT,
+                price REAL NOT NULL DEFAULT 0,
+                stock INTEGER NOT NULL DEFAULT 0,
+                track_stock INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Active',
+                stock_status TEXT NOT NULL DEFAULT 'InStock',
+                image_url TEXT,
+                local_image_path TEXT,
+                product_type TEXT NOT NULL DEFAULT 'normal',
+                updated_at TEXT,
+                serving_start_date TEXT,
+                serving_end_date TEXT,
+                serving_start_time TEXT,
+                serving_end_time TEXT,
+                serving_days TEXT,
+                serving_sequence INTEGER,
+                search_text TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL,
+                PRIMARY KEY (business_id, id)
+              )
+            ''');
+            await db.execute('''
+              CREATE TABLE categories (
+                id INTEGER NOT NULL,
+                business_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                status TEXT NOT NULL DEFAULT 'Active',
+                position INTEGER NOT NULL DEFAULT 0,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (business_id, id)
+              )
+            ''');
+            await db.execute('CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)');
+            await db.execute('CREATE TABLE modifiers (id INTEGER NOT NULL, business_id TEXT NOT NULL, name TEXT NOT NULL, price REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT \'Active\', updated_at TEXT, payload TEXT NOT NULL, PRIMARY KEY (business_id, id))');
+            await db.execute('CREATE TABLE modifier_sets (id INTEGER NOT NULL, business_id TEXT NOT NULL, name TEXT NOT NULL, min_selection INTEGER NOT NULL DEFAULT 0, max_selection INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT \'Active\', updated_at TEXT, payload TEXT NOT NULL, PRIMARY KEY (business_id, id))');
+            await db.execute('CREATE TABLE modifier_set_products (business_id TEXT NOT NULL, modifier_set_id INTEGER NOT NULL, product_id INTEGER NOT NULL, display_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (business_id, modifier_set_id, product_id))');
+            await db.execute('CREATE TABLE modifier_set_modifiers (business_id TEXT NOT NULL, modifier_set_id INTEGER NOT NULL, modifier_id INTEGER NOT NULL, display_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (business_id, modifier_set_id, modifier_id))');
+            await db.insert('products', {
+              'id': 42,
+              'business_id': _shop,
+              'name': 'Legacy Coffee',
+              'price': 90.0,
+              'payload': '{"id":42,"name":"Legacy Coffee","price":90.0}',
+            });
+          },
+        ),
+      );
+      await legacyDb.close();
+
+      final upgraded = SqliteProductCache();
+      final catalog = await upgraded.read(_shop);
+      expect(catalog.products, hasLength(1));
+      expect(catalog.products.single.name, 'Legacy Coffee');
+      expect(catalog.products.single.labelPrinterEnabled, isFalse);
+
+      await upgraded.upsertProducts(_shop, [
+        ProductModel(id: 42, name: 'Legacy Coffee', price: 90.0, labelPrinterEnabled: true),
+      ]);
+      final reread = await upgraded.read(_shop);
+      expect(reread.products.single.labelPrinterEnabled, isTrue);
     });
   });
 }

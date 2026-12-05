@@ -2108,6 +2108,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
           cartItemId: idx,
           productId: i.product.id,
           categoryId: i.product.categoryId,
+          labelPrinterEnabled: i.product.labelPrinterEnabled,
           name: i.product.name,
           quantity: i.quantity,
           lineTotal: i.total,

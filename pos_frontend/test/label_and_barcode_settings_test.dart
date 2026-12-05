@@ -161,6 +161,7 @@ void main() {
         ReceiptItem(
           cartItemId: 1,
           productId: 10,
+          labelPrinterEnabled: true,
           name: 'Cold Coffee',
           quantity: 1,
           lineTotal: 250,

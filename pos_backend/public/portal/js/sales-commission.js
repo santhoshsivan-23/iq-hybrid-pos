@@ -1,0 +1,119 @@
+/**
+ * Sales Commission Configuration page for the Backend Admin Portal.
+ * Talks to GET/PUT /api/sales-commission/config.
+ */
+(function () {
+  'use strict';
+
+  var Api = Portal.Api;
+  var toast = Portal.toast;
+
+  var currentUser = Portal.initPage('sales-commission');
+  if (!currentUser) return;
+
+  var loadingEl = document.getElementById('loading-state');
+  var formEl = document.getElementById('commission-config-form');
+  var alertEl = document.getElementById('config-alert');
+  var typeSelect = document.getElementById('sc-type');
+  var thresholdWrap = document.getElementById('sc-threshold-wrap');
+  var fixedWrap = document.getElementById('sc-fixed-wrap');
+  var pctWrap = document.getElementById('sc-pct-wrap');
+  var minAmtInput = document.getElementById('sc-min-amt');
+  var fixedInput = document.getElementById('sc-fixed-amt');
+  var pctInput = document.getElementById('sc-pct');
+  var statusSelect = document.getElementById('sc-status');
+  var saveBtn = document.getElementById('save-config-btn');
+
+  function showError(msg) {
+    alertEl.textContent = msg;
+    alertEl.classList.add('show');
+  }
+
+  function clearError() {
+    alertEl.textContent = '';
+    alertEl.classList.remove('show');
+  }
+
+  function syncFieldVisibility() {
+    var t = typeSelect.value || 'None';
+    if (t === 'None') {
+      thresholdWrap.style.display = 'none';
+      fixedWrap.style.display = 'none';
+      pctWrap.style.display = 'none';
+      return;
+    }
+    thresholdWrap.style.display = 'block';
+    fixedWrap.style.display = t === 'Fixed' ? 'block' : 'none';
+    pctWrap.style.display = t === 'Percentage' ? 'block' : 'none';
+  }
+
+  function loadConfig() {
+    loadingEl.style.display = 'block';
+    formEl.style.display = 'none';
+    clearError();
+
+    Api.get('/api/sales-commission/config')
+      .then(function (res) {
+        var c = (res && res.config) || {};
+        typeSelect.value = c.commission_type || 'None';
+        minAmtInput.value = String(c.minimum_order_amount != null ? c.minimum_order_amount : 0);
+        fixedInput.value = String(c.fixed_commission_amount != null ? c.fixed_commission_amount : 0);
+        pctInput.value = String(c.commission_percentage != null ? c.commission_percentage : 0);
+        statusSelect.value = c.status || 'Active';
+        syncFieldVisibility();
+        loadingEl.style.display = 'none';
+        formEl.style.display = 'block';
+      })
+      .catch(function (err) {
+        loadingEl.textContent = err.message || 'Failed to load sales commission configuration.';
+        toast(err.message || 'Failed to load sales commission configuration.', 'error');
+      });
+  }
+
+  typeSelect.addEventListener('change', syncFieldVisibility);
+
+  formEl.addEventListener('submit', function (e) {
+    e.preventDefault();
+    clearError();
+
+    var commissionType = typeSelect.value || 'None';
+    var minVal = parseFloat(minAmtInput.value || '0');
+    var fixedVal = parseFloat(fixedInput.value || '0');
+    var pctVal = parseFloat(pctInput.value || '0');
+
+    if (!isFinite(minVal) || minVal < 0) {
+      return showError('Minimum Order Amount must be 0 or greater.');
+    }
+    if (commissionType === 'Fixed' && (!isFinite(fixedVal) || fixedVal < 0)) {
+      return showError('Fixed Commission Amount must be 0 or greater.');
+    }
+    if (commissionType === 'Percentage' && (!isFinite(pctVal) || pctVal < 0 || pctVal > 100)) {
+      return showError('Commission Percentage must be between 0 and 100.');
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving…';
+
+    Api.put('/api/sales-commission/config', {
+      commission_type: commissionType,
+      minimum_order_amount: minVal,
+      fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
+      commission_percentage: commissionType === 'Percentage' ? pctVal : 0,
+      status: statusSelect.value || 'Active',
+    })
+      .then(function () {
+        toast('Sales commission configuration saved.');
+        return loadConfig();
+      })
+      .catch(function (err) {
+        showError(err.message || 'Failed to save commission settings.');
+        toast(err.message || 'Failed to save commission settings.', 'error');
+      })
+      .finally(function () {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Configuration';
+      });
+  });
+
+  loadConfig();
+})();

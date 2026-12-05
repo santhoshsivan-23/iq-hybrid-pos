@@ -1,0 +1,946 @@
+const db = require('../config/db');
+
+const round2 = (n) =>
+  Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
+
+const CONFIG_TYPES = ['None', 'Fixed', 'Percentage'];
+const GROUP_TARGETS = ['Product', 'Category'];
+const GROUP_COMM_TYPES = ['Fixed', 'Percentage'];
+const STATUSES = ['Active', 'Inactive'];
+
+function parseDateBounds(startDateRaw, endDateRaw) {
+  const startStr = startDateRaw ? String(startDateRaw).trim() : '';
+  const endStr = endDateRaw ? String(endDateRaw).trim() : '';
+
+  let startBound = null;
+  let endBound = null;
+
+  if (startStr) {
+    startBound = /^\d{4}-\d{2}-\d{2}$/.test(startStr)
+      ? `${startStr} 00:00:00`
+      : startStr;
+  }
+  if (endStr) {
+    endBound = /^\d{4}-\d{2}-\d{2}$/.test(endStr)
+      ? `${endStr} 23:59:59`
+      : endStr;
+  }
+  return { startBound, endBound };
+}
+
+function parseUniqueIntIds(arr) {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of arr) {
+    const id = parseInt(raw, 10);
+    if (Number.isFinite(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Business-Level Sales Commission Configuration
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function getConfig(req, res) {
+  try {
+    const businessId = req.businessId;
+    const [rows] = await db.execute(
+      `SELECT id, business_id, commission_type, minimum_order_amount,
+              fixed_commission_amount, commission_percentage, status, updated_at
+         FROM sales_commission_configs
+        WHERE business_id = ? LIMIT 1`,
+      [businessId]
+    );
+
+    const cfg = rows[0] || {
+      business_id: businessId,
+      commission_type: 'None',
+      minimum_order_amount: 0,
+      fixed_commission_amount: 0,
+      commission_percentage: 0,
+      status: 'Active',
+      updated_at: null,
+    };
+
+    return res.status(200).json({
+      success: true,
+      config: {
+        business_id: businessId,
+        commission_type: cfg.commission_type,
+        minimum_order_amount: round2(cfg.minimum_order_amount),
+        fixed_commission_amount: round2(cfg.fixed_commission_amount),
+        commission_percentage: round2(cfg.commission_percentage),
+        status: cfg.status || 'Active',
+        updated_at: cfg.updated_at || null,
+      },
+    });
+  } catch (error) {
+    console.error('salesCommission.getConfig error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function upsertConfig(req, res) {
+  try {
+    const businessId = req.businessId;
+    const {
+      commission_type = 'None',
+      minimum_order_amount = 0,
+      fixed_commission_amount = 0,
+      commission_percentage = 0,
+      status = 'Active',
+    } = req.body || {};
+
+    if (!CONFIG_TYPES.includes(commission_type)) {
+      return res.status(400).json({
+        success: false,
+        message: 'commission_type must be None, Fixed, or Percentage.',
+      });
+    }
+    if (!STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'status must be Active or Inactive.',
+      });
+    }
+
+    const minAmt = Number(minimum_order_amount ?? 0);
+    const fixedAmt = Number(fixed_commission_amount ?? 0);
+    const pct = Number(commission_percentage ?? 0);
+
+    if (!Number.isFinite(minAmt) || minAmt < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Minimum order amount must be 0 or greater.',
+      });
+    }
+    if (!Number.isFinite(fixedAmt) || fixedAmt < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Fixed commission amount must be 0 or greater.',
+      });
+    }
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Commission percentage must be between 0 and 100.',
+      });
+    }
+
+    await db.execute(
+      `INSERT INTO sales_commission_configs
+         (business_id, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         commission_type = VALUES(commission_type),
+         minimum_order_amount = VALUES(minimum_order_amount),
+         fixed_commission_amount = VALUES(fixed_commission_amount),
+         commission_percentage = VALUES(commission_percentage),
+         status = VALUES(status)`,
+      [
+        businessId,
+        commission_type,
+        round2(minAmt),
+        round2(fixedAmt),
+        round2(pct),
+        status,
+      ]
+    );
+
+    return getConfig(req, res);
+  } catch (error) {
+    console.error('salesCommission.upsertConfig error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. Commission Group Management (Product & Category Groups)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
+  let sql = `
+    SELECT id, business_id, name, target_type, commission_type,
+           minimum_order_amount, commission_value, status, created_at, updated_at
+      FROM commission_groups
+     WHERE business_id = ? AND is_deleted = 0`;
+  const params = [businessId];
+
+  if (Array.isArray(groupIds) && groupIds.length > 0) {
+    const placeholders = groupIds.map(() => '?').join(', ');
+    sql += ` AND id IN (${placeholders})`;
+    params.push(...groupIds);
+  }
+  sql += ' ORDER BY id DESC';
+
+  const [groups] = await runner.execute(sql, params);
+  if (groups.length === 0) return [];
+
+  const ids = groups.map((g) => g.id);
+  const ph = ids.map(() => '?').join(', ');
+
+  const [prodMaps] = await runner.execute(
+    `SELECT cgp.commission_group_id, p.id, p.name, p.price, p.category_id
+       FROM commission_group_products cgp
+       INNER JOIN products p ON p.id = cgp.product_id AND p.business_id = cgp.business_id
+      WHERE cgp.business_id = ? AND cgp.commission_group_id IN (${ph})
+      ORDER BY p.name ASC`,
+    [businessId, ...ids]
+  );
+
+  const [catMaps] = await runner.execute(
+    `SELECT cgc.commission_group_id, c.id, c.name
+       FROM commission_group_categories cgc
+       INNER JOIN categories c ON c.id = cgc.category_id AND c.business_id = cgc.business_id
+      WHERE cgc.business_id = ? AND cgc.commission_group_id IN (${ph})
+      ORDER BY c.name ASC`,
+    [businessId, ...ids]
+  );
+
+  const prodByGroup = new Map();
+  for (const row of prodMaps) {
+    if (!prodByGroup.has(row.commission_group_id)) {
+      prodByGroup.set(row.commission_group_id, []);
+    }
+    prodByGroup.get(row.commission_group_id).push({
+      id: Number(row.id),
+      name: row.name,
+      price: round2(row.price),
+      category_id: row.category_id != null ? Number(row.category_id) : null,
+    });
+  }
+
+  const catByGroup = new Map();
+  for (const row of catMaps) {
+    if (!catByGroup.has(row.commission_group_id)) {
+      catByGroup.set(row.commission_group_id, []);
+    }
+    catByGroup.get(row.commission_group_id).push({
+      id: Number(row.id),
+      name: row.name,
+    });
+  }
+
+  return groups.map((g) => {
+    const prods = prodByGroup.get(g.id) || [];
+    const cats = catByGroup.get(g.id) || [];
+    return {
+      id: Number(g.id),
+      business_id: g.business_id,
+      name: g.name,
+      target_type: g.target_type,
+      commission_type: g.commission_type,
+      minimum_order_amount: round2(g.minimum_order_amount),
+      commission_value: round2(g.commission_value),
+      status: g.status,
+      product_ids: prods.map((p) => p.id),
+      products: prods,
+      category_ids: cats.map((c) => c.id),
+      categories: cats,
+      created_at: g.created_at,
+      updated_at: g.updated_at,
+    };
+  });
+}
+
+async function verifyTargetAssignments(
+  conn,
+  { businessId, targetType, targetIds, status, excludeGroupId = null }
+) {
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message:
+        targetType === 'Product'
+          ? 'Please select at least one product for this commission group.'
+          : 'Please select at least one category for this commission group.',
+    };
+  }
+
+  const ph = targetIds.map(() => '?').join(', ');
+  if (targetType === 'Product') {
+    const [owned] = await conn.execute(
+      `SELECT id FROM products WHERE business_id = ? AND id IN (${ph})`,
+      [businessId, ...targetIds]
+    );
+    if (owned.length !== targetIds.length) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'One or more selected products do not belong to this business.',
+      };
+    }
+
+    if (status === 'Active') {
+      let conflictSql = `
+        SELECT p.name, cg.name AS group_name
+          FROM commission_group_products cgp
+          INNER JOIN commission_groups cg ON cg.id = cgp.commission_group_id
+          INNER JOIN products p ON p.id = cgp.product_id
+         WHERE cgp.business_id = ?
+           AND cg.business_id = ?
+           AND cg.target_type = 'Product'
+           AND cg.status = 'Active'
+           AND cg.is_deleted = 0
+           AND cgp.product_id IN (${ph})`;
+      const conflictParams = [businessId, businessId, ...targetIds];
+      if (excludeGroupId !== null) {
+        conflictSql += ' AND cg.id <> ?';
+        conflictParams.push(excludeGroupId);
+      }
+      const [conflicts] = await conn.execute(`${conflictSql} LIMIT 1`, conflictParams);
+      if (conflicts.length > 0) {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Product "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}".`,
+        };
+      }
+    }
+  } else {
+    const [owned] = await conn.execute(
+      `SELECT id FROM categories WHERE business_id = ? AND id IN (${ph})`,
+      [businessId, ...targetIds]
+    );
+    if (owned.length !== targetIds.length) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'One or more selected categories do not belong to this business.',
+      };
+    }
+
+    if (status === 'Active') {
+      let conflictSql = `
+        SELECT c.name, cg.name AS group_name
+          FROM commission_group_categories cgc
+          INNER JOIN commission_groups cg ON cg.id = cgc.commission_group_id
+          INNER JOIN categories c ON c.id = cgc.category_id
+         WHERE cgc.business_id = ?
+           AND cg.business_id = ?
+           AND cg.target_type = 'Category'
+           AND cg.status = 'Active'
+           AND cg.is_deleted = 0
+           AND cgc.category_id IN (${ph})`;
+      const conflictParams = [businessId, businessId, ...targetIds];
+      if (excludeGroupId !== null) {
+        conflictSql += ' AND cg.id <> ?';
+        conflictParams.push(excludeGroupId);
+      }
+      const [conflicts] = await conn.execute(`${conflictSql} LIMIT 1`, conflictParams);
+      if (conflicts.length > 0) {
+        return {
+          ok: false,
+          statusCode: 409,
+          message: `Category "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}".`,
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+function validateGroupInput(body = {}) {
+  const {
+    name,
+    target_type,
+    commission_type,
+    minimum_order_amount = 0,
+    commission_value = 0,
+    status = 'Active',
+    product_ids = [],
+    category_ids = [],
+  } = body;
+
+  const trimmedName = String(name || '').trim();
+  if (!trimmedName) {
+    return { ok: false, message: 'Commission group name is required.' };
+  }
+  if (!GROUP_TARGETS.includes(target_type)) {
+    return { ok: false, message: 'target_type must be Product or Category.' };
+  }
+  if (!GROUP_COMM_TYPES.includes(commission_type)) {
+    return { ok: false, message: 'commission_type must be Fixed or Percentage.' };
+  }
+  if (!STATUSES.includes(status)) {
+    return { ok: false, message: 'status must be Active or Inactive.' };
+  }
+
+  const minAmt = Number(minimum_order_amount ?? 0);
+  const val = Number(commission_value ?? 0);
+  if (!Number.isFinite(minAmt) || minAmt < 0) {
+    return { ok: false, message: 'Minimum order amount must be 0 or greater.' };
+  }
+  if (!Number.isFinite(val) || val < 0) {
+    return { ok: false, message: 'Commission value must be 0 or greater.' };
+  }
+  if (commission_type === 'Percentage' && val > 100) {
+    return { ok: false, message: 'Commission percentage cannot exceed 100%.' };
+  }
+
+  return {
+    ok: true,
+    value: {
+      name: trimmedName,
+      target_type,
+      commission_type,
+      minimum_order_amount: round2(minAmt),
+      commission_value: round2(val),
+      status,
+      product_ids: parseUniqueIntIds(product_ids),
+      category_ids: parseUniqueIntIds(category_ids),
+    },
+  };
+}
+
+async function listGroups(req, res) {
+  try {
+    const groups = await hydrateGroupsForBusiness(db, req.businessId);
+    return res.status(200).json({ success: true, groups });
+  } catch (error) {
+    console.error('salesCommission.listGroups error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function createGroup(req, res) {
+  const conn = await db.getConnection();
+  try {
+    const businessId = req.businessId;
+    const parsed = validateGroupInput(req.body);
+    if (!parsed.ok) {
+      conn.release();
+      return res.status(400).json({ success: false, message: parsed.message });
+    }
+    const v = parsed.value;
+    const targetIds = v.target_type === 'Product' ? v.product_ids : v.category_ids;
+
+    await conn.beginTransaction();
+
+    const check = await verifyTargetAssignments(conn, {
+      businessId,
+      targetType: v.target_type,
+      targetIds,
+      status: v.status,
+    });
+    if (!check.ok) {
+      await conn.rollback();
+      conn.release();
+      return res.status(check.statusCode).json({ success: false, message: check.message });
+    }
+
+    const [insRes] = await conn.execute(
+      `INSERT INTO commission_groups
+         (business_id, name, target_type, commission_type, minimum_order_amount, commission_value, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        businessId,
+        v.name,
+        v.target_type,
+        v.commission_type,
+        v.minimum_order_amount,
+        v.commission_value,
+        v.status,
+      ]
+    );
+    const groupId = insRes.insertId;
+
+    if (v.target_type === 'Product') {
+      for (const pid of targetIds) {
+        await conn.execute(
+          `INSERT INTO commission_group_products (business_id, commission_group_id, product_id)
+           VALUES (?, ?, ?)`,
+          [businessId, groupId, pid]
+        );
+      }
+    } else {
+      for (const cid of targetIds) {
+        await conn.execute(
+          `INSERT INTO commission_group_categories (business_id, commission_group_id, category_id)
+           VALUES (?, ?, ?)`,
+          [businessId, groupId, cid]
+        );
+      }
+    }
+
+    await conn.commit();
+    conn.release();
+
+    const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId]);
+    return res.status(201).json({
+      success: true,
+      message: 'Commission group created successfully.',
+      group,
+    });
+  } catch (error) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
+    console.error('salesCommission.createGroup error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function updateGroup(req, res) {
+  const conn = await db.getConnection();
+  try {
+    const businessId = req.businessId;
+    const groupId = parseInt(req.params.id, 10);
+    if (!groupId) {
+      conn.release();
+      return res.status(400).json({ success: false, message: 'Invalid commission group id.' });
+    }
+
+    const parsed = validateGroupInput(req.body);
+    if (!parsed.ok) {
+      conn.release();
+      return res.status(400).json({ success: false, message: parsed.message });
+    }
+    const v = parsed.value;
+    const targetIds = v.target_type === 'Product' ? v.product_ids : v.category_ids;
+
+    await conn.beginTransaction();
+
+    const [existing] = await conn.execute(
+      `SELECT id FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
+      [groupId, businessId]
+    );
+    if (existing.length === 0) {
+      await conn.rollback();
+      conn.release();
+      return res.status(404).json({ success: false, message: 'Commission group not found.' });
+    }
+
+    const check = await verifyTargetAssignments(conn, {
+      businessId,
+      targetType: v.target_type,
+      targetIds,
+      status: v.status,
+      excludeGroupId: groupId,
+    });
+    if (!check.ok) {
+      await conn.rollback();
+      conn.release();
+      return res.status(check.statusCode).json({ success: false, message: check.message });
+    }
+
+    await conn.execute(
+      `UPDATE commission_groups
+          SET name = ?, target_type = ?, commission_type = ?,
+              minimum_order_amount = ?, commission_value = ?, status = ?
+        WHERE id = ? AND business_id = ?`,
+      [
+        v.name,
+        v.target_type,
+        v.commission_type,
+        v.minimum_order_amount,
+        v.commission_value,
+        v.status,
+        groupId,
+        businessId,
+      ]
+    );
+
+    await conn.execute(
+      `DELETE FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?`,
+      [businessId, groupId]
+    );
+    await conn.execute(
+      `DELETE FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?`,
+      [businessId, groupId]
+    );
+
+    if (v.target_type === 'Product') {
+      for (const pid of targetIds) {
+        await conn.execute(
+          `INSERT INTO commission_group_products (business_id, commission_group_id, product_id)
+           VALUES (?, ?, ?)`,
+          [businessId, groupId, pid]
+        );
+      }
+    } else {
+      for (const cid of targetIds) {
+        await conn.execute(
+          `INSERT INTO commission_group_categories (business_id, commission_group_id, category_id)
+           VALUES (?, ?, ?)`,
+          [businessId, groupId, cid]
+        );
+      }
+    }
+
+    await conn.commit();
+    conn.release();
+
+    const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId]);
+    return res.status(200).json({
+      success: true,
+      message: 'Commission group updated successfully.',
+      group,
+    });
+  } catch (error) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
+    console.error('salesCommission.updateGroup error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function updateGroupStatus(req, res) {
+  const conn = await db.getConnection();
+  try {
+    const businessId = req.businessId;
+    const groupId = parseInt(req.params.id, 10);
+    const { status } = req.body || {};
+
+    if (!groupId || !STATUSES.includes(status)) {
+      conn.release();
+      return res.status(400).json({ success: false, message: 'Valid group id and status (Active/Inactive) required.' });
+    }
+
+    await conn.beginTransaction();
+    const [rows] = await conn.execute(
+      `SELECT id, target_type FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
+      [groupId, businessId]
+    );
+    if (rows.length === 0) {
+      await conn.rollback();
+      conn.release();
+      return res.status(404).json({ success: false, message: 'Commission group not found.' });
+    }
+
+    if (status === 'Active') {
+      const targetType = rows[0].target_type;
+      const [mapped] = targetType === 'Product'
+        ? await conn.execute(
+            `SELECT product_id AS tid FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?`,
+            [businessId, groupId]
+          )
+        : await conn.execute(
+            `SELECT category_id AS tid FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?`,
+            [businessId, groupId]
+          );
+      const targetIds = mapped.map((m) => Number(m.tid));
+      const check = await verifyTargetAssignments(conn, {
+        businessId,
+        targetType,
+        targetIds,
+        status: 'Active',
+        excludeGroupId: groupId,
+      });
+      if (!check.ok) {
+        await conn.rollback();
+        conn.release();
+        return res.status(check.statusCode).json({ success: false, message: check.message });
+      }
+    }
+
+    await conn.execute(
+      `UPDATE commission_groups SET status = ? WHERE id = ? AND business_id = ?`,
+      [status, groupId, businessId]
+    );
+    await conn.commit();
+    conn.release();
+
+    const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId]);
+    return res.status(200).json({
+      success: true,
+      message: `Commission group marked ${status}.`,
+      group,
+    });
+  } catch (error) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
+    console.error('salesCommission.updateGroupStatus error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function deleteGroup(req, res) {
+  const conn = await db.getConnection();
+  try {
+    const businessId = req.businessId;
+    const groupId = parseInt(req.params.id, 10);
+    if (!groupId) {
+      conn.release();
+      return res.status(400).json({ success: false, message: 'Invalid commission group id.' });
+    }
+
+    await conn.beginTransaction();
+    const [rows] = await conn.execute(
+      `SELECT id FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
+      [groupId, businessId]
+    );
+    if (rows.length === 0) {
+      await conn.rollback();
+      conn.release();
+      return res.status(404).json({ success: false, message: 'Commission group not found.' });
+    }
+
+    await conn.execute(
+      `DELETE FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?`,
+      [businessId, groupId]
+    );
+    await conn.execute(
+      `DELETE FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?`,
+      [businessId, groupId]
+    );
+    await conn.execute(
+      `UPDATE commission_groups SET is_deleted = 1, status = 'Inactive' WHERE id = ? AND business_id = ?`,
+      [groupId, businessId]
+    );
+    await conn.commit();
+    conn.release();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Commission group deleted successfully.',
+    });
+  } catch (error) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
+    console.error('salesCommission.deleteGroup error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. POS Staff Commission Reporting (Refund-Agnostic Immutable Ledger)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function getStaffCommissionSummary(req, res) {
+  try {
+    const businessId = req.businessId;
+    const { start_date, end_date } = req.query;
+    const { startBound, endBound } = parseDateBounds(start_date, end_date);
+
+    const [staffUsers] = await db.execute(
+      `SELECT id, username, role, status, sales_commission_percentage
+         FROM users
+        WHERE business_id = ?
+        ORDER BY role = 'Admin' DESC, username ASC`,
+      [businessId]
+    );
+
+    const dateClauses = [];
+    const ledgerParams = [businessId];
+    if (startBound) {
+      dateClauses.push('o.created_at >= ?');
+      ledgerParams.push(startBound);
+    }
+    if (endBound) {
+      dateClauses.push('o.created_at <= ?');
+      ledgerParams.push(endBound);
+    }
+    const dateSql = dateClauses.length > 0 ? `AND ${dateClauses.join(' AND ')}` : '';
+
+    // Strictly Completed orders ONLY; never excludes refunded orders (refund_status)
+    const [aggRows] = await db.execute(
+      `SELECT oc.user_id,
+              COUNT(DISTINCT oc.order_id) AS order_count,
+              COALESCE(SUM(CASE WHEN oc.rule_source IN ('product_group', 'category_group')
+                                THEN oc.commission_amount ELSE 0 END), 0) AS product_based_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config' AND oc.commission_type = 'Fixed'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS fixed_amount_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source IN ('staff_user', 'business_config') AND oc.commission_type = 'Percentage'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS percentage_based_commission_earned,
+              COALESCE(SUM(oc.commission_amount), 0) AS total_commission_amount
+         FROM order_commissions oc
+         INNER JOIN orders o
+           ON o.id = oc.order_id
+          AND o.business_id = oc.business_id
+        WHERE oc.business_id = ?
+          AND o.order_status = 'Completed'
+          ${dateSql}
+        GROUP BY oc.user_id`,
+      ledgerParams
+    );
+
+    const byUser = new Map();
+    for (const row of aggRows) {
+      if (row.user_id != null) {
+        byUser.set(Number(row.user_id), row);
+      }
+    }
+
+    const staff = staffUsers.map((u) => {
+      const agg = byUser.get(Number(u.id));
+      const productBased = round2(agg?.product_based_commission_earned || 0);
+      const fixedAmount = round2(agg?.fixed_amount_commission_earned || 0);
+      const percentageBased = round2(agg?.percentage_based_commission_earned || 0);
+      const totalCommission = round2(agg?.total_commission_amount || 0);
+
+      return {
+        user_id: Number(u.id),
+        username: u.username,
+        role: u.role,
+        status: u.status,
+        sales_commission_percentage:
+          u.sales_commission_percentage != null ? round2(u.sales_commission_percentage) : null,
+        order_count: Number(agg?.order_count || 0),
+        product_based_commission_earned: productBased,
+        fixed_amount_commission_earned: fixedAmount,
+        percentage_based_commission_earned: percentageBased,
+        total_commission_amount: totalCommission,
+      };
+    });
+
+    const businessTotal = round2(
+      staff.reduce((sum, s) => sum + s.total_commission_amount, 0)
+    );
+
+    return res.status(200).json({
+      success: true,
+      business_id: businessId,
+      total_commission_amount: businessTotal,
+      staff,
+    });
+  } catch (error) {
+    console.error('salesCommission.getStaffCommissionSummary error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+async function getStaffCommissionDetails(req, res) {
+  try {
+    const businessId = req.businessId;
+    const userId = parseInt(req.params.userId, 10);
+    if (!userId) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+    }
+
+    const [userRows] = await db.execute(
+      `SELECT id, username, role, status, sales_commission_percentage
+         FROM users
+        WHERE id = ? AND business_id = ? LIMIT 1`,
+      [userId, businessId]
+    );
+    if (userRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Staff member not found.' });
+    }
+
+    const staffMember = userRows[0];
+    const { start_date, end_date } = req.query;
+    const { startBound, endBound } = parseDateBounds(start_date, end_date);
+
+    const dateClauses = [];
+    const params = [businessId, userId];
+    if (startBound) {
+      dateClauses.push('o.created_at >= ?');
+      params.push(startBound);
+    }
+    if (endBound) {
+      dateClauses.push('o.created_at <= ?');
+      params.push(endBound);
+    }
+    const dateSql = dateClauses.length > 0 ? `AND ${dateClauses.join(' AND ')}` : '';
+
+    const [summaryRows] = await db.execute(
+      `SELECT COUNT(DISTINCT oc.order_id) AS order_count,
+              COALESCE(SUM(CASE WHEN oc.rule_source IN ('product_group', 'category_group')
+                                THEN oc.commission_amount ELSE 0 END), 0) AS product_based_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config' AND oc.commission_type = 'Fixed'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS fixed_amount_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source IN ('staff_user', 'business_config') AND oc.commission_type = 'Percentage'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS percentage_based_commission_earned,
+              COALESCE(SUM(oc.commission_amount), 0) AS total_commission_earned
+         FROM order_commissions oc
+         INNER JOIN orders o
+           ON o.id = oc.order_id
+          AND o.business_id = oc.business_id
+        WHERE oc.business_id = ?
+          AND oc.user_id = ?
+          AND o.order_status = 'Completed'
+          ${dateSql}`,
+      params
+    );
+
+    const s = summaryRows[0] || {};
+    const productBased = round2(s.product_based_commission_earned || 0);
+    const fixedAmount = round2(s.fixed_amount_commission_earned || 0);
+    const percentageBased = round2(s.percentage_based_commission_earned || 0);
+    const totalEarned = round2(s.total_commission_earned || 0);
+
+    const [entries] = await db.execute(
+      `SELECT oc.id,
+              oc.order_id,
+              o.order_number,
+              o.order_type,
+              o.grand_total AS order_grand_total,
+              o.refund_status,
+              oc.product_id,
+              oc.product_name,
+              oc.category_id,
+              oc.category_name,
+              oc.commission_group_id,
+              oc.group_name,
+              oc.rule_source,
+              oc.commission_type,
+              oc.minimum_order_amount,
+              oc.configured_value,
+              oc.eligible_amount,
+              oc.commission_amount,
+              o.created_at
+         FROM order_commissions oc
+         INNER JOIN orders o
+           ON o.id = oc.order_id
+          AND o.business_id = oc.business_id
+        WHERE oc.business_id = ?
+          AND oc.user_id = ?
+          AND o.order_status = 'Completed'
+          ${dateSql}
+        ORDER BY o.created_at DESC, oc.id DESC
+        LIMIT 100`,
+      params
+    );
+
+    return res.status(200).json({
+      success: true,
+      staff: {
+        user_id: Number(staffMember.id),
+        username: staffMember.username,
+        role: staffMember.role,
+        status: staffMember.status,
+        sales_commission_percentage:
+          staffMember.sales_commission_percentage != null
+            ? round2(staffMember.sales_commission_percentage)
+            : null,
+      },
+      summary: {
+        order_count: Number(s.order_count || 0),
+        product_based_commission_earned: productBased,
+        fixed_amount_commission_earned: fixedAmount,
+        percentage_based_commission_earned: percentageBased,
+        total_commission_earned: totalEarned,
+      },
+      entries: entries.map((e) => ({
+        ...e,
+        order_grand_total: round2(e.order_grand_total),
+        minimum_order_amount: round2(e.minimum_order_amount),
+        configured_value: round2(e.configured_value),
+        eligible_amount: round2(e.eligible_amount),
+        commission_amount: round2(e.commission_amount),
+      })),
+    });
+  } catch (error) {
+    console.error('salesCommission.getStaffCommissionDetails error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+module.exports = {
+  getConfig,
+  upsertConfig,
+  listGroups,
+  createGroup,
+  updateGroup,
+  updateGroupStatus,
+  deleteGroup,
+  getStaffCommissionSummary,
+  getStaffCommissionDetails,
+};

@@ -19,7 +19,32 @@ const STATUSES = ['Active', 'Inactive'];
 
 // Never selected with `SELECT *` — the password hash must not leave the server.
 const PUBLIC_COLUMNS = `id, business_id, username, email, role, status,
-                        created_at, updated_at`;
+                        sales_commission_percentage, created_at, updated_at`;
+
+/**
+ * Validates an optional, nullable sales commission percentage (0–100).
+ * Empty strings or null normalize cleanly to SQL NULL.
+ */
+function parseCommissionPercentage(raw) {
+  if (raw === undefined) {
+    return { ok: true, provided: false, value: null };
+  }
+  if (raw === null || String(raw).trim() === '') {
+    return { ok: true, provided: true, value: null };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    return {
+      ok: false,
+      message: 'Sales commission percentage must be a number between 0 and 100.',
+    };
+  }
+  return {
+    ok: true,
+    provided: true,
+    value: Math.round(num * 100) / 100,
+  };
+}
 
 /**
  * username and email are unique across the whole table, not per business, so
@@ -129,7 +154,7 @@ async function getUsers(req, res) {
 async function addUser(req, res) {
   try {
     const { business_id } = req.user;
-    const { username, email, password, status } = req.body;
+    const { username, email, password, status, sales_commission_percentage } = req.body;
 
     if (!username || String(username).trim() === '') {
       return res.status(400).json({ success: false, message: 'Username is required.' });
@@ -158,6 +183,14 @@ async function addUser(req, res) {
       });
     }
 
+    const commissionRes = parseCommissionPercentage(sales_commission_percentage);
+    if (!commissionRes.ok) {
+      return res.status(400).json({
+        success: false,
+        message: commissionRes.message,
+      });
+    }
+
     const trimmedUsername = String(username).trim();
     const normalizedEmail = String(email).toLowerCase().trim();
 
@@ -175,9 +208,16 @@ async function addUser(req, res) {
     // role is never taken from the request, so this endpoint cannot be used to
     // mint a second Admin for the business.
     const [result] = await db.execute(
-      `INSERT INTO users (business_id, username, email, password, role, status)
-       VALUES (?, ?, ?, ?, 'Staff', ?)`,
-      [business_id, trimmedUsername, normalizedEmail, hashedPassword, status || 'Active']
+      `INSERT INTO users (business_id, username, email, password, role, status, sales_commission_percentage)
+       VALUES (?, ?, ?, ?, 'Staff', ?, ?)`,
+      [
+        business_id,
+        trimmedUsername,
+        normalizedEmail,
+        hashedPassword,
+        status || 'Active',
+        commissionRes.value,
+      ]
     );
 
     const created = await findOwnUser(result.insertId, business_id);
@@ -206,7 +246,7 @@ async function updateUser(req, res) {
   try {
     const { business_id } = req.user;
     const { id } = req.params;
-    const { username, email, password, status } = req.body;
+    const { username, email, password, status, sales_commission_percentage } = req.body;
 
     const existing = await findOwnUser(id, business_id);
     if (!existing) {
@@ -238,6 +278,17 @@ async function updateUser(req, res) {
       });
     }
 
+    const commissionRes = parseCommissionPercentage(sales_commission_percentage);
+    if (!commissionRes.ok) {
+      return res.status(400).json({
+        success: false,
+        message: commissionRes.message,
+      });
+    }
+    const nextCommissionPct = commissionRes.provided
+      ? commissionRes.value
+      : (existing.sales_commission_percentage ?? null);
+
     // A blank password field on the edit form means "leave it alone", so only
     // a non-empty value is treated as a change and put through the policy.
     const wantsNewPassword = password !== undefined && String(password).trim() !== '';
@@ -263,22 +314,30 @@ async function updateUser(req, res) {
     if (wantsNewPassword) {
       const hashedPassword = await bcrypt.hash(password, 10);
       await db.execute(
-        `UPDATE users SET username = ?, email = ?, password = ?, status = ?
+        `UPDATE users SET username = ?, email = ?, password = ?, status = ?, sales_commission_percentage = ?
           WHERE id = ? AND business_id = ?`,
         [
           trimmedUsername,
           normalizedEmail,
           hashedPassword,
           status || existing.status,
+          nextCommissionPct,
           id,
           business_id,
         ]
       );
     } else {
       await db.execute(
-        `UPDATE users SET username = ?, email = ?, status = ?
+        `UPDATE users SET username = ?, email = ?, status = ?, sales_commission_percentage = ?
           WHERE id = ? AND business_id = ?`,
-        [trimmedUsername, normalizedEmail, status || existing.status, id, business_id]
+        [
+          trimmedUsername,
+          normalizedEmail,
+          status || existing.status,
+          nextCommissionPct,
+          id,
+          business_id,
+        ]
       );
     }
 

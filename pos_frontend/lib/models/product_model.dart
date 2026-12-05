@@ -43,6 +43,10 @@ class ProductModel {
   /// Current stock level. Null when [trackStock] is false.
   final int? stock;
 
+  /// Whether per-product sticker labels should print when a USB Label Printer is active.
+  /// Stored as `1` (enabled) or `0` (disabled / default OFF) in SQLite.
+  final bool labelPrinterEnabled;
+
   final String? imageUrl;
 
   /// The local filesystem path where this product's image has been downloaded
@@ -78,6 +82,7 @@ class ProductModel {
     this.stockStatus = 'InStock',
     this.trackStock = false,
     this.stock,
+    this.labelPrinterEnabled = false,
     this.imageUrl,
     this.localImagePath,
     this.productType = 'normal',
@@ -99,6 +104,13 @@ class ProductModel {
         json['track_stock'] == 1 ||
         json['track_stock'] == '1' ||
         json['track_stock'] == 'true';
+    final rawLabelVal = json['label_printer_enabled'];
+    final labelPrinterVal = rawLabelVal == true ||
+        rawLabelVal == 1 ||
+        rawLabelVal == '1' ||
+        (rawLabelVal is String &&
+            const {'true', '1', 'enable', 'enabled'}
+                .contains(rawLabelVal.trim().toLowerCase()));
     final parsedStock = json['stock'] != null
         ? (json['stock'] is int
             ? json['stock'] as int
@@ -129,6 +141,7 @@ class ProductModel {
       stockStatus: json['stock_status'] as String? ?? 'InStock',
       trackStock: trackStockVal,
       stock: trackStockVal ? (parsedStock ?? 0) : null,
+      labelPrinterEnabled: labelPrinterVal,
       imageUrl: json['image_url'] as String?,
       localImagePath: json['local_image_path'] as String?,
       productType: json['product_type'] as String? ?? 'normal',
@@ -174,6 +187,7 @@ class ProductModel {
       'stock_status': stockStatus,
       'track_stock': trackStock ? 1 : 0,
       'stock': stock,
+      'label_printer_enabled': labelPrinterEnabled ? 1 : 0,
       'image_url': imageUrl,
       'local_image_path': localImagePath,
       'product_type': productType,
@@ -205,6 +219,7 @@ class ProductModel {
     String? stockStatus,
     bool? trackStock,
     int? stock,
+    bool? labelPrinterEnabled,
     String? imageUrl,
     String? localImagePath,
     String? productType,
@@ -235,6 +250,7 @@ class ProductModel {
       stockStatus: stockStatus ?? this.stockStatus,
       trackStock: trackStock ?? this.trackStock,
       stock: stock ?? this.stock,
+      labelPrinterEnabled: labelPrinterEnabled ?? this.labelPrinterEnabled,
       imageUrl: imageUrl ?? this.imageUrl,
       localImagePath: localImagePath ?? this.localImagePath,
       productType: productType ?? this.productType,

@@ -377,12 +377,18 @@ class ReceiptService {
     if (!hasKitchen) {
       if (await PrinterService.instance.hasActiveUsbLabelPrinter()) {
         final full = await fetchFullOrder(order);
+        final allItems = ReceiptData.itemsFromOrderMap(full);
+        final eligibleItems =
+            allItems.where(PrinterService.isReceiptItemLabelEnabled).toList();
+        if (eligibleItems.isEmpty) {
+          return null;
+        }
         final resolvedName = businessName ?? await resolveBusinessName();
         return PrinterService.instance.printProductLabels(
           ReceiptData(
             businessName: resolvedName,
             order: ReceiptOrder.fromOrderMap(full),
-            items: ReceiptData.itemsFromOrderMap(full),
+            items: eligibleItems,
             paperSize: PaperSize.mm80,
             document: PrintDocument.receipt,
           ),
@@ -447,19 +453,27 @@ class ReceiptService {
     if (!await PrinterService.instance.hasKitchenPrinter()) {
       if (await PrinterService.instance.hasActiveUsbLabelPrinter()) {
         final full = await fetchFullOrder(order);
+        final allItems = ReceiptData.itemsFromOrderMap(full);
+        final eligibleItems =
+            allItems.where(PrinterService.isReceiptItemLabelEnabled).toList();
+        if (eligibleItems.isEmpty) {
+          return const KitchenDeltaResult.nothingPending();
+        }
         final resolvedName = businessName ?? await resolveBusinessName();
         final labelRes = await PrinterService.instance.printProductLabels(
           ReceiptData(
             businessName: resolvedName,
             order: ReceiptOrder.fromOrderMap(full),
-            items: ReceiptData.itemsFromOrderMap(full),
+            items: eligibleItems,
             paperSize: PaperSize.mm80,
             document: PrintDocument.receipt,
           ),
         );
+        final actuallyPrinted =
+            labelRes.success && labelRes.printerName != 'Already labeled';
         return KitchenDeltaResult(
-          printed: labelRes.success,
-          newCount: labelRes.success ? ReceiptData.itemsFromOrderMap(full).length : 0,
+          printed: actuallyPrinted,
+          newCount: actuallyPrinted ? eligibleItems.length : 0,
           error: labelRes.error,
         );
       }

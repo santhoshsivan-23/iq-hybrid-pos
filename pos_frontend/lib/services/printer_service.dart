@@ -1758,6 +1758,22 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     );
   }
 
+  /// Returns `true` only when the item's product has per-product label printing
+  /// enabled (`label_printer_enabled == 1`, default OFF).
+  ///
+  /// Live [ProductCatalog] state overrides any snapshot flag on [item] so
+  /// toggling a product in Inventory or Admin Panel takes effect immediately.
+  static bool isReceiptItemLabelEnabled(ReceiptItem item) {
+    final pId = item.productId;
+    if (pId != null && pId > 0) {
+      final cached = ProductCatalog.instance.productById(pId);
+      if (cached != null) {
+        return cached.labelPrinterEnabled;
+      }
+    }
+    return item.labelPrinterEnabled == true;
+  }
+
   Future<PrintResult> _printProductLabelsSerialized(
     ReceiptData receiptData, {
     required bool forceReprint,
@@ -1775,8 +1791,17 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       );
     }
 
+    final eligibleItems =
+        receiptData.items.where(isReceiptItemLabelEnabled).toList();
+    if (eligibleItems.isEmpty) {
+      return const PrintResult(
+        success: true,
+        printerName: 'No label-enabled items',
+      );
+    }
+
     final resolved = _selectUnprintedLabelItems(
-      receiptData,
+      receiptData.copyWith(items: eligibleItems),
       forceReprint: forceReprint,
       isIncrementalDelta: isIncrementalDelta,
     );

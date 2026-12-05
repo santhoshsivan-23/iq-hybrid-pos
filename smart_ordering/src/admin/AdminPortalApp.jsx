@@ -39,6 +39,8 @@ import ModifierSetsPage from './pages/ModifierSetsPage';
 import PrintersPage from './pages/PrintersPage';
 import PrinterGroupsPage from './pages/PrinterGroupsPage';
 import TerminalsPage from './pages/TerminalsPage';
+import SalesCommissionPage from './pages/SalesCommissionPage';
+import CommissionGroupsPage from './pages/CommissionGroupsPage';
 import UsersPage from './pages/UsersPage';
 
 export default function AdminPortalApp() {
@@ -257,6 +259,16 @@ export default function AdminPortalApp() {
         return <PrinterGroupsPage user={user} businessId={effectiveBizId} />;
       case 'terminals':
         return <TerminalsPage user={user} businessId={effectiveBizId} />;
+      case 'sales-commission':
+        return (
+          <SalesCommissionPage
+            user={user}
+            businessId={effectiveBizId}
+            onNavigate={navigateAdmin}
+          />
+        );
+      case 'commission-groups':
+        return <CommissionGroupsPage user={user} businessId={effectiveBizId} />;
       case 'users':
         return <UsersPage user={user} businessId={effectiveBizId} />;
       default:

@@ -33,9 +33,9 @@ class SqliteProductCache implements ProductCache {
 
   static const String _fileName = 'pos_product_catalog.db';
 
-  /// Upgraded from outdated v2 to v7 matching the Primary POS Frontend schema
-  /// (with local_image_path, stock, serving schedule, modifiers, and sets).
-  static const int _schemaVersion = 7;
+  /// Upgraded from outdated v2 to v8 matching the Primary POS Frontend schema
+  /// (with local_image_path, stock, label_printer_enabled, serving schedule, modifiers, and sets).
+  static const int _schemaVersion = 8;
 
   static const int _batchSize = 500;
 
@@ -70,12 +70,15 @@ class SqliteProductCache implements ProductCache {
           version: _schemaVersion,
           onCreate: (db, version) => _createSchema(db),
           onUpgrade: (db, oldVersion, newVersion) async {
-            if (oldVersion >= 5 && newVersion <= 7) {
+            if (oldVersion >= 5 && newVersion <= 8) {
               if (oldVersion < 6) {
                 await _migrateToV6(db);
               }
               if (oldVersion < 7) {
                 await _migrateToV7(db);
+              }
+              if (oldVersion < 8) {
+                await _migrateToV8(db);
               }
               return;
             }
@@ -117,6 +120,7 @@ class SqliteProductCache implements ProductCache {
         price              REAL    NOT NULL DEFAULT 0,
         stock              INTEGER NOT NULL DEFAULT 0,
         track_stock        INTEGER NOT NULL DEFAULT 0,
+        label_printer_enabled INTEGER NOT NULL DEFAULT 0,
         status             TEXT    NOT NULL DEFAULT 'Active',
         stock_status       TEXT    NOT NULL DEFAULT 'InStock',
         image_url          TEXT,
@@ -251,6 +255,16 @@ class SqliteProductCache implements ProductCache {
     await _createModifierTables(db);
   }
 
+  static Future<void> _migrateToV8(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(products)');
+    final existing = info.map((r) => r['name']?.toString()).whereType<String>().toSet();
+    if (!existing.contains('label_printer_enabled')) {
+      await db.execute(
+        'ALTER TABLE products ADD COLUMN label_printer_enabled INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
+
   static Future<void> _dropSchema(Database db) async {
     await db.execute('DROP TABLE IF EXISTS modifier_set_products');
     await db.execute('DROP TABLE IF EXISTS modifier_set_modifiers');
@@ -266,6 +280,7 @@ class SqliteProductCache implements ProductCache {
   static const List<String> _productSelectCols = [
     'payload',
     'local_image_path',
+    'label_printer_enabled',
     'serving_start_date',
     'serving_end_date',
     'serving_start_time',
@@ -400,7 +415,7 @@ class SqliteProductCache implements ProductCache {
 
     try {
       final rows = await db.rawQuery(
-        'SELECT payload, local_image_path, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
+        'SELECT payload, local_image_path, label_printer_enabled, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
         ' WHERE business_id = ? '
         '   AND (sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) '
         ' ORDER BY (sku = ? COLLATE NOCASE) DESC, id ASC '
@@ -441,7 +456,7 @@ class SqliteProductCache implements ProductCache {
           : [likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit];
 
       final rows = await db.rawQuery(
-        'SELECT payload, local_image_path, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
+        'SELECT payload, local_image_path, label_printer_enabled, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
         ' WHERE $whereClause '
         ' ORDER BY '
         '   (sku = ? COLLATE NOCASE) DESC, '
@@ -527,6 +542,10 @@ class SqliteProductCache implements ProductCache {
       final localImagePath = row['local_image_path'] as String?;
       if (localImagePath != null) {
         map['local_image_path'] = localImagePath;
+      }
+      if (row.containsKey('label_printer_enabled') &&
+          row['label_printer_enabled'] != null) {
+        map['label_printer_enabled'] = row['label_printer_enabled'];
       }
       if (row.containsKey('serving_start_date')) {
         map['serving_start_date'] = row['serving_start_date'];
@@ -1158,6 +1177,7 @@ class SqliteProductCache implements ProductCache {
       'price': product.price,
       'stock': product.stock ?? 0,
       'track_stock': product.trackStock ? 1 : 0,
+      'label_printer_enabled': product.labelPrinterEnabled ? 1 : 0,
       'status': product.status,
       'stock_status': product.stockStatus,
       'image_url': product.imageUrl,

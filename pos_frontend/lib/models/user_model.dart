@@ -38,6 +38,7 @@ class UserModel {
   /// Whole days until [expirationDate]; negative once past, null when there is
   /// no expiry. Used to warn before the license actually lapses.
   final int? licenseDaysRemaining;
+  final double? salesCommissionPercentage;
 
   const UserModel({
     required this.id,
@@ -58,6 +59,7 @@ class UserModel {
     this.logoPath,
     this.expirationDate,
     this.licenseDaysRemaining,
+    this.salesCommissionPercentage,
   });
 
   /// True for the business owner, who may reach the admin-only screens — and
@@ -86,6 +88,11 @@ class UserModel {
       licenseDaysRemaining: json['license_days_remaining'] is num
           ? (json['license_days_remaining'] as num).toInt()
           : null,
+      salesCommissionPercentage: json['sales_commission_percentage'] is num
+          ? (json['sales_commission_percentage'] as num).toDouble()
+          : (json['sales_commission_percentage'] != null
+              ? double.tryParse(json['sales_commission_percentage'].toString())
+              : null),
     );
   }
 
@@ -108,6 +115,7 @@ class UserModel {
         'logo_path': logoPath,
         'expiration_date': expirationDate,
         'license_days_remaining': licenseDaysRemaining,
+        'sales_commission_percentage': salesCommissionPercentage,
       };
 
   /// Serialize to a JSON string (for SharedPreferences storage).

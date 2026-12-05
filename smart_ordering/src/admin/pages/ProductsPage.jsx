@@ -144,6 +144,18 @@ function parseBulkCsvRows(csvText, bulkType, categories) {
     const isTracked = rawTrack === 'true' || rawTrack === '1' || rawTrack === 'yes';
     draft.track_stock = isTracked ? 'true' : 'false';
     draft.stock = isTracked ? (rec.stock || '0') : '';
+    const rawLabel = String(
+      rec.label_printer_enabled ?? rec.label_printer ?? rec.enable_label ?? '',
+    )
+      .trim()
+      .toLowerCase();
+    const isLabelEnabled =
+      rawLabel === 'enable' ||
+      rawLabel === 'enabled' ||
+      rawLabel === 'true' ||
+      rawLabel === '1' ||
+      rawLabel === 'yes';
+    draft.label_printer_enabled = isLabelEnabled ? 'true' : 'false';
     draft.status = String(rec.status || '').trim().toLowerCase() === 'inactive' ? 'Inactive' : 'Active';
     draft.stock_status = String(rec.stock_status || '').trim().toLowerCase() === 'outofstock' ? 'OutOfStock' : 'InStock';
 
@@ -183,6 +195,7 @@ function emptyProduct(productType = 'normal') {
     sku: '',
     brand: '',
     track_stock: 'false',
+    label_printer_enabled: 'false',
     stock: '',
     status: 'Active',
     stock_status: 'InStock',
@@ -203,6 +216,11 @@ function emptyProduct(productType = 'normal') {
 function fromApiProduct(row) {
   const isTracked =
     row.track_stock === true || row.track_stock === 1 || row.track_stock === '1' || row.track_stock === 'true';
+  const isLabelEnabled =
+    row.label_printer_enabled === true ||
+    row.label_printer_enabled === 1 ||
+    row.label_printer_enabled === '1' ||
+    row.label_printer_enabled === 'true';
   const comboItems = (row.combo_items || []).map((ci) => ({
     id: ci.id,
     name: ci.name,
@@ -217,6 +235,7 @@ function fromApiProduct(row) {
     sku: row.sku || '',
     brand: row.brand || '',
     track_stock: isTracked ? 'true' : 'false',
+    label_printer_enabled: isLabelEnabled ? 'true' : 'false',
     stock: isTracked && row.stock !== null && row.stock !== undefined ? String(row.stock) : '',
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
     stock_status: row.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
@@ -270,6 +289,11 @@ function validateProductDraft(d) {
 
 function toProductPayload(d) {
   const isTracked = d.track_stock === true || d.track_stock === 'true';
+  const isLabelEnabled =
+    d.label_printer_enabled === true ||
+    d.label_printer_enabled === 'true' ||
+    d.label_printer_enabled === 1 ||
+    d.label_printer_enabled === '1';
   const seqStr = String(d.serving_sequence ?? '').trim();
   const body = {
     name: String(d.name || '').trim(),
@@ -279,6 +303,7 @@ function toProductPayload(d) {
     brand: String(d.brand || '').trim() || null,
     price: parseFloat(d.price),
     track_stock: isTracked,
+    label_printer_enabled: isLabelEnabled ? 1 : 0,
     stock: isTracked ? Math.max(0, parseInt(d.stock, 10) || 0) : 0,
     status: d.status === 'Inactive' ? 'Inactive' : 'Active',
     stock_status: d.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
@@ -620,6 +645,7 @@ export default function ProductsPage() {
       'serving_end_time',
       'serving_days',
       'serving_sequence',
+      'label_printer',
     ].join(',');
     const row1 = [
       '"Masala Dosa"',
@@ -638,6 +664,7 @@ export default function ProductsPage() {
       '11:30',
       '"Mon,Tue,Wed,Thu,Fri"',
       '1',
+      'enable',
     ].join(',');
     const row2 = [
       '"Filter Coffee"',
@@ -650,6 +677,7 @@ export default function ProductsPage() {
       '',
       'Active',
       'InStock',
+      '',
       '',
       '',
       '',
@@ -797,6 +825,11 @@ export default function ProductsPage() {
                     p.track_stock === 1 ||
                     p.track_stock === '1' ||
                     p.track_stock === 'true';
+                  const isLabelEnabled =
+                    p.label_printer_enabled === true ||
+                    p.label_printer_enabled === 1 ||
+                    p.label_printer_enabled === '1' ||
+                    p.label_printer_enabled === 'true';
                   const stockQty = p.stock != null ? parseInt(p.stock, 10) : 0;
                   const rowCls = p.product_type === 'combo' ? 'is-combo' : '';
                   const typeBadgeCls = p.product_type === 'combo' ? 'adm-badge-blue' : 'adm-badge-gray';
@@ -819,9 +852,16 @@ export default function ProductsPage() {
                         </div>
                       </td>
                       <td>
-                        <span className={`adm-badge ${typeBadgeCls}`}>
-                          {p.product_type === 'combo' ? 'Combo' : 'Product'}
-                        </span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          <span className={`adm-badge ${typeBadgeCls}`}>
+                            {p.product_type === 'combo' ? 'Combo' : 'Product'}
+                          </span>
+                          {isLabelEnabled ? (
+                            <span className="adm-badge adm-badge-blue" title="USB Label Printing Enabled">
+                              Label ON
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td>{p.category_name || '—'}</td>
                       <td>
@@ -1053,6 +1093,22 @@ export default function ProductsPage() {
                     ...p,
                     track_stock: checked ? 'true' : 'false',
                     stock: checked ? p.stock || '0' : '',
+                  }))
+                }
+              />
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              <AdminSwitch
+                checked={draft.label_printer_enabled === 'true'}
+                activeText="Enabled"
+                inactiveText="Disabled"
+                label="Label Printer"
+                description="Default OFF. Turn ON to print sticker labels for this product when a USB Label Printer is active."
+                onChange={(checked) =>
+                  setDraft((p) => ({
+                    ...p,
+                    label_printer_enabled: checked ? 'true' : 'false',
                   }))
                 }
               />
@@ -1542,6 +1598,23 @@ export default function ProductsPage() {
                   value={row.sku}
                   onChange={(e) =>
                     setBulkRows((p) => p.map((r, i) => (i === idx ? { ...r, sku: e.target.value } : r)))
+                  }
+                />
+              </div>
+
+              <div style={{ marginTop: 10, marginBottom: 8 }}>
+                <AdminSwitch
+                  checked={row.label_printer_enabled === 'true'}
+                  activeText="Enabled"
+                  inactiveText="Disabled"
+                  label="Label Printer"
+                  description="Default OFF. Enable to print sticker labels for this product."
+                  onChange={(checked) =>
+                    setBulkRows((p) =>
+                      p.map((r, i) =>
+                        i === idx ? { ...r, label_printer_enabled: checked ? 'true' : 'false' } : r,
+                      ),
+                    )
                   }
                 />
               </div>

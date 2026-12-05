@@ -8,6 +8,7 @@ import {
   FiLock,
   FiMail,
   FiPauseCircle,
+  FiPercent,
   FiPlayCircle,
   FiPlus,
   FiSave,
@@ -37,7 +38,13 @@ export default function UsersPage({ user: currentUser }) {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [form, setForm] = useState({ username: '', email: '', password: '', status: 'Active' });
+  const [form, setForm] = useState({
+    username: '',
+    email: '',
+    password: '',
+    status: 'Active',
+    sales_commission_percentage: '',
+  });
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -70,7 +77,13 @@ export default function UsersPage({ user: currentUser }) {
   const openCreate = () => {
     setEditingId(null);
     setFormErr('');
-    setForm({ username: '', email: '', password: '', status: 'Active' });
+    setForm({
+      username: '',
+      email: '',
+      password: '',
+      status: 'Active',
+      sales_commission_percentage: '',
+    });
     setModalOpen(true);
   };
 
@@ -82,6 +95,10 @@ export default function UsersPage({ user: currentUser }) {
       email: u.email || '',
       password: '',
       status: u.status || 'Active',
+      sales_commission_percentage:
+        u.sales_commission_percentage !== null && u.sales_commission_percentage !== undefined
+          ? String(u.sales_commission_percentage)
+          : '',
     });
     setModalOpen(true);
   };
@@ -89,10 +106,21 @@ export default function UsersPage({ user: currentUser }) {
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const rawPct = String(form.sales_commission_percentage ?? '').trim();
+    let parsedPct = null;
+    if (rawPct !== '') {
+      const n = Number(rawPct);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        return setFormErr('Sales Commission Percentage must be between 0 and 100.');
+      }
+      parsedPct = Math.round(n * 100) / 100;
+    }
+
     const body = {
       username: form.username.trim(),
       email: form.email.trim(),
       status: form.status,
+      sales_commission_percentage: parsedPct,
     };
     if (!body.username) return setFormErr('Username is required.');
     if (!body.email) return setFormErr('Email address is required.');
@@ -253,6 +281,7 @@ export default function UsersPage({ user: currentUser }) {
                   <th>Username</th>
                   <th>Email</th>
                   <th>Role</th>
+                  <th>Commission %</th>
                   <th>Status</th>
                   <th>Created</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
@@ -294,6 +323,16 @@ export default function UsersPage({ user: currentUser }) {
                           {isAdmin ? <FiAward size={12} /> : <FiUsers size={12} />}
                           {u.role}
                         </span>
+                      </td>
+
+                      <td>
+                        {u.sales_commission_percentage != null ? (
+                          <span className="adm-badge adm-badge-green">
+                            {Number(u.sales_commission_percentage).toFixed(2)}%
+                          </span>
+                        ) : (
+                          <span style={{ color: '#94a3b8' }}>—</span>
+                        )}
                       </td>
 
                       <td>
@@ -442,7 +481,7 @@ export default function UsersPage({ user: currentUser }) {
               </span>
             </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
+            <div className="adm-field">
               <label className="adm-label" htmlFor="usr-status"><FiCheckCircle /> Status</label>
               <AdminSelect
                 id="usr-status"
@@ -453,6 +492,28 @@ export default function UsersPage({ user: currentUser }) {
                   { value: 'Inactive', label: 'Inactive — sign-in blocked' },
                 ]}
               />
+            </div>
+
+            <div className="adm-field" style={{ marginBottom: 0 }}>
+              <label className="adm-label" htmlFor="usr-commission">
+                <FiPercent /> Sales Commission Percentage (Optional)
+              </label>
+              <input
+                id="usr-commission"
+                className="adm-input"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                placeholder="Leave blank for no staff commission"
+                value={form.sales_commission_percentage}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, sales_commission_percentage: e.target.value }))
+                }
+              />
+              <span className="adm-hint">
+                Optional (0–100%). Leave blank to store NULL in the database.
+              </span>
             </div>
           </div>
         </form>

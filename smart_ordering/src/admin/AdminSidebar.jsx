@@ -114,6 +114,14 @@ function SidebarIcon({ id }) {
           <circle cx="17" cy="7" r="1" />
         </svg>
       );
+    case 'percent':
+      return (
+        <svg viewBox="0 0 24 24">
+          <line x1="19" y1="5" x2="5" y2="19" />
+          <circle cx="6.5" cy="6.5" r="2.5" />
+          <circle cx="17.5" cy="17.5" r="2.5" />
+        </svg>
+      );
     case 'folder':
       return (
         <svg viewBox="0 0 24 24">
@@ -228,6 +236,17 @@ const SIDEBAR_ITEMS = [
   { key: 'printers', label: 'Printers', icon: 'printer', color: 'icon-pink' },
   { key: 'printer-groups', label: 'Printer Groups', icon: 'printer-group', color: 'icon-pink' },
   { key: 'terminals', label: 'Terminal Management', icon: 'terminal', color: 'icon-blue' },
+  {
+    key: 'sales-commission-nav',
+    label: 'Sales Commission',
+    icon: 'percent',
+    color: 'icon-green',
+    defaultOpen: false,
+    children: [
+      { key: 'sales-commission', label: 'Commission Settings', icon: 'sliders' },
+      { key: 'commission-groups', label: 'Commission Groups', icon: 'layers' },
+    ],
+  },
   { key: 'users', label: 'Users', icon: 'users', color: 'icon-gray' },
 ];
 

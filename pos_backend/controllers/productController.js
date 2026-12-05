@@ -77,6 +77,11 @@ async function ensureTablesExist() {
       await db.execute("ALTER TABLE products ADD COLUMN product_type ENUM('normal', 'modifier', 'combo') NOT NULL DEFAULT 'normal'");
     }
 
+    const [labelCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'label_printer_enabled'");
+    if (labelCols.length === 0) {
+      await db.execute('ALTER TABLE products ADD COLUMN label_printer_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER track_stock');
+    }
+
     // Retained for products that carry a manufacturer's number and no SKU of
     // their own. The SKU is what a scan resolves against now, so nothing writes
     // this any more — but a value already stored here must keep scanning, which
@@ -312,6 +317,15 @@ function normalizeImageUrl(value) {
   return trimmed;
 }
 
+function parseLabelPrinterEnabled(val) {
+  if (val === true || val === 1 || val === '1') return true;
+  if (typeof val === 'string') {
+    const norm = val.trim().toLowerCase();
+    return norm === 'true' || norm === '1' || norm === 'enable' || norm === 'enabled';
+  }
+  return false;
+}
+
 async function formatProduct(p, options = {}) {
   if (!p) return null;
   const product = { ...p, ...formatProductServingSchedule(p) };
@@ -319,6 +333,7 @@ async function formatProduct(p, options = {}) {
   product.price = parseFloat(product.price) || 0.0;
   product.product_type = product.product_type || 'normal';
   product.track_stock = Boolean(product.track_stock);
+  product.label_printer_enabled = Boolean(product.label_printer_enabled);
   product.stock = product.track_stock ? (parseInt(product.stock, 10) || 0) : null;
   // Rows written before this column existed read as null; the menu treats a
   // product as sellable unless it has been marked otherwise.
@@ -360,6 +375,7 @@ async function createProductForBusiness({
     price,
     stock = 0,
     track_stock = false,
+    label_printer_enabled = false,
     status = 'Active',
     stock_status,
     image_url,
@@ -396,6 +412,7 @@ async function createProductForBusiness({
 
   const trackStockBool = track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true';
   const trackStockVal = trackStockBool ? 1 : 0;
+  const labelPrinterVal = parseLabelPrinterEnabled(label_printer_enabled) ? 1 : 0;
   const productStock = trackStockBool ? Math.max(0, parseInt(stock, 10) || 0) : 0;
   const productStockStatus = trackStockBool
     ? (productStock > 0 ? (stock_status ? normalizeStockStatus(stock_status) : 'InStock') : 'OutOfStock')
@@ -425,9 +442,9 @@ async function createProductForBusiness({
 
   const [result] = await db.execute(
     `INSERT INTO products
-      (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, product_type,
+      (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, product_type,
        serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       businessId,
       trimmedName,
@@ -439,6 +456,7 @@ async function createProductForBusiness({
       productPrice,
       productStock,
       trackStockVal,
+      labelPrinterVal,
       productStatus,
       productStockStatus,
       trimmedImageUrl,
@@ -658,7 +676,7 @@ async function getProducts(req, res) {
     if (all === 'true') {
       const [rows] = await db.execute(`
         SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
-               p.product_type, p.image_url,
+               p.product_type, p.image_url, p.label_printer_enabled,
                p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
                p.serving_days, p.serving_sequence,
                c.name AS category_name
@@ -674,6 +692,7 @@ async function getProducts(req, res) {
           ...r,
           ...formatProductServingSchedule(r),
           price: parseFloat(r.price) || 0.0,
+          label_printer_enabled: Boolean(r.label_printer_enabled),
         })),
       });
     }
@@ -923,6 +942,7 @@ async function updateProduct(req, res) {
       price,
       stock,
       track_stock,
+      label_printer_enabled,
       status,
       stock_status,
       image_url,
@@ -933,7 +953,7 @@ async function updateProduct(req, res) {
 
     const explicitBizId = resolveExplicitBusinessId(req);
 
-    let checkSql = `SELECT id, business_id, name, product_type, stock, track_stock, stock_status, barcode, image_url,
+    let checkSql = `SELECT id, business_id, name, product_type, stock, track_stock, label_printer_enabled, stock_status, barcode, image_url,
       serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence
       FROM products WHERE id = ?`;
     const checkParams = [id];
@@ -988,6 +1008,12 @@ async function updateProduct(req, res) {
       ? (track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true')
       : Boolean(existing[0].track_stock);
     const trackStockVal = trackStockBool ? 1 : 0;
+
+    const labelPrinterProvided = label_printer_enabled !== undefined;
+    const labelPrinterBool = labelPrinterProvided
+      ? parseLabelPrinterEnabled(label_printer_enabled)
+      : Boolean(existing[0].label_printer_enabled);
+    const labelPrinterVal = labelPrinterBool ? 1 : 0;
 
     let productStock = 0;
     if (trackStockBool) {
@@ -1046,7 +1072,7 @@ async function updateProduct(req, res) {
 
     await db.execute(
       `UPDATE products
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?,
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, label_printer_enabled = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?,
            serving_start_date = ?, serving_end_date = ?, serving_start_time = ?, serving_end_time = ?, serving_days = ?, serving_sequence = ?
        WHERE id = ?`,
       [
@@ -1059,6 +1085,7 @@ async function updateProduct(req, res) {
         productPrice,
         productStock,
         trackStockVal,
+        labelPrinterVal,
         productStatus,
         productStockStatus,
         trimmedImageUrl,

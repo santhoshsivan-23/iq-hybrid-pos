@@ -88,6 +88,8 @@
         '</span>';
     } else if (field.key === 'track_stock') {
       hintHtml = '<span class="hint">Toggle between unlimited and quantity tracking.</span>';
+    } else if (field.key === 'label_printer_enabled') {
+      hintHtml = '<span class="hint">Default OFF (0). Enable (1) to print product sticker labels when a USB Label Printer is active.</span>';
     }
 
     return (
@@ -456,6 +458,13 @@
         var rowStyle = p.product_type === 'combo'
           ? 'background:#fffbeb;border-left:4px solid #f59e0b;'
           : '';
+        var isLabelOn = p.label_printer_enabled === true ||
+          p.label_printer_enabled === 1 ||
+          p.label_printer_enabled === '1' ||
+          p.label_printer_enabled === 'true';
+        var labelBadge = isLabelOn
+          ? ' <span class="badge badge-primary" title="USB Label Printing Enabled">Label ON</span>'
+          : '';
         return '<tr class="' + rowClass + '" style="' + rowStyle + '">' +
           '<td>' +
             '<div style="display:flex;align-items:center;gap:10px;">' +
@@ -466,7 +475,7 @@
               '</div>' +
             '</div>' +
           '</td>' +
-          '<td>' + typeBadge(p.product_type || 'normal') + '</td>' +
+          '<td>' + typeBadge(p.product_type || 'normal') + labelBadge + '</td>' +
           '<td>' + escapeHtml(p.category_name || categoryName(p.category_id)) + '</td>' +
           '<td>' + Number(p.price || 0).toFixed(2) + '</td>' +
           '<td>' + stockBadge + '</td>' +

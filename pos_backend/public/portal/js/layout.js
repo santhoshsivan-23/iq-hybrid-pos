@@ -57,6 +57,15 @@
     { key: 'printers', label: 'Printers', href: 'printers.html', icon: '🖨️' },
     { key: 'printer-groups', label: 'Printer Groups', href: 'printer-groups.html', icon: '🖨️' },
     { key: 'terminals', label: 'Terminal Management', href: 'terminals.html', icon: '🖥️' },
+    {
+      key: 'sales-commission-nav',
+      label: 'Sales Commission',
+      icon: '💰',
+      children: [
+        { key: 'sales-commission', label: 'Commission Settings', href: 'sales-commission.html' },
+        { key: 'commission-groups', label: 'Commission Groups', href: 'commission-groups.html' },
+      ],
+    },
     { key: 'users', label: 'Users', href: 'users.html', icon: '👤' },
   ];
 

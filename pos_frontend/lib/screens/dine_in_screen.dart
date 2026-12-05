@@ -1533,6 +1533,7 @@ class _DineInScreenState extends State<DineInScreen>
                   cartItemId: idx++,
                   productId: matching.product.id,
                   categoryId: matching.product.categoryId,
+                  labelPrinterEnabled: matching.product.labelPrinterEnabled,
                   name: matching.formattedName,
                   quantity: entry.value,
                   lineTotal: matching.unitPrice * entry.value,
@@ -1543,12 +1544,15 @@ class _DineInScreenState extends State<DineInScreen>
               final pId = parts.isNotEmpty ? int.tryParse(parts[0]) : null;
               final pName = parts.length > 1 ? parts[1] : 'Item';
               final pPrice = parts.length > 2 ? double.tryParse(parts[2]) ?? 0.0 : 0.0;
-              final catId = pId != null ? ProductCatalog.instance.productById(pId)?.categoryId : null;
+              final catalogMatch =
+                  pId != null ? ProductCatalog.instance.productById(pId) : null;
+              final catId = catalogMatch?.categoryId;
               fallback.add(
                 ReceiptItem(
                   cartItemId: idx++,
                   productId: pId,
                   categoryId: catId,
+                  labelPrinterEnabled: catalogMatch?.labelPrinterEnabled,
                   name: pName,
                   quantity: entry.value,
                   lineTotal: pPrice * entry.value,
@@ -1568,6 +1572,7 @@ class _DineInScreenState extends State<DineInScreen>
                   cartItemId: i,
                   productId: item.product.id,
                   categoryId: item.product.categoryId,
+                  labelPrinterEnabled: item.product.labelPrinterEnabled,
                   name: item.formattedName,
                   quantity: item.quantity,
                   lineTotal: item.unitPrice * item.quantity,
@@ -2437,6 +2442,7 @@ class _DineInScreenState extends State<DineInScreen>
           cartItemId: idx,
           productId: i.product.id,
           categoryId: i.product.categoryId,
+          labelPrinterEnabled: i.product.labelPrinterEnabled,
           name: i.product.name,
           quantity: i.quantity,
           lineTotal: i.total,

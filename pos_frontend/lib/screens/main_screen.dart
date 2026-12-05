@@ -38,6 +38,7 @@ import '../screens/terminals_screen.dart';
 import '../screens/cash_shifts_screen.dart';
 import '../screens/stock_management_screen.dart';
 import '../screens/view_orders_screen.dart';
+import '../screens/sales_commission_screen.dart';
 import '../services/settings_service.dart';
 
 /// Root POS screen: a fixed header across the top, the sidebar on the left,
@@ -288,6 +289,8 @@ class _MainScreenState extends State<MainScreen> {
         return const TerminalsScreen();
       case PosSection.stockManagement:
         return const StockManagementScreen();
+      case PosSection.salesCommission:
+        return const SalesCommissionScreen();
     }
   }
 

@@ -4,6 +4,8 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import 'package:pos_subterminal_app/data/product_cache_sqlite.dart';
 import 'package:pos_subterminal_app/models/models.dart';
@@ -358,6 +360,38 @@ void main() {
 
       expect((await cache.read(_shop)).products, isEmpty);
       expect((await cache.read(_otherShop)).products.single.name, 'Theirs');
+    });
+  });
+
+  group('label_printer_enabled v8 schema', () {
+    test('stores 1/0 in SQLite products.label_printer_enabled with default 0', () async {
+      final cache = SqliteProductCache();
+      await cache.replaceCatalog(
+        businessId: _shop,
+        products: [
+          ProductModel(id: 1, name: 'Plain Item', price: 25),
+          ProductModel(id: 2, name: 'Sticker Item', price: 60, labelPrinterEnabled: true),
+        ],
+        categories: const [],
+        syncedAt: DateTime.utc(2026, 12, 5),
+      );
+
+      final rawPath = p.join(directory.path, 'pos_product_catalog.db');
+      ffi.sqfliteFfiInit();
+      final rawDb = await ffi.databaseFactoryFfi.openDatabase(rawPath);
+      final rows = await rawDb.rawQuery(
+        'SELECT id, label_printer_enabled FROM products WHERE business_id = ? ORDER BY id ASC',
+        [_shop],
+      );
+      expect(rows.map((r) => (r['id'], r['label_printer_enabled'])).toList(), [
+        (1, 0),
+        (2, 1),
+      ]);
+      await rawDb.close();
+
+      final restored = await SqliteProductCache().read(_shop);
+      expect(restored.products.firstWhere((p) => p.id == 1).labelPrinterEnabled, isFalse);
+      expect(restored.products.firstWhere((p) => p.id == 2).labelPrinterEnabled, isTrue);
     });
   });
 }

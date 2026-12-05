@@ -25,6 +25,7 @@ const TEMPLATE_COLUMNS_DISPLAY = [
   'Availability',
   'Image',
   'Sequence',
+  'Label Printer',
 ];
 
 const PREVIEW_PAGE_SIZE = 100;
@@ -490,7 +491,7 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
               <div className="prd-xl-defaults-box">
                 <div>
                   <strong>Pre-populated Defaults per Row:</strong>{' '}
-                  Track Stock = <code>disabled</code> · Status = <code>active</code> · Availability = <code>instock</code>
+                  Track Stock = <code>disabled</code> · Status = <code>active</code> · Availability = <code>instock</code> · Label Printer = <em>empty</em> (OFF / <code>0</code>; type <code>enable</code> to set <code>1</code>)
                 </div>
                 <div className="prd-xl-col-chips">
                   {TEMPLATE_COLUMNS_DISPLAY.map((col) => (
@@ -568,13 +569,14 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
                     <th>Availability</th>
                     <th>Image</th>
                     <th>Sequence</th>
+                    <th>Label Printer</th>
                     <th>Validation Error</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedPreviewRows.length === 0 ? (
                     <tr>
-                      <td colSpan={15} style={{ textAlign: 'center', padding: 24, color: '#64748b' }}>
+                      <td colSpan={16} style={{ textAlign: 'center', padding: 24, color: '#64748b' }}>
                         No rows match the selected filter.
                       </td>
                     </tr>
@@ -613,6 +615,15 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
                           </td>
                           <td>
                             {r.sequence === '' || r.sequence == null ? '—' : r.sequence}
+                          </td>
+                          <td>
+                            {r.label_printer_enabled ? (
+                              <span className="adm-badge adm-badge-green">enable (1)</span>
+                            ) : r.label_printer ? (
+                              <code>{r.label_printer}</code>
+                            ) : (
+                              <span style={{ color: '#94a3b8' }}>— (0)</span>
+                            )}
                           </td>
                           <td className="prd-xl-err-cell">
                             {r.error_message || '—'}

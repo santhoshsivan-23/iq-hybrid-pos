@@ -20,6 +20,7 @@ const TEMPLATE_COLUMNS = [
   'Availability',
   'Image',
   'Sequence',
+  'Label Printer',
 ];
 
 const ERROR_EXPORT_COLUMNS = [...TEMPLATE_COLUMNS, 'Error Message'];
@@ -48,6 +49,10 @@ const HEADER_KEY_ALIASES = {
   'image url': 'image',
   sequence: 'sequence',
   'serving sequence': 'sequence',
+  'label printer': 'label_printer',
+  'label printer enabled': 'label_printer',
+  'enable label': 'label_printer',
+  label: 'label_printer',
 };
 
 const TEXT_FIELDS = new Set([
@@ -60,6 +65,7 @@ const TEXT_FIELDS = new Set([
   'status',
   'availability',
   'image',
+  'label_printer',
 ]);
 
 function normalizeHeaderName(raw) {
@@ -135,7 +141,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
 
   const aoa = [TEMPLATE_COLUMNS];
   for (let i = 0; i < parsedCount; i += 1) {
-    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', '']);
+    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', '', '']);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -152,6 +158,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
     { wch: 14 }, // Availability
     { wch: 36 }, // Image
     { wch: 12 }, // Sequence
+    { wch: 16 }, // Label Printer
   ];
 
   const wb = XLSX.utils.book_new();
@@ -179,6 +186,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
       row.availability ?? '',
       row.image ?? '',
       row.sequence ?? '',
+      row.label_printer ?? '',
       row.error_message ?? row.error ?? '',
     ]);
   }
@@ -197,6 +205,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
     { wch: 14 },
     { wch: 32 },
     { wch: 12 },
+    { wch: 16 },
     { wch: 48 },
   ];
 
@@ -232,7 +241,8 @@ function isBlankUntouchedTemplateRow(rec) {
     String(rec.brand ?? '').trim() === '' &&
     String(rec.stock_quantity ?? '').trim() === '' &&
     String(rec.image ?? '').trim() === '' &&
-    String(rec.sequence ?? '').trim() === '';
+    String(rec.sequence ?? '').trim() === '' &&
+    String(rec.label_printer ?? '').trim() === '';
 
   if (!userTextEmpty) return false;
 
@@ -325,7 +335,7 @@ function parseExcelBufferToRawRows(buffer, originalFilename = '') {
   const mappedFields = new Set(colIndexToField.values());
   if (!mappedFields.has('product_name') || !mappedFields.has('price')) {
     const err = new Error(
-      'Invalid Excel headers. Please use the Example Template columns: Product Name, Price, Category, Subtitle, SKU, Brand, Track Stock, Stock Quantity, Status, Availability, Image, Sequence.'
+      'Invalid Excel headers. Please use the Example Template columns: Product Name, Price, Category, Subtitle, SKU, Brand, Track Stock, Stock Quantity, Status, Availability, Image, Sequence, Label Printer.'
     );
     err.statusCode = 400;
     throw err;
@@ -347,6 +357,7 @@ function parseExcelBufferToRawRows(buffer, originalFilename = '') {
       availability: '',
       image: '',
       sequence: '',
+      label_printer: '',
     };
 
     for (const [colIdx, fieldKey] of colIndexToField.entries()) {
@@ -515,6 +526,8 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
 
     const rawImageStr = raw.image !== undefined && raw.image !== null ? String(raw.image).trim() : '';
     const rawSequenceStr = raw.sequence !== undefined && raw.sequence !== null ? String(raw.sequence).trim() : '';
+    const rawLabelInput = raw.label_printer !== undefined && raw.label_printer !== null ? String(raw.label_printer).trim() : '';
+    const normLabel = rawLabelInput.toLowerCase();
 
     const rowErrors = [];
     let categoryNotFoundError = null;
@@ -706,6 +719,22 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
       }
     }
 
+    // 10b. Optional Label Printer (empty -> 0 disabled; "enable" -> 1 enabled)
+    let resolvedLabelPrinter = 0;
+    if (normLabel === '') {
+      resolvedLabelPrinter = 0;
+    } else if (normLabel === 'enable') {
+      resolvedLabelPrinter = 1;
+    } else {
+      rowErrors.push(
+        formatProductError(
+          trimmedName,
+          rowNumber,
+          `Invalid Label Printer value "${rawLabelInput}". Leave empty for disabled or type "enable".`
+        )
+      );
+    }
+
     // 11. Indexed SKU uniqueness check -> treat existing/duplicate SKU as an error as usual
     const normalizedSku = normalizeSkuValue(rawSkuStr);
     if (normalizedSku && rawSkuStr.length <= 50) {
@@ -803,6 +832,8 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
       availability: rawAvailInput.trim() === '' ? 'instock' : normAvail,
       image: rawImageStr,
       sequence: parsedSequence !== null ? parsedSequence : rawSequenceStr,
+      label_printer: normLabel === 'enable' ? 'enable' : rawLabelInput,
+      label_printer_enabled: resolvedLabelPrinter === 1,
       validation_status: validationStatus,
       error_message: combinedError,
       category_not_found: Boolean(categoryNotFoundError),
@@ -819,6 +850,7 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
               price: parsedPrice,
               stock: trackBool ? resolvedStock : 0,
               track_stock: trackBool ? 1 : 0,
+              label_printer_enabled: resolvedLabelPrinter,
               status: dbStatus,
               stock_status: dbStockStatus,
               image_url: normalizedImageUrl,
@@ -856,6 +888,8 @@ function toPublicPreviewRow(r) {
     availability: r.availability,
     image: r.image,
     sequence: r.sequence,
+    label_printer: r.label_printer ?? '',
+    label_printer_enabled: Boolean(r.label_printer_enabled),
     validation_status: r.validation_status,
     error_message: r.error_message,
     category_not_found: r.category_not_found,
@@ -888,7 +922,7 @@ async function importValidatedExcelRows({
       await conn.beginTransaction();
 
       const placeholders = chunk
-        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .join(', ');
       const values = [];
       for (const item of chunk) {
@@ -904,6 +938,7 @@ async function importValidatedExcelRows({
           p.price,
           p.stock,
           p.track_stock,
+          p.label_printer_enabled,
           p.status,
           p.stock_status,
           p.image_url,
@@ -914,7 +949,7 @@ async function importValidatedExcelRows({
 
       const [insertRes] = await conn.execute(
         `INSERT INTO products
-          (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, serving_sequence, product_type)
+          (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, serving_sequence, product_type)
          VALUES ${placeholders}`,
         values
       );
@@ -958,8 +993,8 @@ async function importValidatedExcelRows({
         try {
           const [singleRes] = await conn.execute(
             `INSERT INTO products
-              (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, status, stock_status, image_url, serving_sequence, product_type)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, serving_sequence, product_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               p.business_id,
               p.name,
@@ -971,6 +1006,7 @@ async function importValidatedExcelRows({
               p.price,
               p.stock,
               p.track_stock,
+              p.label_printer_enabled,
               p.status,
               p.stock_status,
               p.image_url,
@@ -1083,6 +1119,7 @@ async function importValidatedExcelRows({
             business_id: effectiveBizId,
             price: parseFloat(row.price) || 0,
             track_stock: Boolean(row.track_stock),
+            label_printer_enabled: Boolean(row.label_printer_enabled),
             ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           });
         }

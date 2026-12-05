@@ -46,6 +46,7 @@ class ReceiptItem {
   final int cartItemId;
   final int? productId;
   final int? categoryId;
+  final bool? labelPrinterEnabled;
   final String name;
   final int quantity;
   final double lineTotal;
@@ -59,6 +60,7 @@ class ReceiptItem {
     required this.cartItemId,
     this.productId,
     this.categoryId,
+    this.labelPrinterEnabled,
     required this.name,
     required this.quantity,
     required this.lineTotal,
@@ -73,6 +75,7 @@ class ReceiptItem {
     int? cartItemId,
     int? productId,
     int? categoryId,
+    bool? labelPrinterEnabled,
     String? name,
     int? quantity,
     double? lineTotal,
@@ -86,6 +89,7 @@ class ReceiptItem {
       cartItemId: cartItemId ?? this.cartItemId,
       productId: productId ?? this.productId,
       categoryId: categoryId ?? this.categoryId,
+      labelPrinterEnabled: labelPrinterEnabled ?? this.labelPrinterEnabled,
       name: name ?? this.name,
       quantity: quantity ?? this.quantity,
       lineTotal: lineTotal ?? this.lineTotal,
@@ -295,11 +299,26 @@ class ReceiptItem {
     final categoryId = (cId != null && cId > 0)
         ? cId
         : (productId != null ? ProductCatalog.instance.productById(productId)?.categoryId : null);
+    final rawLabelFlag = raw['label_printer_enabled'];
+    final bool? parsedLabelFlag =
+        raw.containsKey('label_printer_enabled') && rawLabelFlag != null
+            ? (rawLabelFlag == true ||
+                rawLabelFlag == 1 ||
+                rawLabelFlag == '1' ||
+                (rawLabelFlag is String &&
+                    const {'true', '1', 'enable', 'enabled'}
+                        .contains(rawLabelFlag.trim().toLowerCase())))
+            : null;
+    final bool? labelEnabled = parsedLabelFlag ??
+        (productId != null
+            ? ProductCatalog.instance.productById(productId)?.labelPrinterEnabled
+            : null);
 
     return ReceiptItem(
       cartItemId: AppConstants.parseInt(raw['id'], index),
       productId: productId,
       categoryId: categoryId,
+      labelPrinterEnabled: labelEnabled,
       name: parsed.mainName,
       quantity: quantity,
       lineTotal: lineTotal,

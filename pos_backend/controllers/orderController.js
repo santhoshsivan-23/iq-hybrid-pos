@@ -35,6 +35,7 @@ const {
   bindActiveTokensToOrder,
   expireTokensForOrder,
 } = require('../services/dynamicQrService');
+const { calculateAndPersistOrderCommission } = require('../services/commissionService');
 const {
   isPointsPaymentMethod,
   hasPointsPaymentUsed,
@@ -2170,6 +2171,17 @@ async function createOrder(req, res) {
       newlyVoidedKitchenItems = voidItems;
     }
 
+    let commissionResult = null;
+    if (statusVal === 'Completed') {
+      commissionResult = await calculateAndPersistOrderCommission(conn, {
+        orderId,
+        businessId,
+        userId,
+        username: userName,
+        orderTotal: finalGrandTotalVal,
+      });
+    }
+
     await conn.commit();
 
     if (stockUpdatesToBroadcast.length > 0) {
@@ -2345,6 +2357,9 @@ async function createOrder(req, res) {
       customer_points: finalCustomerPoints,
       points_earned: finalPointsEarned,
       points_redeemed: finalPointsRedeemed,
+      commission_type: commissionResult?.commission_type ?? null,
+      commission_percentage: commissionResult?.commission_percentage ?? null,
+      commission_amount: commissionResult?.commission_amount ?? 0,
       order: {
         id: orderId,
         order_number: finalOrderNum,
@@ -2547,7 +2562,7 @@ async function getOrders(req, res) {
     // Fetch line items for each order (enriched with category_id for Printer Group routing)
     for (const ord of orders) {
       const [items] = await db.execute(
-        'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+        'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
         [ord.id]
       );
       ord.items = items;
@@ -3369,6 +3384,8 @@ async function updateOrderStatus(req, res) {
         terminal_id: orderRow.terminal_id ?? (actingTermOnUpdate?.id ?? null),
         terminal_name: orderRow.terminal_name ?? (actingTermOnUpdate?.terminal_name ?? null),
         terminal_type: orderRow.terminal_type ?? (actingTermOnUpdate?.terminal_type ?? null),
+        user_id: orderRow.user_id ?? (req.user?.id ?? null),
+        username: orderRow.username ?? (req.user?.username ?? null),
       });
     } else {
       await conn.execute(
@@ -3555,6 +3572,17 @@ async function updateOrderStatus(req, res) {
           });
         }
       }
+    }
+
+    let commissionResult = null;
+    if (isCompletingNow) {
+      commissionResult = await calculateAndPersistOrderCommission(conn, {
+        orderId: orderIdNum,
+        businessId: orderBusinessId,
+        userId: orderRow.user_id ?? (req.user?.id ?? null),
+        username: orderRow.username ?? (req.user?.username ?? null),
+        orderTotal: nextGrandTotal,
+      });
     }
 
     await conn.commit();
@@ -3744,6 +3772,9 @@ async function updateOrderStatus(req, res) {
 
         let responsePointsEarned = finalPointsEarned;
         let responsePointsRedeemed = finalPointsRedeemed;
+        let responseCommissionType = commissionResult?.commission_type ?? (orderRow.commission_type ?? null);
+        let responseCommissionPct = commissionResult?.commission_percentage ?? (orderRow.commission_percentage != null ? Number(orderRow.commission_percentage) : null);
+        let responseCommissionAmt = commissionResult?.commission_amount ?? (orderRow.commission_amount != null ? round2(orderRow.commission_amount) : 0);
         if (!isCompletingNow && order_status === 'Completed') {
           const [refetched] = await db.execute(
             `SELECT o.*, c.points AS customer_points
@@ -3756,6 +3787,13 @@ async function updateOrderStatus(req, res) {
             await attachOrderPointsDetails(refetched, db);
             responsePointsEarned = refetched[0].points_earned;
             responsePointsRedeemed = refetched[0].points_redeemed;
+            responseCommissionType = refetched[0].commission_type ?? responseCommissionType;
+            responseCommissionPct = refetched[0].commission_percentage != null
+              ? Number(refetched[0].commission_percentage)
+              : responseCommissionPct;
+            responseCommissionAmt = refetched[0].commission_amount != null
+              ? round2(refetched[0].commission_amount)
+              : responseCommissionAmt;
             if (finalUpdateCustomerPoints == null && refetched[0].customer_points != null) {
               finalUpdateCustomerPoints = parseInt(refetched[0].customer_points, 10);
             }
@@ -3790,6 +3828,9 @@ async function updateOrderStatus(req, res) {
           customer_points: finalUpdateCustomerPoints ?? 0,
           points_earned: responsePointsEarned,
           points_redeemed: responsePointsRedeemed,
+          commission_type: responseCommissionType,
+          commission_percentage: responseCommissionPct,
+          commission_amount: responseCommissionAmt,
         });
       } catch (error) {
         if (conn) {
@@ -3858,7 +3899,7 @@ async function claimKitchenPrint(req, res) {
       const [rows] = await runner.execute(
         `SELECT oi.id, oi.product_id, oi.product_name, oi.quantity, oi.price,
                 oi.product_type, oi.base_price, oi.modifiers_total, oi.combo_items_json,
-                p.category_id
+                p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled
            FROM order_items oi
            LEFT JOIN products p ON p.id = oi.product_id
           WHERE oi.order_id = ?
@@ -3880,6 +3921,7 @@ async function claimKitchenPrint(req, res) {
           item_key: key,
           product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
           category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
+          label_printer_enabled: Boolean(row.label_printer_enabled),
           product_name: row.product_name,
           price: Number(row.price) || 0,
           base_price: row.base_price != null ? Number(row.base_price) : Number(row.price) || 0,
@@ -4281,7 +4323,7 @@ async function claimKitchenPrint(req, res) {
         const order = rows[0];
         order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
         const [items] = await db.execute(
-          'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
           [id]
         );
         order.items = items;
@@ -4380,7 +4422,7 @@ async function claimKitchenPrint(req, res) {
         const order = rows[0];
         order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
         const [items] = await db.execute(
-          'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
           [order.id]
         );
         order.items = items;
@@ -4949,7 +4991,7 @@ async function claimKitchenPrint(req, res) {
 
         const fullOrder = updatedOrderRows[0];
         const [refreshedAppendItems] = await db.execute(
-          'SELECT oi.*, p.category_id FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
           [orderId]
         );
         fullOrder.items = refreshedAppendItems;

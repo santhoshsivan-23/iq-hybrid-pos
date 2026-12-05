@@ -79,6 +79,7 @@
         '</td>' +
         '<td>' + escapeHtml(user.email) + '</td>' +
         '<td>' + roleBadge(user.role) + '</td>' +
+        '<td>' + (user.sales_commission_percentage != null ? Number(user.sales_commission_percentage).toFixed(2) + '%' : '—') + '</td>' +
         '<td>' + statusBadge(user.status) + '</td>' +
         '<td>' + formatDate(user.created_at) + '</td>' +
         '<td class="actions-col"><div class="row-actions">' +
@@ -115,7 +116,7 @@
     tableHost.innerHTML =
       '<div class="table-wrap"><table>' +
         '<thead><tr>' +
-          '<th>Username</th><th>Email</th><th>Role</th>' +
+          '<th>Username</th><th>Email</th><th>Role</th><th>Commission %</th>' +
           '<th>Status</th><th>Created</th><th class="actions-col">Actions</th>' +
         '</tr></thead>' +
         '<tbody>' + users.map(renderRow).join('') + '</tbody>' +
@@ -220,6 +221,7 @@
     passwordHint.textContent =
       'Minimum 8 characters, with at least one letter and one number.';
     document.getElementById('status').value = 'Active';
+    document.getElementById('sales_commission_percentage').value = '';
     Portal.openModal('user-modal');
     document.getElementById('username').focus();
   }
@@ -235,6 +237,8 @@
     passwordHint.textContent =
       'Leave blank to keep the current password, or type a new one to reset it.';
     document.getElementById('status').value = user.status;
+    document.getElementById('sales_commission_percentage').value =
+      user.sales_commission_percentage != null ? String(user.sales_commission_percentage) : '';
     Portal.openModal('user-modal');
     document.getElementById('username').focus();
   }
@@ -244,10 +248,21 @@
     clearModalAlert();
 
     var password = passwordInput.value;
+    var rawCommission = document.getElementById('sales_commission_percentage').value.trim();
+    var parsedCommission = null;
+    if (rawCommission !== '') {
+      var numComm = Number(rawCommission);
+      if (!Number.isFinite(numComm) || numComm < 0 || numComm > 100) {
+        return showModalError('Sales commission percentage must be between 0 and 100.');
+      }
+      parsedCommission = Math.round(numComm * 100) / 100;
+    }
+
     var body = {
       username: document.getElementById('username').value.trim(),
       email: document.getElementById('email').value.trim(),
       status: document.getElementById('status').value,
+      sales_commission_percentage: parsedCommission,
     };
 
     if (!body.username) return showModalError('Username is required.');

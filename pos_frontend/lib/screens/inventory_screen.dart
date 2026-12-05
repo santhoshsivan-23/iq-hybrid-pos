@@ -93,6 +93,7 @@ class _InventoryScreenState extends State<InventoryScreen>
   final _priceCtrl = TextEditingController();
   final _stockCtrl = TextEditingController();
   bool _trackStock = false;
+  bool _labelPrinterEnabled = false;
   final _servingSequenceCtrl = TextEditingController();
   String? _servingStartDate;
   String? _servingEndDate;
@@ -704,6 +705,7 @@ class _InventoryScreenState extends State<InventoryScreen>
       _brandCtrl.text = product?.brand ?? '';
       _priceCtrl.text = product != null ? product.price.toString() : '';
       _trackStock = product?.trackStock ?? false;
+      _labelPrinterEnabled = product?.labelPrinterEnabled ?? false;
       _stockCtrl.text = product?.trackStock == true && product?.stock != null
           ? product!.stock.toString()
           : '';
@@ -1142,6 +1144,7 @@ class _InventoryScreenState extends State<InventoryScreen>
           price: price,
           trackStock: _trackStock,
           stock: parsedStock,
+          labelPrinterEnabled: _labelPrinterEnabled,
           status: _productStatus,
           imageUrl: imgUrl,
           productType: _currentProductType,
@@ -1166,6 +1169,7 @@ class _InventoryScreenState extends State<InventoryScreen>
           price: price,
           trackStock: _trackStock,
           stock: parsedStock,
+          labelPrinterEnabled: _labelPrinterEnabled,
           status: _productStatus,
           imageUrl: imgUrl,
           productType: _currentProductType,
@@ -4317,6 +4321,69 @@ class _InventoryScreenState extends State<InventoryScreen>
                               },
                             ),
                           ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    // ── LABEL PRINTER PER-PRODUCT ENABLE / DISABLE (Default OFF) ──
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: _labelPrinterEnabled
+                            ? const Color(0xFFF0FDF4)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _labelPrinterEnabled
+                              ? const Color(0xFF86EFAC)
+                              : const Color(0xFFE5E7EB),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.label_outline_rounded,
+                                size: 20,
+                                color: _labelPrinterEnabled
+                                    ? AppConstants.posGreen
+                                    : const Color(0xFF6B7280),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Enable Label',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF1F2937),
+                                  ),
+                                ),
+                              ),
+                              Switch.adaptive(
+                                key: const Key('inventory_enable_label_switch'),
+                                value: _labelPrinterEnabled,
+                                activeThumbColor: AppConstants.posGreen,
+                                activeTrackColor: AppConstants.posGreenLight,
+                                onChanged: (val) {
+                                  setState(() => _labelPrinterEnabled = val);
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _labelPrinterEnabled
+                                ? 'Enabled: sticker labels will print for this product when a USB Label Printer is active. Receipt printing is unaffected.'
+                                : 'Default OFF: skipped when USB Label Printer is active (still prints on regular receipts).',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: const Color(0xFF6B7280),
+                            ),
+                          ),
                         ],
                       ),
                     ),
