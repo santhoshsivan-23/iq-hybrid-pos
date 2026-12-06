@@ -593,7 +593,7 @@ class _AppUpdateScreenState extends State<AppUpdateScreen>
           width: double.infinity,
           child: ElevatedButton.icon(
             key: const Key('update_now_btn'),
-            onPressed: _startUpdateDownload,
+            onPressed: _isNavigating ? null : _startUpdateDownload,
             icon: const Icon(Icons.download_rounded, size: 20),
             label: Text(
               'Update Now',
@@ -612,6 +612,11 @@ class _AppUpdateScreenState extends State<AppUpdateScreen>
               elevation: 0,
             ),
           ),
+        ),
+        const SizedBox(height: 10),
+        _buildContinueToAppButton(
+          key: const Key('update_available_continue_btn'),
+          label: 'Continue to app',
         ),
       ],
     );
@@ -923,29 +928,50 @@ class _AppUpdateScreenState extends State<AppUpdateScreen>
           ),
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton(
-            key: const Key('update_skip_continue_btn'),
-            onPressed: _isNavigating ? null : _handleContinueToApp,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppConstants.posTextMedium,
-              side: const BorderSide(color: AppConstants.posBorderMedium),
-              padding: const EdgeInsets.symmetric(vertical: 13),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            child: Text(
-              'Continue to App',
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
+        _buildContinueToAppButton(
+          key: const Key('update_skip_continue_btn'),
+          label: 'Continue to App',
         ),
       ],
+    );
+  }
+
+  /// Secondary outlined action allowing the operator to proceed into the POS app
+  /// without installing an available update or after a check/install failure.
+  Widget _buildContinueToAppButton({
+    required Key key,
+    String label = 'Continue to app',
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton(
+        key: key,
+        onPressed: _isNavigating ? null : _handleContinueToApp,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppConstants.posTextMedium,
+          side: const BorderSide(color: AppConstants.posBorderMedium),
+          padding: const EdgeInsets.symmetric(vertical: 13),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        child: _isNavigating
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: AppConstants.posTextMedium,
+                ),
+              )
+            : Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+      ),
     );
   }
 

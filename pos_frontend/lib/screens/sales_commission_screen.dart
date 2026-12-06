@@ -1,19 +1,14 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import '../constants/app_constants.dart';
 import '../services/sales_commission_service.dart';
 import '../utils/currency.dart';
+import '../utils/sales_commission_helpers.dart';
+import '../widgets/sales_commission_chart.dart';
+import '../widgets/sales_commission_shared.dart';
+import 'staff_commission_details_screen.dart';
 
-enum CommissionDateFilter {
-  today('Today'),
-  last7Days('Last 7 Days'),
-  last30Days('Last 30 Days'),
-  allTime('All Time');
-
-  final String label;
-  const CommissionDateFilter(this.label);
-}
-
+/// Top-level Sales Commission overview dashboard listing all staff commission
+/// earnings, summary KPIs, comparative chart, and navigation to staff details.
 class SalesCommissionScreen extends StatefulWidget {
   const SalesCommissionScreen({super.key});
 
@@ -22,428 +17,587 @@ class SalesCommissionScreen extends StatefulWidget {
 }
 
 class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
-  CommissionDateFilter _filter = CommissionDateFilter.allTime;
-  bool _loading = true;
-  String? _error;
-  double _totalBusinessCommission = 0.0;
-  List<StaffCommissionSummary> _staff = const [];
-  final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
+
+  CommissionDateFilter _pendingFilter = CommissionDateFilter.today;
+  CommissionDateFilter _activeFilter = CommissionDateFilter.today;
+  DateTimeRange? _pendingCustomRange;
+  DateTimeRange? _activeCustomRange;
+
   String _searchQuery = '';
+  bool _isLoading = true;
+  String? _errorMessage;
+  double _totalCommissionAmount = 0.0;
+  List<StaffCommissionSummary> _staffSummaries = <StaffCommissionSummary>[];
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _loadStaffSummary();
   }
 
   @override
   void dispose() {
-    _searchCtrl.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  ({DateTime? start, DateTime? end}) _dateRangeForFilter(CommissionDateFilter f) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    switch (f) {
-      case CommissionDateFilter.today:
-        return (start: today, end: today);
-      case CommissionDateFilter.last7Days:
-        return (start: today.subtract(const Duration(days: 6)), end: today);
-      case CommissionDateFilter.last30Days:
-        return (start: today.subtract(const Duration(days: 29)), end: today);
-      case CommissionDateFilter.allTime:
-        return (start: null, end: null);
-    }
-  }
-
-  Future<void> _load() async {
+  Future<void> _loadStaffSummary() async {
     setState(() {
-      _loading = true;
-      _error = null;
+      _isLoading = true;
+      _errorMessage = null;
     });
+
+    final range = dateRangeForCommissionFilter(
+      _activeFilter,
+      customRange: _activeCustomRange,
+    );
+
     try {
-      final range = _dateRangeForFilter(_filter);
-      final res = await SalesCommissionService.instance.fetchStaffSummary(
-        startDate: range.start,
-        endDate: range.end,
+      final result = await SalesCommissionService.instance.fetchStaffSummary(
+        startDate: range.startDate,
+        endDate: range.endDate,
       );
       if (!mounted) return;
       setState(() {
-        _totalBusinessCommission = res.totalCommissionAmount;
-        _staff = res.staff;
-        _loading = false;
+        _totalCommissionAmount = result.totalCommissionAmount;
+        _staffSummaries = result.staff;
+        _isLoading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
-        _loading = false;
+        _isLoading = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
       });
     }
   }
 
-  Future<void> _openViewDetails(StaffCommissionSummary member) async {
-    final range = _dateRangeForFilter(_filter);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => _CommissionDetailsDialog(
-        staffMember: member,
-        startDate: range.start,
-        endDate: range.end,
+  Future<void> _handleFilterSelected(CommissionDateFilter next) async {
+    if (next == CommissionDateFilter.custom) {
+      final picked = await showCommissionDateRangeDialog(
+        context,
+        currentRange: _pendingCustomRange ?? _activeCustomRange,
+      );
+      if (!mounted) return;
+      if (picked != null) {
+        setState(() {
+          _pendingFilter = CommissionDateFilter.custom;
+          _pendingCustomRange = picked;
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      _pendingFilter = next;
+    });
+  }
+
+  void _applySelectedFilter() {
+    setState(() {
+      _activeFilter = _pendingFilter;
+      _activeCustomRange = _pendingCustomRange;
+    });
+    _loadStaffSummary();
+  }
+
+  List<StaffCommissionSummary> get _filteredStaff {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return _staffSummaries;
+    return _staffSummaries
+        .where(
+          (s) =>
+              s.username.toLowerCase().contains(q) ||
+              s.role.toLowerCase().contains(q),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> _openStaffDetails(StaffCommissionSummary staff) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => StaffCommissionDetailsScreen(
+          staff: staff,
+          initialFilter: _activeFilter,
+          initialCustomRange: _activeCustomRange,
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final q = _searchQuery.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _staff
-        : _staff
-            .where((s) =>
-                s.username.toLowerCase().contains(q) ||
-                s.role.toLowerCase().contains(q))
-            .toList();
+    final filtered = _filteredStaff;
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final totalOrders = filtered.fold<int>(0, (sum, s) => sum + s.orderCount);
+    final displayedTotalCommission = hasSearch
+        ? filtered.fold<double>(0.0, (sum, s) => sum + s.totalCommissionAmount)
+        : _totalCommissionAmount;
 
     return Container(
-      color: AppConstants.posBackground,
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppConstants.posGreenLight,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppConstants.posGreenBorder),
-                ),
-                child: const Icon(
-                  Icons.percent_rounded,
-                  color: AppConstants.posGreenDark,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Sales Commission',
-                      style: GoogleFonts.inter(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                    Text(
-                      'Track staff commission earned across Product, Category, Fixed, and Percentage rules.',
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        color: AppConstants.posTextMedium,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppConstants.posBorderMedium),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      'Total Commission',
-                      style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.posTextMedium,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      formatCurrency(_totalBusinessCommission),
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posGreenDark,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                onPressed: _loading ? null : _load,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Refresh'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.posGreen,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+      color: SalesCommissionColors.pageBg,
+      width: double.infinity,
+      height: double.infinity,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 900;
+          final horizontalPadding = constraints.maxWidth >= 640 ? 20.0 : 12.0;
+
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(horizontalPadding),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(constraints.maxWidth),
+                const SizedBox(height: 24),
+                _buildFiltersBar(constraints.maxWidth),
+                const SizedBox(height: 20),
+                if (_errorMessage != null) ...[
+                  SalesCommissionErrorBanner(
+                    message: _errorMessage!,
+                    onRetry: _loadStaffSummary,
                   ),
+                  const SizedBox(height: 16),
+                ],
+                _buildOverviewSection(
+                  isWide: isWide,
+                  filteredStaff: filtered,
+                  displayedTotalCommission: displayedTotalCommission,
+                  totalOrders: totalOrders,
+                ),
+                const SizedBox(height: 20),
+                _buildStaffTableCard(filtered),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildHeader(double maxWidth) {
+    final compact = maxWidth < 640;
+    final titleSection = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: compact ? 58 : 76,
+          height: compact ? 58 : 76,
+          decoration: BoxDecoration(
+            color: SalesCommissionColors.greenSoftBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: SalesCommissionColors.greenPrimary,
+              width: 2,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.badge_outlined,
+            size: compact ? 30 : 38,
+            color: SalesCommissionColors.greenPrimary,
+          ),
+        ),
+        const SizedBox(width: 16),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sales Commission',
+                style: TextStyle(
+                  fontSize: compact ? 24 : 30,
+                  fontWeight: FontWeight.w700,
+                  color: SalesCommissionColors.textPrimary,
+                  height: 1.15,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Track staff commission performance and review individual order earnings',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: SalesCommissionColors.textMuted,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 18),
+        ),
+      ],
+    );
 
-          // Filter & Search bar
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppConstants.posBorderMedium),
-            ),
-            child: Row(
-              children: [
-                Wrap(
-                  spacing: 8,
-                  children: CommissionDateFilter.values.map((f) {
-                    final active = _filter == f;
-                    return ChoiceChip(
-                      label: Text(
-                        f.label,
-                        style: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                          color: active ? AppConstants.posGreenDark : AppConstants.posTextDark,
-                        ),
-                      ),
-                      selected: active,
-                      selectedColor: AppConstants.posGreenLight,
-                      backgroundColor: AppConstants.posBackground,
-                      side: BorderSide(
-                        color: active ? AppConstants.posGreen : AppConstants.posBorderMedium,
-                      ),
-                      onSelected: (_) {
-                        if (_filter == f) return;
-                        setState(() => _filter = f);
-                        _load();
-                      },
-                    );
-                  }).toList(),
-                ),
-                const Spacer(),
-                SizedBox(
-                  width: 260,
-                  height: 38,
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (v) => setState(() => _searchQuery = v),
-                    decoration: InputDecoration(
-                      hintText: 'Search staff name or role...',
-                      hintStyle: GoogleFonts.inter(fontSize: 13, color: AppConstants.posTextLight),
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppConstants.posBorderMedium),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+    final refreshButton = SalesCommissionSecondaryButton(
+      label: 'Refresh',
+      icon: Icons.refresh_rounded,
+      onPressed: _isLoading ? null : _loadStaffSummary,
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      borderRadius: 12,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+    );
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          titleSection,
+          const SizedBox(height: 12),
+          refreshButton,
+        ],
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(child: titleSection),
+        const SizedBox(width: 20),
+        refreshButton,
+      ],
+    );
+  }
+
+  Widget _buildFiltersBar(double maxWidth) {
+    final searchWidth = math.min(320.0, math.max(220.0, maxWidth - 32));
+    final dropdownWidth = math.min(265.0, math.max(190.0, maxWidth - 32));
+
+    final searchBox = SizedBox(
+      width: searchWidth,
+      height: 48,
+      child: TextField(
+        controller: _searchController,
+        onChanged: (value) => setState(() => _searchQuery = value),
+        style: const TextStyle(
+          fontSize: 14,
+          color: SalesCommissionColors.textPrimary,
+        ),
+        decoration: InputDecoration(
+          hintText: 'Search staff by name or role...',
+          hintStyle: const TextStyle(
+            fontSize: 13.5,
+            color: SalesCommissionColors.textMuted,
+          ),
+          prefixIcon: const Icon(
+            Icons.search_rounded,
+            size: 20,
+            color: SalesCommissionColors.textMuted,
+          ),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _searchQuery = '');
+                  },
+                )
+              : null,
+          filled: true,
+          fillColor: SalesCommissionColors.pageBg,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 12,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(
+              color: SalesCommissionColors.borderCool,
             ),
           ),
-          const SizedBox(height: 16),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(
+              color: SalesCommissionColors.greenPrimary,
+              width: 1.5,
+            ),
+          ),
+        ),
+      ),
+    );
 
-          // Staff Commission Table
-          Expanded(
-            child: Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppConstants.posBorderMedium),
+    final filterControls = SalesCommissionFilterControls(
+      selectedFilter: _pendingFilter,
+      customRange: _pendingCustomRange ?? _activeCustomRange,
+      onFilterSelected: _handleFilterSelected,
+      onApply: _applySelectedFilter,
+      onRefresh: _loadStaffSummary,
+      isLoading: _isLoading,
+      dropdownWidth: dropdownWidth,
+      showRefreshButton: false,
+    );
+
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 16,
+      runSpacing: 12,
+      children: [
+        filterControls,
+        searchBox,
+      ],
+    );
+  }
+
+  Widget _buildOverviewSection({
+    required bool isWide,
+    required List<StaffCommissionSummary> filteredStaff,
+    required double displayedTotalCommission,
+    required int totalOrders,
+  }) {
+    final summaryCards = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _GroupSummaryCard(
+          icon: Icons.payments_outlined,
+          label: 'Total Commission Earned',
+          value: formatCurrency(displayedTotalCommission),
+        ),
+        const SizedBox(height: 12),
+        _GroupSummaryCard(
+          icon: Icons.groups_outlined,
+          label: 'Staff Members',
+          value: '${filteredStaff.length}',
+        ),
+        const SizedBox(height: 12),
+        _GroupSummaryCard(
+          icon: Icons.receipt_long_outlined,
+          label: 'Commission Orders',
+          value: '$totalOrders',
+        ),
+      ],
+    );
+
+    final chartCard = _buildChartCard(filteredStaff);
+
+    if (!isWide) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          summaryCards,
+          const SizedBox(height: 16),
+          chartCard,
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(width: 360, child: summaryCards),
+        const SizedBox(width: 16),
+        Expanded(child: chartCard),
+      ],
+    );
+  }
+
+  Widget _buildChartCard(List<StaffCommissionSummary> filteredStaff) {
+    final sorted = List<StaffCommissionSummary>.from(filteredStaff)
+      ..sort(
+        (a, b) => b.totalCommissionAmount.compareTo(a.totalCommissionAmount),
+      );
+    final topStaff = sorted.take(8).toList(growable: false);
+    final points = topStaff
+        .map(
+          (s) => CommissionChartPoint(
+            label: s.username,
+            amount: s.totalCommissionAmount,
+            percentage: s.salesCommissionPercentage ?? 0.0,
+            secondaryHint: '${s.orderCount} orders',
+          ),
+        )
+        .toList(growable: false);
+
+    final periodLabel = formatCommissionFilterShortLabel(
+      _activeFilter,
+      customRange: _activeCustomRange,
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: SalesCommissionColors.pageBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: SalesCommissionColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Text(
+                'Staff Commission Overview ($periodLabel)',
+                style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: SalesCommissionColors.textPrimary,
+                ),
               ),
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.error_outline_rounded, size: 36, color: AppConstants.posRed),
-                              const SizedBox(height: 8),
-                              Text(
-                                _error!,
-                                style: GoogleFonts.inter(color: AppConstants.posRed, fontSize: 14),
+              const SalesCommissionChartLegend(
+                primaryLabel: 'Commission Amount',
+                secondaryLabel: 'Commission %',
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 280,
+            child: _isLoading && _staffSummaries.isEmpty
+                ? const Center(
+                    child: CircularProgressIndicator(
+                      color: SalesCommissionColors.greenPrimary,
+                    ),
+                  )
+                : SalesCommissionComboChart(
+                    points: points,
+                    height: 280,
+                    emptyMessage:
+                        'No staff commission data for $periodLabel',
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStaffTableCard(List<StaffCommissionSummary> staffList) {
+    return Container(
+      decoration: BoxDecoration(
+        color: SalesCommissionColors.pageBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: SalesCommissionColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(15),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_isLoading && _staffSummaries.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 56),
+                child: Center(
+                  child: CircularProgressIndicator(
+                    color: SalesCommissionColors.greenPrimary,
+                  ),
+                ),
+              )
+            else if (staffList.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  vertical: 48,
+                  horizontal: 24,
+                ),
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.people_outline_rounded,
+                      size: 46,
+                      color: SalesCommissionColors.textMuted
+                          .withValues(alpha: 0.6),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _searchQuery.trim().isNotEmpty
+                          ? 'No staff members matched "$_searchQuery".'
+                          : 'No sales commission records found for this date range.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: SalesCommissionColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: math.max(constraints.maxWidth, 920),
+                      ),
+                      child: SizedBox(
+                        width: math.max(constraints.maxWidth, 920),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildTableHeader(),
+                            for (var i = 0; i < staffList.length; i++)
+                              _buildStaffRow(
+                                staffList[i],
+                                isLast: i == staffList.length - 1,
                               ),
-                              const SizedBox(height: 12),
-                              OutlinedButton(onPressed: _load, child: const Text('Retry')),
-                            ],
-                          ),
-                        )
-                      : filtered.isEmpty
-                          ? Center(
-                              child: Text(
-                                'No staff records found for the selected filter.',
-                                style: GoogleFonts.inter(
-                                  fontSize: 14,
-                                  color: AppConstants.posTextMedium,
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              padding: const EdgeInsets.all(16),
-                              itemCount: filtered.length + 1,
-                              separatorBuilder: (_, _) => const Divider(height: 1, color: AppConstants.posBorder),
-                              itemBuilder: (context, idx) {
-                                if (idx == 0) {
-                                  return Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                    child: Row(
-                                      children: [
-                                        Expanded(flex: 3, child: _colHeader('STAFF NAME')),
-                                        Expanded(flex: 2, child: _colHeader('STAFF ROLE')),
-                                        Expanded(flex: 2, child: _colHeader('COMMISSION %')),
-                                        Expanded(flex: 2, child: _colHeader('TOTAL COMMISSION AMOUNT')),
-                                        const SizedBox(width: 140, child: Align(alignment: Alignment.centerRight, child: Text(''))),
-                                      ],
-                                    ),
-                                  );
-                                }
-                                final s = filtered[idx - 1];
-                                return Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        flex: 3,
-                                        child: Row(
-                                          children: [
-                                            CircleAvatar(
-                                              radius: 17,
-                                              backgroundColor: AppConstants.posGreenLight,
-                                              child: Text(
-                                                s.username.isNotEmpty ? s.username[0].toUpperCase() : 'U',
-                                                style: GoogleFonts.inter(
-                                                  fontWeight: FontWeight.w700,
-                                                  color: AppConstants.posGreenDark,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 12),
-                                            Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  s.username,
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: AppConstants.posTextDark,
-                                                  ),
-                                                ),
-                                                Text(
-                                                  '${s.orderCount} completed order(s)',
-                                                  style: GoogleFonts.inter(
-                                                    fontSize: 12,
-                                                    color: AppConstants.posTextMedium,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Expanded(
-                                        flex: 2,
-                                        child: Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                            decoration: BoxDecoration(
-                                              color: s.role == 'Admin'
-                                                  ? const Color(0xFFFEF3C7)
-                                                  : const Color(0xFFF3F4F6),
-                                              borderRadius: BorderRadius.circular(20),
-                                            ),
-                                            child: Text(
-                                              s.role,
-                                              style: GoogleFonts.inter(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w600,
-                                                color: s.role == 'Admin'
-                                                    ? const Color(0xFF92400E)
-                                                    : AppConstants.posTextDark,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        flex: 2,
-                                        child: Text(
-                                          s.salesCommissionPercentage != null
-                                              ? '${s.salesCommissionPercentage!.toStringAsFixed(2)}%'
-                                              : '—',
-                                          style: GoogleFonts.inter(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w500,
-                                            color: AppConstants.posTextMedium,
-                                          ),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        flex: 2,
-                                        child: Text(
-                                          formatCurrency(s.totalCommissionAmount),
-                                          style: GoogleFonts.inter(
-                                            fontSize: 14.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppConstants.posGreenDark,
-                                          ),
-                                        ),
-                                      ),
-                                      SizedBox(
-                                        width: 140,
-                                        child: Align(
-                                          alignment: Alignment.centerRight,
-                                          child: OutlinedButton(
-                                            onPressed: () => _openViewDetails(s),
-                                            style: OutlinedButton.styleFrom(
-                                              foregroundColor: AppConstants.posGreenDark,
-                                              side: const BorderSide(color: AppConstants.posGreenBorder),
-                                              backgroundColor: AppConstants.posGreenLight,
-                                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius: BorderRadius.circular(10),
-                                              ),
-                                            ),
-                                            child: Text(
-                                              'View Details',
-                                              style: GoogleFonts.inter(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTableHeader() {
+    return Container(
+      color: SalesCommissionColors.greenSoftBg,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 17),
+      child: const Row(
+        children: [
+          Expanded(
+            flex: 3,
+            child: Text(
+              'Staff Member',
+              style: _kTableHeaderStyle,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Role',
+              style: _kTableHeaderStyle,
+            ),
+          ),
+          Expanded(
+            flex: 1,
+            child: Text(
+              'Orders',
+              style: _kTableHeaderStyle,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Rule Breakdown',
+              style: _kTableHeaderStyle,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Commission Earned',
+              style: _kTableHeaderStyle,
+            ),
+          ),
+          SizedBox(
+            width: 155,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                'Action',
+                style: _kTableHeaderStyle,
+              ),
             ),
           ),
         ],
@@ -451,285 +605,216 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
     );
   }
 
-  Widget _colHeader(String label) {
-    return Text(
-      label,
-      style: GoogleFonts.inter(
-        fontSize: 11.5,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.4,
-        color: AppConstants.posTextMedium,
+  Widget _buildStaffRow(StaffCommissionSummary staff, {required bool isLast}) {
+    final initial = staff.username.trim().isNotEmpty
+        ? staff.username.trim()[0].toUpperCase()
+        : '?';
+    final rateLabel = staff.salesCommissionPercentage != null
+        ? 'Rate: ${staff.salesCommissionPercentage!.toStringAsFixed(2)}%'
+        : 'Rule-based';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: SalesCommissionColors.pageBg,
+        border: isLast
+            ? null
+            : const Border(
+                bottom: BorderSide(color: SalesCommissionColors.rowDivider),
+              ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 3,
+            child: Row(
+              children: [
+                Container(
+                  width: 54,
+                  height: 54,
+                  decoration: const BoxDecoration(
+                    color: SalesCommissionColors.greenAvatarBg,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    initial,
+                    style: const TextStyle(
+                      color: SalesCommissionColors.greenValue,
+                      fontSize: 23,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        staff.username,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: SalesCommissionColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '$rateLabel • ${staff.status}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: SalesCommissionColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SalesCommissionRoleBadge(role: staff.role),
+            ),
+          ),
+          Expanded(
+            flex: 1,
+            child: Text(
+              '${staff.orderCount}',
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: SalesCommissionColors.textPrimary,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Product: ${formatCurrency(staff.productBasedCommissionEarned)}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: SalesCommissionColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Fixed: ${formatCurrency(staff.fixedAmountCommissionEarned)} • %: ${formatCurrency(staff.percentageBasedCommissionEarned)}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: SalesCommissionColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              formatCurrency(staff.totalCommissionAmount),
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                color: SalesCommissionColors.greenValue,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 155,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: SalesCommissionSecondaryButton(
+                label: 'View Details',
+                icon: Icons.visibility_outlined,
+                onPressed: () => _openStaffDetails(staff),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _CommissionDetailsDialog extends StatefulWidget {
-  final StaffCommissionSummary staffMember;
-  final DateTime? startDate;
-  final DateTime? endDate;
+const TextStyle _kTableHeaderStyle = TextStyle(
+  fontSize: 15,
+  fontWeight: FontWeight.w700,
+  color: SalesCommissionColors.textPrimary,
+);
 
-  const _CommissionDetailsDialog({
-    required this.staffMember,
-    this.startDate,
-    this.endDate,
+class _GroupSummaryCard extends StatelessWidget {
+  const _GroupSummaryCard({
+    required this.icon,
+    required this.label,
+    required this.value,
   });
 
-  @override
-  State<_CommissionDetailsDialog> createState() => _CommissionDetailsDialogState();
-}
-
-class _CommissionDetailsDialogState extends State<_CommissionDetailsDialog> {
-  bool _loading = true;
-  String? _error;
-  StaffCommissionDetailsResult? _details;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetch();
-  }
-
-  Future<void> _fetch() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final res = await SalesCommissionService.instance.fetchStaffDetails(
-        widget.staffMember.userId,
-        startDate: widget.startDate,
-        endDate: widget.endDate,
-      );
-      if (!mounted) return;
-      setState(() {
-        _details = res;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString().replaceFirst('Exception: ', '');
-        _loading = false;
-      });
-    }
-  }
+  final IconData icon;
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.staffMember;
-    final d = _details;
-
-    return Dialog(
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680, maxHeight: 620),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: AppConstants.posGreenLight,
-                    child: Text(
-                      s.username.isNotEmpty ? s.username[0].toUpperCase() : 'U',
-                      style: GoogleFonts.inter(
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.posGreenDark,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${s.username} — Commission Details',
-                          style: GoogleFonts.inter(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: AppConstants.posTextDark,
-                          ),
-                        ),
-                        Text(
-                          'Role: ${s.role}',
-                          style: GoogleFonts.inter(
-                            fontSize: 12.5,
-                            color: AppConstants.posTextMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-
-              if (_loading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 48),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Text(
-                      _error!,
-                      style: GoogleFonts.inter(color: AppConstants.posRed),
-                    ),
-                  ),
-                )
-              else if (d != null) ...[
-                // 4 Required Summary Cards
-                GridView.count(
-                  crossAxisCount: 2,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 3.1,
-                  children: [
-                    _metricCard(
-                      'Product-based Commission Earned',
-                      formatCurrency(d.productBasedCommissionEarned),
-                      const Color(0xFFEFF6FF),
-                      const Color(0xFF1D4ED8),
-                    ),
-                    _metricCard(
-                      'Fixed Amount Commission Earned',
-                      formatCurrency(d.fixedAmountCommissionEarned),
-                      const Color(0xFFFFFBEB),
-                      const Color(0xFFB45309),
-                    ),
-                    _metricCard(
-                      'Percentage-based Commission Earned',
-                      formatCurrency(d.percentageBasedCommissionEarned),
-                      const Color(0xFFF3E8FF),
-                      const Color(0xFF7E22CE),
-                    ),
-                    _metricCard(
-                      'Total Commission Earned',
-                      formatCurrency(d.totalCommissionEarned),
-                      AppConstants.posGreenLight,
-                      AppConstants.posGreenDark,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  'Completed Order Commission History (${d.entries.length})',
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: d.entries.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No commission entries recorded in this date range.',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              color: AppConstants.posTextMedium,
-                            ),
-                          ),
-                        )
-                      : Container(
-                          decoration: BoxDecoration(
-                            border: Border.all(color: AppConstants.posBorderMedium),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: ListView.separated(
-                            itemCount: d.entries.length,
-                            separatorBuilder: (_, _) =>
-                                const Divider(height: 1, color: AppConstants.posBorder),
-                            itemBuilder: (_, idx) {
-                              final e = d.entries[idx];
-                              final ruleLabel = e.groupName?.isNotEmpty == true
-                                  ? e.groupName!
-                                  : (e.ruleSource == 'staff_user'
-                                      ? 'Staff ${e.configuredValue.toStringAsFixed(2)}%'
-                                      : 'Business Sales Commission (${e.commissionType})');
-                              return ListTile(
-                                dense: true,
-                                title: Text(
-                                  '${e.orderNumber} (${e.orderType}) • ${e.productName ?? 'Order Rule'}',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppConstants.posTextDark,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  '$ruleLabel • ${e.commissionType} • Eligible: ${formatCurrency(e.eligibleAmount)}',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    color: AppConstants.posTextMedium,
-                                  ),
-                                ),
-                                trailing: Text(
-                                  formatCurrency(e.commissionAmount),
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppConstants.posGreenDark,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _metricCard(String title, String value, Color bg, Color fg) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      constraints: const BoxConstraints(minHeight: 112),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: fg.withValues(alpha: 0.22)),
+        color: SalesCommissionColors.pageBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: SalesCommissionColors.border),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
+      child: Row(
         children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: fg,
+          Container(
+            width: 76,
+            height: 76,
+            decoration: const BoxDecoration(
+              color: SalesCommissionColors.greenSoftBg,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              icon,
+              size: 32,
+              color: SalesCommissionColors.greenPrimary,
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: GoogleFonts.inter(
-              fontSize: 16.5,
-              fontWeight: FontWeight.w700,
-              color: fg,
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: SalesCommissionColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                    color: SalesCommissionColors.greenValue,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

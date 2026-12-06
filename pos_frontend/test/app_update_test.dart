@@ -638,5 +638,56 @@ void main() {
       await tester.pumpAndSettle();
       expect(navigatedTo, equals('/user-selection'));
     });
+
+    testWidgets('Update Available state renders Continue to app button below Update Now and navigates to POS flow', (tester) async {
+      adapter.version = '1.0.0';
+      AppUpdateService.instance.httpClient = MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'success': true,
+            'tag_name': 'v1.1.0',
+            'assets': [
+              {
+                'id': 91,
+                'name': 'iq-pos-v1.1.0.apk',
+                'size': 2048,
+                'browser_download_url': 'https://example.com/iq-pos-v1.1.0.apk',
+              },
+            ],
+          }),
+          200,
+        ),
+      );
+
+      String? navigatedTo;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AppUpdateScreen(
+            resolvedNextRoute: '/login',
+            onNavigateNext: (route) => navigatedTo = route,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('New Update Available!'), findsOneWidget);
+      final updateNowFinder = find.byKey(const Key('update_now_btn'));
+      final continueFinder = find.byKey(const Key('update_available_continue_btn'));
+      expect(updateNowFinder, findsOneWidget);
+      expect(continueFinder, findsOneWidget);
+      expect(
+        find.descendant(of: continueFinder, matching: find.text('Continue to app')),
+        findsOneWidget,
+      );
+
+      final updateNowRect = tester.getRect(updateNowFinder);
+      final continueRect = tester.getRect(continueFinder);
+      expect(continueRect.top, greaterThanOrEqualTo(updateNowRect.bottom));
+
+      await tester.tap(continueFinder);
+      await tester.pumpAndSettle();
+
+      expect(navigatedTo, equals('/login'));
+    });
   });
 }
