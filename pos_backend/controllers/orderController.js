@@ -35,7 +35,20 @@ const {
   bindActiveTokensToOrder,
   expireTokensForOrder,
 } = require('../services/dynamicQrService');
-const { calculateAndPersistOrderCommission } = require('../services/commissionService');
+const {
+  parseCommissionEnabledFlag,
+  isCommissionEnabledInDb,
+  calculateAndPersistOrderCommission,
+} = require('../services/commissionService');
+
+async function shouldRunOrderCommission(conn, businessId, body) {
+  const flag = parseCommissionEnabledFlag(
+    body ? (body.sales_commission_enabled ?? body.is_commission_enabled) : undefined
+  );
+  if (flag === false) return false;
+  if (flag === true) return true;
+  return isCommissionEnabledInDb(conn, businessId);
+}
 const {
   isPointsPaymentMethod,
   hasPointsPaymentUsed,
@@ -2172,7 +2185,7 @@ async function createOrder(req, res) {
     }
 
     let commissionResult = null;
-    if (statusVal === 'Completed') {
+    if (statusVal === 'Completed' && (await shouldRunOrderCommission(conn, businessId, req.body))) {
       commissionResult = await calculateAndPersistOrderCommission(conn, {
         orderId,
         businessId,
@@ -3575,7 +3588,7 @@ async function updateOrderStatus(req, res) {
     }
 
     let commissionResult = null;
-    if (isCompletingNow) {
+    if (isCompletingNow && (await shouldRunOrderCommission(conn, orderBusinessId, req.body))) {
       commissionResult = await calculateAndPersistOrderCommission(conn, {
         orderId: orderIdNum,
         businessId: orderBusinessId,

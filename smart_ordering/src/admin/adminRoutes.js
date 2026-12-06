@@ -99,7 +99,7 @@ export function resolveAdminRouteKey(pathname = '') {
     printers: { title: 'Printers', backendRoute: 'portal/printers.html' },
     'printer-groups': { title: 'Printer Groups', backendRoute: 'portal/printer-groups.html' },
     terminals: { title: 'Terminal Management', backendRoute: 'portal/terminals.html' },
-    'sales-commission': { title: 'Sales Commission', backendRoute: 'portal/sales-commission.html' },
+    'sales-commission': { title: 'Business Sales Commission Configuration', backendRoute: 'portal/sales-commission.html' },
     'commission-groups': { title: 'Commission Groups', backendRoute: 'portal/commission-groups.html' },
     users: { title: 'Users', backendRoute: 'portal/users.html' },
     payments: { title: 'Payments', backendRoute: 'portal/payments.html' },

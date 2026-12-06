@@ -1,15 +1,25 @@
 /**
  * Sales Commission Calculation Service.
  *
- * Implements strict multi-tenant, idempotent commission computation when a POS
+ * Implements multi-tenant, idempotent commission computation when a POS
  * order (Dine-In or Quick Sale) transitions to `Completed`:
  *
- * Priority chain per item / order:
- *   1. Product-based Commission Group (`commission_group_products`)
- *   2. Category-based Commission Group (`commission_group_categories`)
- *   3. Staff member's configured percentage (`users.sales_commission_percentage`)
- *   4. Business-wide `sales_commission_configs` fallback (Fixed / Percentage + min order)
- *   5. Otherwise `0.00`
+ * Gate 0 (Controller): When the POS payload explicitly carries
+ * `sales_commission_enabled: false`, `orderController` skips calling this
+ * service altogether (0 commission queries).
+ *
+ * When enabled:
+ *   Layer 1A: Product-Based Commission Groups (filtered to user's assigned
+ *             `user_commission_groups`; evaluated at group level against
+ *             `minimum_units` AND `minimum_amount`).
+ *   Layer 1B: Category-Based Commission Groups (evaluated ONLY on remaining
+ *             items not claimed by Layer 1A; filtered to `user_commission_groups`;
+ *             checked against remaining `minimum_units` AND `minimum_amount`).
+ *   Layer 2 : User-Based Commission Percentage (`users.sales_commission_percentage`)
+ *             for any remaining items not claimed by Layers 1A or 1B.
+ *   Layer 3 : Business Sales Commission Configuration (`sales_commission_configs`)
+ *             evaluated independently ("always") whenever config is Active and
+ *             user `commission_mode` is `'business'` or `'both'`.
  *
  * Immutable ledger rows are written into `order_commissions` and summary fields
  * onto `orders`. Changing settings or processing refunds never alters past entries.
@@ -18,27 +28,145 @@
 const round2 = (n) =>
   Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
 
+const VALID_USER_MODES = new Set(['none', 'user', 'business', 'both']);
+
+// Cache positive table existence checks in memory to avoid repeating
+// INFORMATION_SCHEMA lookups on every order completion.
+const _verifiedTables = new Set();
+
+function resetTableExistsCache() {
+  _verifiedTables.clear();
+}
+
 async function tableExists(runner, tableName) {
+  if (_verifiedTables.has(tableName)) return true;
   const [rows] = await runner.execute(
     `SELECT 1 FROM INFORMATION_SCHEMA.TABLES
       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1`,
     [tableName]
   );
-  return rows.length > 0;
+  if (rows.length > 0) {
+    _verifiedTables.add(tableName);
+    return true;
+  }
+  return false;
 }
 
-async function loadActiveRulesForBusiness(runner, businessId) {
+/**
+ * Parses `sales_commission_enabled` / `is_commission_enabled` from a request body.
+ * Returns `true`, `false`, or `null` when omitted.
+ */
+function parseCommissionEnabledFlag(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw !== 0;
+  const s = String(raw).trim().toLowerCase();
+  if (s === '') return null;
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+  if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  return null;
+}
+
+/**
+ * Single lightweight DB check used only when a caller omits
+ * `sales_commission_enabled` from the order completion payload.
+ */
+async function isCommissionEnabledInDb(runner, businessId) {
+  const cleanBiz = businessId ? String(businessId).trim() : '';
+  if (!runner || !cleanBiz) return false;
+  try {
+    const [rows] = await runner.execute(
+      `SELECT is_commission_enabled
+         FROM sales_commission_configs
+        WHERE business_id = ? LIMIT 1`,
+      [cleanBiz]
+    );
+    return rows.length > 0 && Number(rows[0].is_commission_enabled) === 1;
+  } catch (err) {
+    if (err && err.code === 'ER_NO_SUCH_TABLE') return false;
+    throw err;
+  }
+}
+
+async function loadUserAssignedGroupIds(runner, businessId, userId) {
+  const ids = new Set();
+  if (userId == null || !(await tableExists(runner, 'user_commission_groups'))) {
+    return ids;
+  }
+  const [rows] = await runner.execute(
+    `SELECT ucg.commission_group_id
+       FROM user_commission_groups ucg
+       INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+      WHERE ucg.business_id = ?
+        AND ucg.user_id = ?
+        AND cg.business_id = ?
+        AND cg.status = 'Active'
+        AND cg.is_deleted = 0`,
+    [businessId, userId, businessId]
+  );
+  for (const r of rows) {
+    const gid = Number(r.commission_group_id);
+    if (Number.isFinite(gid) && gid > 0) ids.add(gid);
+  }
+  return ids;
+}
+
+async function loadBusinessCommissionConfig(runner, businessId) {
+  if (!(await tableExists(runner, 'sales_commission_configs'))) {
+    return { moduleEnabled: false, businessConfig: null };
+  }
+  const [cfgRows] = await runner.execute(
+    `SELECT is_commission_enabled, commission_type, minimum_order_amount,
+            fixed_commission_amount, commission_percentage, status
+       FROM sales_commission_configs
+      WHERE business_id = ? LIMIT 1`,
+    [businessId]
+  );
+  if (cfgRows.length === 0) {
+    return { moduleEnabled: false, businessConfig: null };
+  }
+  const row = cfgRows[0];
+  const moduleEnabled = Number(row.is_commission_enabled) === 1;
+  const businessConfig =
+    moduleEnabled && row.status === 'Active' && row.commission_type !== 'None'
+      ? {
+          commission_type: row.commission_type,
+          minimum_order_amount: round2(row.minimum_order_amount),
+          fixed_commission_amount: round2(row.fixed_commission_amount),
+          commission_percentage: round2(row.commission_percentage),
+        }
+      : null;
+  return { moduleEnabled, businessConfig };
+}
+
+/**
+ * Loads active Product & Category groups (optionally restricted to `allowedGroupIds`)
+ * plus Business Sales Commission Configuration for a business.
+ */
+async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = null) {
   const productGroupMap = new Map();
   const categoryGroupMap = new Map();
 
-  const hasGroups = await tableExists(runner, 'commission_groups');
-  if (hasGroups) {
+  const shouldLoadGroups =
+    allowedGroupIds === null || (allowedGroupIds instanceof Set && allowedGroupIds.size > 0);
+
+  if (shouldLoadGroups && (await tableExists(runner, 'commission_groups'))) {
+    let groupFilterSql = '';
+    let groupFilterParams = [];
+    if (allowedGroupIds instanceof Set) {
+      const idList = Array.from(allowedGroupIds);
+      const ph = idList.map(() => '?').join(', ');
+      groupFilterSql = ` AND cg.id IN (${ph})`;
+      groupFilterParams = idList;
+    }
+
     if (await tableExists(runner, 'commission_group_products')) {
       const [prodRows] = await runner.execute(
         `SELECT cgp.product_id,
                 cg.id AS group_id,
                 cg.name AS group_name,
                 cg.commission_type,
+                cg.minimum_units,
                 cg.minimum_order_amount,
                 cg.commission_value
            FROM commission_group_products cgp
@@ -48,8 +176,9 @@ async function loadActiveRulesForBusiness(runner, businessId) {
             AND cg.target_type = 'Product'
             AND cg.status = 'Active'
             AND cg.is_deleted = 0
+            ${groupFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId]
+        [businessId, businessId, ...groupFilterParams]
       );
       for (const r of prodRows) {
         const pid = Number(r.product_id);
@@ -58,6 +187,8 @@ async function loadActiveRulesForBusiness(runner, businessId) {
             id: Number(r.group_id),
             name: r.group_name,
             commission_type: r.commission_type,
+            minimum_units: Math.max(0, parseInt(r.minimum_units, 10) || 0),
+            minimum_amount: round2(r.minimum_order_amount),
             minimum_order_amount: round2(r.minimum_order_amount),
             commission_value: round2(r.commission_value),
           });
@@ -71,6 +202,7 @@ async function loadActiveRulesForBusiness(runner, businessId) {
                 cg.id AS group_id,
                 cg.name AS group_name,
                 cg.commission_type,
+                cg.minimum_units,
                 cg.minimum_order_amount,
                 cg.commission_value
            FROM commission_group_categories cgc
@@ -80,8 +212,9 @@ async function loadActiveRulesForBusiness(runner, businessId) {
             AND cg.target_type = 'Category'
             AND cg.status = 'Active'
             AND cg.is_deleted = 0
+            ${groupFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId]
+        [businessId, businessId, ...groupFilterParams]
       );
       for (const r of catRows) {
         const cid = Number(r.category_id);
@@ -90,6 +223,8 @@ async function loadActiveRulesForBusiness(runner, businessId) {
             id: Number(r.group_id),
             name: r.group_name,
             commission_type: r.commission_type,
+            minimum_units: Math.max(0, parseInt(r.minimum_units, 10) || 0),
+            minimum_amount: round2(r.minimum_order_amount),
             minimum_order_amount: round2(r.minimum_order_amount),
             commission_value: round2(r.commission_value),
           });
@@ -98,25 +233,20 @@ async function loadActiveRulesForBusiness(runner, businessId) {
     }
   }
 
-  let businessConfig = null;
-  if (await tableExists(runner, 'sales_commission_configs')) {
-    const [cfgRows] = await runner.execute(
-      `SELECT commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status
-         FROM sales_commission_configs
-        WHERE business_id = ? LIMIT 1`,
-      [businessId]
-    );
-    if (cfgRows.length > 0 && cfgRows[0].status === 'Active' && cfgRows[0].commission_type !== 'None') {
-      businessConfig = {
-        commission_type: cfgRows[0].commission_type,
-        minimum_order_amount: round2(cfgRows[0].minimum_order_amount),
-        fixed_commission_amount: round2(cfgRows[0].fixed_commission_amount),
-        commission_percentage: round2(cfgRows[0].commission_percentage),
-      };
-    }
-  }
+  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(runner, businessId);
+  return { moduleEnabled, productGroupMap, categoryGroupMap, businessConfig };
+}
 
-  return { productGroupMap, categoryGroupMap, businessConfig };
+function normalizeUserMode(rawMode, staffPct) {
+  const s = rawMode != null ? String(rawMode).trim().toLowerCase() : '';
+  if (VALID_USER_MODES.has(s)) return s;
+  return staffPct !== null ? 'user' : 'none';
+}
+
+function computeGroupItemCommission(group, qty, lineAmount) {
+  return group.commission_type === 'Fixed'
+    ? round2(group.commission_value * qty)
+    : round2(lineAmount * (group.commission_value / 100));
 }
 
 /**
@@ -136,7 +266,6 @@ async function calculateAndPersistOrderCommission(
     return { calculated: false, skipped: true, reason: 'invalid_args' };
   }
 
-  // Ensure commission schema tables exist before proceeding
   if (!(await tableExists(conn, 'order_commissions'))) {
     return { calculated: false, skipped: true, reason: 'schema_missing' };
   }
@@ -175,10 +304,11 @@ async function calculateAndPersistOrderCommission(
     orderRec.user_id != null ? Number(orderRec.user_id) : (userId != null ? Number(userId) : null);
   let resolvedUsername = orderRec.username || username || null;
   let staffCommissionPct = null;
+  let commissionMode = 'none';
 
   if (resolvedUserId != null && Number.isFinite(resolvedUserId)) {
     const [uRows] = await conn.execute(
-      `SELECT id, username, sales_commission_percentage
+      `SELECT id, username, sales_commission_percentage, commission_mode
          FROM users
         WHERE id = ? AND business_id = ? LIMIT 1`,
       [resolvedUserId, cleanBiz]
@@ -191,138 +321,245 @@ async function calculateAndPersistOrderCommission(
           staffCommissionPct = round2(parsedStaffPct);
         }
       }
+      commissionMode = normalizeUserMode(uRows[0].commission_mode, staffCommissionPct);
     }
+  }
+
+  // Authoritative check against DB business toggle (uses single indexed row lookup;
+  // avoids calculating if business master toggle was just disabled).
+  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(conn, cleanBiz);
+  if (!moduleEnabled || commissionMode === 'none') {
+    await conn.execute(
+      `UPDATE orders
+          SET commission_type = NULL,
+              commission_percentage = NULL,
+              commission_amount = 0.00,
+              commission_calculated_at = NOW()
+        WHERE id = ? AND business_id = ?`,
+      [numericOrderId, cleanBiz]
+    );
+    return {
+      calculated: true,
+      order_id: numericOrderId,
+      business_id: cleanBiz,
+      user_id: resolvedUserId,
+      commission_type: null,
+      commission_percentage: null,
+      commission_amount: 0,
+    };
   }
 
   const orderTotalBasis = round2(
     Math.max(0, Number(orderTotal != null ? orderTotal : (orderRec.grand_total ?? orderRec.subtotal ?? 0)))
   );
 
-  const [itemRows] = await conn.execute(
-    `SELECT oi.id AS order_item_id,
-            oi.product_id,
-            oi.product_name,
-            oi.quantity,
-            oi.price,
-            oi.total,
-            p.category_id,
-            c.name AS category_name
-       FROM order_items oi
-       LEFT JOIN products p ON p.id = oi.product_id AND p.business_id = ?
-       LEFT JOIN categories c ON c.id = p.category_id AND c.business_id = ?
-      WHERE oi.order_id = ?
-      ORDER BY oi.id ASC`,
-    [cleanBiz, cleanBiz, numericOrderId]
-  );
-
-  const { productGroupMap, categoryGroupMap, businessConfig } = await loadActiveRulesForBusiness(
-    conn,
-    cleanBiz
-  );
+  const allowUserAndGroup = commissionMode === 'user' || commissionMode === 'both';
+  const allowBusinessRule = commissionMode === 'business' || commissionMode === 'both';
 
   const ledgerEntries = [];
-  let ungroupedItemsTotal = 0;
 
-  for (const item of itemRows) {
-    const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
-    const lineAmount = round2(
-      Math.max(0, item.total != null ? Number(item.total) : Number(item.price || 0) * qty)
+  if (allowUserAndGroup) {
+    const [itemRows] = await conn.execute(
+      `SELECT oi.id AS order_item_id,
+              oi.product_id,
+              oi.product_name,
+              oi.quantity,
+              oi.price,
+              oi.total,
+              p.category_id,
+              c.name AS category_name
+         FROM order_items oi
+         LEFT JOIN products p ON p.id = oi.product_id AND p.business_id = ?
+         LEFT JOIN categories c ON c.id = p.category_id AND c.business_id = ?
+        WHERE oi.order_id = ?
+        ORDER BY oi.id ASC`,
+      [cleanBiz, cleanBiz, numericOrderId]
     );
-    const prodId = item.product_id != null ? Number(item.product_id) : null;
-    const catId = item.category_id != null ? Number(item.category_id) : null;
 
-    // Tier 1: Product-based Commission Group
-    const prodGroup = prodId != null ? productGroupMap.get(prodId) : null;
-    if (prodGroup) {
-      const meetsMin = orderTotalBasis >= prodGroup.minimum_order_amount;
-      const earned = !meetsMin
-        ? 0
-        : prodGroup.commission_type === 'Fixed'
-          ? round2(prodGroup.commission_value * qty)
-          : round2(lineAmount * (prodGroup.commission_value / 100));
+    const allowedGroupIds = await loadUserAssignedGroupIds(conn, cleanBiz, resolvedUserId);
+    const { productGroupMap, categoryGroupMap } = await loadActiveRulesForBusiness(
+      conn,
+      cleanBiz,
+      allowedGroupIds
+    );
 
-      ledgerEntries.push({
+    const normalizedItems = itemRows.map((item) => {
+      const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+      const lineAmount = round2(
+        Math.max(0, item.total != null ? Number(item.total) : Number(item.price || 0) * qty)
+      );
+      return {
         order_item_id: item.order_item_id,
-        product_id: prodId,
+        product_id: item.product_id != null ? Number(item.product_id) : null,
         product_name: item.product_name || null,
-        category_id: catId,
+        category_id: item.category_id != null ? Number(item.category_id) : null,
         category_name: item.category_name || null,
-        commission_group_id: prodGroup.id,
-        group_name: prodGroup.name,
-        rule_source: 'product_group',
-        commission_type: prodGroup.commission_type,
-        minimum_order_amount: prodGroup.minimum_order_amount,
-        configured_value: prodGroup.commission_value,
-        eligible_amount: lineAmount,
-        commission_amount: earned,
-      });
-      continue;
+        qty,
+        lineAmount,
+      };
+    });
+
+    const claimedItemIds = new Set();
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Layer 1A: Product-Based Commission Groups (aggregated per group)
+    // Both Minimum Units and Minimum Amount must be met across matching items.
+    // Items in a group that fails either check remain unclaimed for Layer 1B.
+    // ─────────────────────────────────────────────────────────────────────────
+    if (productGroupMap.size > 0 && normalizedItems.length > 0) {
+      const prodBuckets = new Map();
+      for (const item of normalizedItems) {
+        const prodGroup = item.product_id != null ? productGroupMap.get(item.product_id) : null;
+        if (!prodGroup) continue;
+        let bucket = prodBuckets.get(prodGroup.id);
+        if (!bucket) {
+          bucket = { group: prodGroup, totalUnits: 0, totalAmount: 0, items: [] };
+          prodBuckets.set(prodGroup.id, bucket);
+        }
+        bucket.totalUnits += item.qty;
+        bucket.totalAmount = round2(bucket.totalAmount + item.lineAmount);
+        bucket.items.push(item);
+      }
+
+      for (const bucket of prodBuckets.values()) {
+        const g = bucket.group;
+        if (bucket.totalUnits < g.minimum_units || bucket.totalAmount < g.minimum_amount) {
+          continue;
+        }
+        for (const item of bucket.items) {
+          claimedItemIds.add(item.order_item_id);
+          const earned = computeGroupItemCommission(g, item.qty, item.lineAmount);
+          ledgerEntries.push({
+            order_item_id: item.order_item_id,
+            product_id: item.product_id,
+            product_name: item.product_name,
+            category_id: item.category_id,
+            category_name: item.category_name,
+            commission_group_id: g.id,
+            group_name: g.name,
+            rule_source: 'product_group',
+            commission_type: g.commission_type,
+            minimum_order_amount: g.minimum_amount,
+            minimum_units: g.minimum_units,
+            configured_value: g.commission_value,
+            eligible_units: item.qty,
+            eligible_amount: item.lineAmount,
+            commission_amount: earned,
+          });
+        }
+      }
     }
 
-    // Tier 2: Category-based Commission Group
-    const catGroup = catId != null ? categoryGroupMap.get(catId) : null;
-    if (catGroup) {
-      const meetsMin = orderTotalBasis >= catGroup.minimum_order_amount;
-      const earned = !meetsMin
-        ? 0
-        : catGroup.commission_type === 'Fixed'
-          ? round2(catGroup.commission_value * qty)
-          : round2(lineAmount * (catGroup.commission_value / 100));
+    // ─────────────────────────────────────────────────────────────────────────
+    // Layer 1B: Category-Based Commission Groups (ONLY remaining unclaimed items)
+    // Both Minimum Units and Minimum Amount must be met by remaining items.
+    // ─────────────────────────────────────────────────────────────────────────
+    if (categoryGroupMap.size > 0 && normalizedItems.length > 0) {
+      const catBuckets = new Map();
+      for (const item of normalizedItems) {
+        if (claimedItemIds.has(item.order_item_id)) continue;
+        const catGroup = item.category_id != null ? categoryGroupMap.get(item.category_id) : null;
+        if (!catGroup) continue;
+        let bucket = catBuckets.get(catGroup.id);
+        if (!bucket) {
+          bucket = { group: catGroup, totalUnits: 0, totalAmount: 0, items: [] };
+          catBuckets.set(catGroup.id, bucket);
+        }
+        bucket.totalUnits += item.qty;
+        bucket.totalAmount = round2(bucket.totalAmount + item.lineAmount);
+        bucket.items.push(item);
+      }
 
-      ledgerEntries.push({
-        order_item_id: item.order_item_id,
-        product_id: prodId,
-        product_name: item.product_name || null,
-        category_id: catId,
-        category_name: item.category_name || null,
-        commission_group_id: catGroup.id,
-        group_name: catGroup.name,
-        rule_source: 'category_group',
-        commission_type: catGroup.commission_type,
-        minimum_order_amount: catGroup.minimum_order_amount,
-        configured_value: catGroup.commission_value,
-        eligible_amount: lineAmount,
-        commission_amount: earned,
-      });
-      continue;
+      for (const bucket of catBuckets.values()) {
+        const g = bucket.group;
+        if (bucket.totalUnits < g.minimum_units || bucket.totalAmount < g.minimum_amount) {
+          continue;
+        }
+        for (const item of bucket.items) {
+          claimedItemIds.add(item.order_item_id);
+          const earned = computeGroupItemCommission(g, item.qty, item.lineAmount);
+          ledgerEntries.push({
+            order_item_id: item.order_item_id,
+            product_id: item.product_id,
+            product_name: item.product_name,
+            category_id: item.category_id,
+            category_name: item.category_name,
+            commission_group_id: g.id,
+            group_name: g.name,
+            rule_source: 'category_group',
+            commission_type: g.commission_type,
+            minimum_order_amount: g.minimum_amount,
+            minimum_units: g.minimum_units,
+            configured_value: g.commission_value,
+            eligible_units: item.qty,
+            eligible_amount: item.lineAmount,
+            commission_amount: earned,
+          });
+        }
+      }
     }
 
-    // Tier 3: Staff Member's Percentage Commission
+    // ─────────────────────────────────────────────────────────────────────────
+    // Layer 2: User-Based Commission Percentage (unclaimed items fallback)
+    // ─────────────────────────────────────────────────────────────────────────
     if (staffCommissionPct !== null) {
-      const earned = round2(lineAmount * (staffCommissionPct / 100));
-      ledgerEntries.push({
-        order_item_id: item.order_item_id,
-        product_id: prodId,
-        product_name: item.product_name || null,
-        category_id: catId,
-        category_name: item.category_name || null,
-        commission_group_id: null,
-        group_name: null,
-        rule_source: 'staff_user',
-        commission_type: 'Percentage',
-        minimum_order_amount: 0.0,
-        configured_value: staffCommissionPct,
-        eligible_amount: lineAmount,
-        commission_amount: earned,
-      });
-      continue;
+      const remainingItems = normalizedItems.filter((item) => !claimedItemIds.has(item.order_item_id));
+      if (normalizedItems.length > 0) {
+        for (const item of remainingItems) {
+          const earned = round2(item.lineAmount * (staffCommissionPct / 100));
+          ledgerEntries.push({
+            order_item_id: item.order_item_id,
+            product_id: item.product_id,
+            product_name: item.product_name,
+            category_id: item.category_id,
+            category_name: item.category_name,
+            commission_group_id: null,
+            group_name: null,
+            rule_source: 'staff_user',
+            commission_type: 'Percentage',
+            minimum_order_amount: 0.0,
+            minimum_units: 0,
+            configured_value: staffCommissionPct,
+            eligible_units: item.qty,
+            eligible_amount: item.lineAmount,
+            commission_amount: earned,
+          });
+        }
+      } else if (orderTotalBasis > 0) {
+        const earned = round2(orderTotalBasis * (staffCommissionPct / 100));
+        ledgerEntries.push({
+          order_item_id: null,
+          product_id: null,
+          product_name: null,
+          category_id: null,
+          category_name: null,
+          commission_group_id: null,
+          group_name: null,
+          rule_source: 'staff_user',
+          commission_type: 'Percentage',
+          minimum_order_amount: 0.0,
+          minimum_units: 0,
+          configured_value: staffCommissionPct,
+          eligible_units: 0,
+          eligible_amount: orderTotalBasis,
+          commission_amount: earned,
+        });
+      }
     }
-
-    ungroupedItemsTotal = round2(ungroupedItemsTotal + lineAmount);
   }
 
-  // Tier 4: Business-level Sales Commission Configuration Fallback
-  // Applies only to ungrouped items when no staff percentage is set (or order total when items were ungrouped/manual).
-  let evaluatedFallbackType = null;
-  let evaluatedFallbackPct = null;
+  // ───────────────────────────────────────────────────────────────────────────
+  // Layer 3: Business Sales Commission Configuration (ALWAYS independent)
+  // Applied whenever businessConfig is Active (type != 'None') and user's
+  // commission_mode allows Business Commission ('business' or 'both').
+  // ───────────────────────────────────────────────────────────────────────────
+  let evaluatedBusinessType = null;
+  let evaluatedBusinessPct = null;
 
-  const fallbackEligible =
-    itemRows.length > 0 ? ungroupedItemsTotal : (staffCommissionPct === null ? orderTotalBasis : 0);
-
-  if (businessConfig && (fallbackEligible > 0 || ledgerEntries.length === 0)) {
+  if (allowBusinessRule && businessConfig) {
     const meetsBizMin = orderTotalBasis >= businessConfig.minimum_order_amount;
     if (businessConfig.commission_type === 'Fixed') {
-      evaluatedFallbackType = 'Fixed';
+      evaluatedBusinessType = 'Fixed';
       const earned = meetsBizMin ? round2(businessConfig.fixed_commission_amount) : 0;
       if (earned > 0 || ledgerEntries.length === 0) {
         ledgerEntries.push({
@@ -336,19 +573,18 @@ async function calculateAndPersistOrderCommission(
           rule_source: 'business_config',
           commission_type: 'Fixed',
           minimum_order_amount: businessConfig.minimum_order_amount,
+          minimum_units: 0,
           configured_value: businessConfig.fixed_commission_amount,
+          eligible_units: 0,
           eligible_amount: orderTotalBasis,
           commission_amount: earned,
         });
       }
     } else if (businessConfig.commission_type === 'Percentage') {
-      evaluatedFallbackType = 'Percentage';
-      evaluatedFallbackPct = businessConfig.commission_percentage;
-      const basisAmt = ledgerEntries.length === 0 && itemRows.length === 0
-        ? orderTotalBasis
-        : fallbackEligible;
+      evaluatedBusinessType = 'Percentage';
+      evaluatedBusinessPct = businessConfig.commission_percentage;
       const earned = meetsBizMin
-        ? round2(basisAmt * (businessConfig.commission_percentage / 100))
+        ? round2(orderTotalBasis * (businessConfig.commission_percentage / 100))
         : 0;
       if (earned > 0 || ledgerEntries.length === 0) {
         ledgerEntries.push({
@@ -362,15 +598,17 @@ async function calculateAndPersistOrderCommission(
           rule_source: 'business_config',
           commission_type: 'Percentage',
           minimum_order_amount: businessConfig.minimum_order_amount,
+          minimum_units: 0,
           configured_value: businessConfig.commission_percentage,
-          eligible_amount: basisAmt,
+          eligible_units: 0,
+          eligible_amount: orderTotalBasis,
           commission_amount: earned,
         });
       }
     }
   }
 
-  // Persist ledger rows with immutable snapshots (only positive earnings or fallback threshold record)
+  // Persist immutable ledger snapshots (skipping zero-amount non-business lines)
   for (const entry of ledgerEntries) {
     if (entry.commission_amount <= 0 && entry.rule_source !== 'business_config') {
       continue;
@@ -380,8 +618,9 @@ async function calculateAndPersistOrderCommission(
          (business_id, order_id, order_item_id, user_id, username,
           product_id, product_name, category_id, category_name,
           commission_group_id, group_name, rule_source, commission_type,
-          minimum_order_amount, configured_value, eligible_amount, commission_amount)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          minimum_order_amount, minimum_units, configured_value,
+          eligible_units, eligible_amount, commission_amount)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         cleanBiz,
         numericOrderId,
@@ -397,7 +636,9 @@ async function calculateAndPersistOrderCommission(
         entry.rule_source,
         entry.commission_type,
         entry.minimum_order_amount,
+        entry.minimum_units || 0,
         entry.configured_value,
+        entry.eligible_units || 0,
         entry.eligible_amount,
         entry.commission_amount,
       ]
@@ -417,11 +658,13 @@ async function calculateAndPersistOrderCommission(
     if (distinctTypes.size === 1) {
       const onlyType = activeEntries[0].commission_type;
       if (onlyType === 'Fixed') {
-        summaryType = 'Fixed';
+        const distinctSources = new Set(activeEntries.map((e) => e.rule_source));
+        summaryType = distinctSources.size > 1 ? 'Mixed' : 'Fixed';
         summaryPercentage = null;
       } else {
         const distinctRates = new Set(activeEntries.map((e) => round2(e.configured_value)));
-        if (distinctRates.size === 1) {
+        const distinctSources = new Set(activeEntries.map((e) => e.rule_source));
+        if (distinctRates.size === 1 && distinctSources.size === 1) {
           summaryType = 'Percentage';
           summaryPercentage = round2(activeEntries[0].configured_value);
         } else {
@@ -433,10 +676,10 @@ async function calculateAndPersistOrderCommission(
       summaryType = 'Mixed';
       summaryPercentage = null;
     }
-  } else if (evaluatedFallbackType) {
-    summaryType = evaluatedFallbackType;
-    summaryPercentage = evaluatedFallbackType === 'Percentage' ? evaluatedFallbackPct : null;
-  } else if (staffCommissionPct !== null) {
+  } else if (evaluatedBusinessType) {
+    summaryType = evaluatedBusinessType;
+    summaryPercentage = evaluatedBusinessType === 'Percentage' ? evaluatedBusinessPct : null;
+  } else if (allowUserAndGroup && staffCommissionPct !== null) {
     summaryType = 'Percentage';
     summaryPercentage = staffCommissionPct;
   }
@@ -456,6 +699,7 @@ async function calculateAndPersistOrderCommission(
     order_id: numericOrderId,
     business_id: cleanBiz,
     user_id: resolvedUserId,
+    commission_mode: commissionMode,
     commission_type: summaryType,
     commission_percentage: summaryPercentage,
     commission_amount: totalCommissionAmount,
@@ -463,6 +707,9 @@ async function calculateAndPersistOrderCommission(
 }
 
 module.exports = {
+  parseCommissionEnabledFlag,
+  isCommissionEnabledInDb,
   calculateAndPersistOrderCommission,
   loadActiveRulesForBusiness,
+  resetTableExistsCache,
 };

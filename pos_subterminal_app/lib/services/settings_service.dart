@@ -57,6 +57,7 @@ class SettingsService {
   List<Map<String, dynamic>> _cachedPaymentMethods = const [];
   int? _cachedLanPrinterCount;
   DateTime? _cachedSyncedAt;
+  bool _cachedSalesCommissionEnabled = false;
   Future<Map<String, dynamic>>? _inFlightSync;
 
   double get taxPercentageSync => _cachedTaxPercentage;
@@ -71,6 +72,20 @@ class SettingsService {
   List<Map<String, dynamic>> get cachedPaymentMethods => _cachedPaymentMethods;
   int? get cachedLanPrinterCount => _cachedLanPrinterCount;
   DateTime? get cachedSyncedAt => _cachedSyncedAt;
+  bool get salesCommissionEnabledSync => _cachedSalesCommissionEnabled;
+
+  Future<bool> getSalesCommissionEnabled() async {
+    await ensureLoaded();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey('sales_commission_enabled')) {
+        _cachedSalesCommissionEnabled =
+            prefs.getBool('sales_commission_enabled') ?? false;
+        return _cachedSalesCommissionEnabled;
+      }
+    } catch (_) {}
+    return _cachedSalesCommissionEnabled;
+  }
 
   static double _round2(double value) =>
       (value * 100 + (value >= 0 ? 1e-9 : -1e-9)).roundToDouble() / 100.0;
@@ -143,6 +158,7 @@ class SettingsService {
     _cachedPaymentMethods = const [];
     _cachedLanPrinterCount = null;
     _cachedSyncedAt = null;
+    _cachedSalesCommissionEnabled = false;
     taxPercentageNotifier.value = _cachedTaxPercentage;
     taxesNotifier.value = _cachedTaxes;
     taxGroupsNotifier.value = _cachedTaxGroups;
@@ -221,6 +237,8 @@ class SettingsService {
 
       _cachedLanPrinterCount =
           prefs.getInt(AppConstants.prefSyncedLanPrinterCount);
+      _cachedSalesCommissionEnabled =
+          prefs.getBool('sales_commission_enabled') ?? false;
       final syncedAtStr = prefs.getString(AppConstants.prefSyncedSettingsAt);
       _cachedSyncedAt =
           syncedAtStr != null ? DateTime.tryParse(syncedAtStr) : null;
@@ -520,6 +538,7 @@ class SettingsService {
     double? pointsRedeemAmount;
     bool? customerCreditsEnabled;
     bool? customerPointsEnabled;
+    bool? salesCommissionEnabled;
     int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
@@ -632,6 +651,17 @@ class SettingsService {
               body['customer_points_enabled'] ??
                   settingsObj?['customer_points_enabled'],
               fallback: true,
+            );
+          }
+          if (body.containsKey('sales_commission_enabled') ||
+              body.containsKey('is_commission_enabled') ||
+              (settingsObj != null &&
+                  settingsObj.containsKey('sales_commission_enabled'))) {
+            salesCommissionEnabled = _parseBool(
+              body['sales_commission_enabled'] ??
+                  body['is_commission_enabled'] ??
+                  settingsObj?['sales_commission_enabled'],
+              fallback: false,
             );
           }
 
@@ -759,6 +789,17 @@ class SettingsService {
               final rawV = body['round_off_value'] ?? s['round_off_value'];
               final parsedV = rawV != null ? double.tryParse(rawV.toString()) : null;
               if (parsedV != null && parsedV > 0) roundOffValue = parsedV;
+            }
+            if (salesCommissionEnabled == null &&
+                (body.containsKey('sales_commission_enabled') ||
+                    body.containsKey('is_commission_enabled') ||
+                    s.containsKey('sales_commission_enabled'))) {
+              salesCommissionEnabled = _parseBool(
+                body['sales_commission_enabled'] ??
+                    body['is_commission_enabled'] ??
+                    s['sales_commission_enabled'],
+                fallback: false,
+              );
             }
           }
         } else {
@@ -1083,6 +1124,15 @@ class SettingsService {
         );
       } catch (_) {}
     }
+    if (salesCommissionEnabled != null) {
+      _cachedSalesCommissionEnabled = salesCommissionEnabled;
+      try {
+        await prefs?.setBool(
+          'sales_commission_enabled',
+          salesCommissionEnabled,
+        );
+      } catch (_) {}
+    }
 
     final persistedAny = tax != null ||
         syncedTaxes != null ||
@@ -1099,7 +1149,8 @@ class SettingsService {
         pointsMinOrderAmount != null ||
         pointsRedeemAmount != null ||
         customerCreditsEnabled != null ||
-        customerPointsEnabled != null;
+        customerPointsEnabled != null ||
+        salesCommissionEnabled != null;
 
     if (persistedAny) {
       _cachedSyncedAt = nowDt;

@@ -34,6 +34,7 @@
   var typeSelect = document.getElementById('cg-type');
   var valLabel = document.getElementById('cg-val-label');
   var valInput = document.getElementById('cg-val');
+  var minUnitsInput = document.getElementById('cg-min-units');
   var minInput = document.getElementById('cg-min');
   var statusSelect = document.getElementById('cg-status');
   var pickerHeading = document.getElementById('cg-picker-heading');
@@ -103,7 +104,7 @@
 
     tableHost.innerHTML =
       '<div class="table-wrap"><table><thead><tr>' +
-        '<th>Group Name</th><th>Scope</th><th>Commission</th><th>Min. Order</th>' +
+        '<th>Group Name</th><th>Scope</th><th>Commission</th><th>Min. Units</th><th>Min. Amount</th>' +
         '<th>Assigned Items</th><th>Status</th><th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
       filtered.map(function (g) {
@@ -123,7 +124,8 @@
             '<td><div class="cell-strong">' + escapeHtml(g.name) + '</div></td>' +
             '<td><span class="badge ' + (isProd ? 'badge-primary' : 'badge-inactive') + '">' + escapeHtml(g.target_type) + '</span></td>' +
             '<td><strong>' + commText + '</strong></td>' +
-            '<td>' + Number(g.minimum_order_amount || 0).toFixed(2) + '</td>' +
+            '<td>' + Number(g.minimum_units || 0) + '</td>' +
+            '<td>' + Number(g.minimum_amount != null ? g.minimum_amount : (g.minimum_order_amount || 0)).toFixed(2) + '</td>' +
             '<td>' + assignedText + '</td>' +
             '<td><span class="badge ' + (isActive ? 'badge-active' : 'badge-inactive') + '"><span class="dot"></span>' + escapeHtml(g.status) + '</span></td>' +
             '<td class="actions-col"><div class="row-actions">' +
@@ -217,6 +219,7 @@
     state.targetType = 'Product';
     targetSelect.value = 'Product';
     typeSelect.value = 'Percentage';
+    minUnitsInput.value = '0';
     minInput.value = '0';
     statusSelect.value = 'Active';
     state.selectedProductIds = new Set();
@@ -239,7 +242,8 @@
     targetSelect.value = state.targetType;
     typeSelect.value = g.commission_type || 'Percentage';
     valInput.value = String(g.commission_value != null ? g.commission_value : 0);
-    minInput.value = String(g.minimum_order_amount != null ? g.minimum_order_amount : 0);
+    minUnitsInput.value = String(g.minimum_units != null ? g.minimum_units : 0);
+    minInput.value = String(g.minimum_amount != null ? g.minimum_amount : (g.minimum_order_amount != null ? g.minimum_order_amount : 0));
     statusSelect.value = g.status || 'Active';
     state.selectedProductIds = new Set(Array.isArray(g.product_ids) ? g.product_ids : []);
     state.selectedCategoryIds = new Set(Array.isArray(g.category_ids) ? g.category_ids : []);
@@ -294,10 +298,15 @@
     var trimmedName = nameInput.value.trim();
     if (!trimmedName) return showModalError('Commission group name is required.');
 
+    var minUnitsRaw = String(minUnitsInput.value || '0').trim();
+    var minUnits = minUnitsRaw === '' ? 0 : Number(minUnitsRaw);
     var minAmt = parseFloat(minInput.value || '0');
     var val = parseFloat(valInput.value);
+    if (!isFinite(minUnits) || Math.floor(minUnits) !== minUnits || minUnits < 0) {
+      return showModalError('Minimum units must be a whole number of 0 or greater.');
+    }
     if (!isFinite(minAmt) || minAmt < 0) {
-      return showModalError('Minimum order amount must be 0 or greater.');
+      return showModalError('Minimum amount must be 0 or greater.');
     }
     if (!isFinite(val) || val < 0) {
       return showModalError('Please enter a valid commission amount/percentage.');
@@ -319,6 +328,8 @@
       name: trimmedName,
       target_type: state.targetType,
       commission_type: typeSelect.value,
+      minimum_units: minUnits,
+      minimum_amount: minAmt,
       minimum_order_amount: minAmt,
       commission_value: val,
       status: statusSelect.value || 'Active',

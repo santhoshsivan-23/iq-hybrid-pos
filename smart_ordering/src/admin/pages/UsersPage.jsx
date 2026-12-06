@@ -4,6 +4,7 @@ import {
   FiCalendar,
   FiCheckCircle,
   FiEdit2,
+  FiLayers,
   FiList,
   FiLock,
   FiMail,
@@ -23,10 +24,12 @@ import { AdminApi } from '../adminApi';
 import { AdminModal, AdminPagination, AdminSelect, formatDate, useAdminFeedback } from '../adminUi';
 import './UsersPage.css';
 
-export default function UsersPage({ user: currentUser }) {
+export default function UsersPage({ user: currentUser, businessId }) {
   const { toast, confirm } = useAdminFeedback();
 
   const [users, setUsers] = useState([]);
+  const [commissionGroups, setCommissionGroups] = useState([]);
+  const [groupSearch, setGroupSearch] = useState('');
   const [stats, setStats] = useState({ total: 0, active: 0, inactive: 0 });
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -43,10 +46,23 @@ export default function UsersPage({ user: currentUser }) {
     email: '',
     password: '',
     status: 'Active',
+    commission_mode: 'business',
     sales_commission_percentage: '',
+    commission_group_ids: [],
   });
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const bizQuery = businessId ? `?business_id=${encodeURIComponent(businessId)}` : '';
+
+  const loadGroups = async () => {
+    try {
+      const res = await AdminApi.get(`/api/sales-commission/groups${bizQuery}`);
+      setCommissionGroups(Array.isArray(res?.groups) ? res.groups : []);
+    } catch {
+      // Non-fatal if commission groups endpoint is empty/unavailable
+    }
+  };
 
   const load = async (targetPage = page, targetSearch = search) => {
     setLoading(true);
@@ -67,6 +83,11 @@ export default function UsersPage({ user: currentUser }) {
   };
 
   useEffect(() => {
+    loadGroups();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [businessId]);
+
+  useEffect(() => {
     const t = setTimeout(() => {
       load(page, search);
     }, 250);
@@ -77,12 +98,15 @@ export default function UsersPage({ user: currentUser }) {
   const openCreate = () => {
     setEditingId(null);
     setFormErr('');
+    setGroupSearch('');
     setForm({
       username: '',
       email: '',
       password: '',
       status: 'Active',
+      commission_mode: 'business',
       sales_commission_percentage: '',
+      commission_group_ids: [],
     });
     setModalOpen(true);
   };
@@ -90,25 +114,42 @@ export default function UsersPage({ user: currentUser }) {
   const openEdit = (u) => {
     setEditingId(u.id);
     setFormErr('');
+    setGroupSearch('');
+    const mode = u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'business');
     setForm({
       username: u.username || '',
       email: u.email || '',
       password: '',
       status: u.status || 'Active',
+      commission_mode: mode,
       sales_commission_percentage:
         u.sales_commission_percentage !== null && u.sales_commission_percentage !== undefined
           ? String(u.sales_commission_percentage)
           : '',
+      commission_group_ids: Array.isArray(u.commission_group_ids) ? u.commission_group_ids : [],
     });
     setModalOpen(true);
+  };
+
+  const toggleGroupSelection = (gid) => {
+    setForm((prev) => {
+      const exists = prev.commission_group_ids.includes(gid);
+      return {
+        ...prev,
+        commission_group_ids: exists
+          ? prev.commission_group_ids.filter((id) => id !== gid)
+          : [...prev.commission_group_ids, gid],
+      };
+    });
   };
 
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const allowsUserRules = form.commission_mode === 'user' || form.commission_mode === 'both';
     const rawPct = String(form.sales_commission_percentage ?? '').trim();
     let parsedPct = null;
-    if (rawPct !== '') {
+    if (allowsUserRules && rawPct !== '') {
       const n = Number(rawPct);
       if (!Number.isFinite(n) || n < 0 || n > 100) {
         return setFormErr('Sales Commission Percentage must be between 0 and 100.');
@@ -120,7 +161,9 @@ export default function UsersPage({ user: currentUser }) {
       username: form.username.trim(),
       email: form.email.trim(),
       status: form.status,
-      sales_commission_percentage: parsedPct,
+      commission_mode: form.commission_mode,
+      sales_commission_percentage: allowsUserRules ? parsedPct : null,
+      commission_group_ids: allowsUserRules ? form.commission_group_ids : [],
     };
     if (!body.username) return setFormErr('Username is required.');
     if (!body.email) return setFormErr('Email address is required.');
@@ -281,7 +324,7 @@ export default function UsersPage({ user: currentUser }) {
                   <th>Username</th>
                   <th>Email</th>
                   <th>Role</th>
-                  <th>Commission %</th>
+                  <th>Commission</th>
                   <th>Status</th>
                   <th>Created</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
@@ -326,13 +369,46 @@ export default function UsersPage({ user: currentUser }) {
                       </td>
 
                       <td>
-                        {u.sales_commission_percentage != null ? (
-                          <span className="adm-badge adm-badge-green">
-                            {Number(u.sales_commission_percentage).toFixed(2)}%
-                          </span>
-                        ) : (
-                          <span style={{ color: '#94a3b8' }}>—</span>
-                        )}
+                        {(() => {
+                          const mode = u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none');
+                          const groups = Array.isArray(u.commission_groups) ? u.commission_groups : [];
+                          const modeLabel =
+                            mode === 'both'
+                              ? 'Both'
+                              : mode === 'user'
+                                ? 'User'
+                                : mode === 'business'
+                                  ? 'Business'
+                                  : 'None';
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span
+                                  className={`adm-badge ${
+                                    mode === 'both' || mode === 'user'
+                                      ? 'adm-badge-green'
+                                      : mode === 'business'
+                                        ? 'adm-badge-amber'
+                                        : 'adm-badge-gray'
+                                  }`}
+                                >
+                                  {modeLabel}
+                                </span>
+                                {(mode === 'user' || mode === 'both') && u.sales_commission_percentage != null ? (
+                                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a' }}>
+                                    {Number(u.sales_commission_percentage).toFixed(2)}%
+                                  </span>
+                                ) : null}
+                              </div>
+                              {groups.length > 0 ? (
+                                <span style={{ fontSize: 11.5, color: '#475569' }}>
+                                  Groups: {groups.slice(0, 2).map((g) => g.name).join(', ')}
+                                  {groups.length > 2 ? ` +${groups.length - 2}` : ''}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td>
@@ -494,27 +570,137 @@ export default function UsersPage({ user: currentUser }) {
               />
             </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="usr-commission">
-                <FiPercent /> Sales Commission Percentage (Optional)
+            <div className="adm-field">
+              <label className="adm-label" htmlFor="usr-commission-mode">
+                <FiPercent /> Commission Type
               </label>
-              <input
-                id="usr-commission"
-                className="adm-input"
-                type="number"
-                min="0"
-                max="100"
-                step="0.01"
-                placeholder="Leave blank for no staff commission"
-                value={form.sales_commission_percentage}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, sales_commission_percentage: e.target.value }))
-                }
+              <AdminSelect
+                id="usr-commission-mode"
+                value={form.commission_mode}
+                onChange={(val) => setForm((p) => ({ ...p, commission_mode: val }))}
+                options={[
+                  { value: 'business', label: 'Business Commission — Business Sales Commission only' },
+                  { value: 'user', label: 'User Commission — User % & Commission Groups only' },
+                  { value: 'both', label: 'Both — User Commission + Business Sales Commission' },
+                  { value: 'none', label: 'None — No sales commission' },
+                ]}
               />
-              <span className="adm-hint">
-                Optional (0–100%). Leave blank to store NULL in the database.
-              </span>
             </div>
+
+            {form.commission_mode === 'user' || form.commission_mode === 'both' ? (
+              <>
+                <div className="adm-field">
+                  <label className="adm-label" htmlFor="usr-commission">
+                    <FiPercent /> Sales Commission Percentage (Optional)
+                  </label>
+                  <input
+                    id="usr-commission"
+                    className="adm-input"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    placeholder="Leave blank for NULL"
+                    value={form.sales_commission_percentage}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, sales_commission_percentage: e.target.value }))
+                    }
+                  />
+                  <span className="adm-hint">
+                    Applied to remaining items not claimed by Product or Category Commission Groups.
+                  </span>
+                </div>
+
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label">
+                    <FiLayers /> Commission Group ({form.commission_group_ids.length} selected)
+                  </label>
+                  <div
+                    style={{
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 10,
+                      background: '#ffffff',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div style={{ padding: 8, background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <input
+                        type="text"
+                        className="adm-input"
+                        style={{ height: 34, fontSize: 12.5 }}
+                        placeholder="Filter Commission Groups…"
+                        value={groupSearch}
+                        onChange={(e) => setGroupSearch(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ maxHeight: 180, overflowY: 'auto', padding: 6 }}>
+                      {commissionGroups
+                        .filter((g) => !groupSearch.trim() || (g.name || '').toLowerCase().includes(groupSearch.trim().toLowerCase()))
+                        .map((g) => {
+                          const checked = form.commission_group_ids.includes(g.id);
+                          const rateText =
+                            g.commission_type === 'Percentage'
+                              ? `${Number(g.commission_value || 0).toFixed(2)}%`
+                              : `${Number(g.commission_value || 0).toFixed(2)}/unit`;
+                          return (
+                            <label
+                              key={g.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                padding: '7px 8px',
+                                borderRadius: 6,
+                                cursor: 'pointer',
+                                background: checked ? '#eff6ff' : 'transparent',
+                                fontSize: 13,
+                              }}
+                            >
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleGroupSelection(g.id)}
+                                />
+                                <span style={{ fontWeight: checked ? 600 : 500, color: '#0f172a' }}>
+                                  {g.name}
+                                </span>
+                              </span>
+                              <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                                {g.target_type} · {rateText}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      {commissionGroups.length === 0 ? (
+                        <div style={{ padding: 12, textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
+                          No Commission Groups created yet.
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                  <span className="adm-hint">
+                    Only the selected Commission Groups will earn Product or Category commission for this user.
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: 12.5,
+                  color: '#475569',
+                }}
+              >
+                {form.commission_mode === 'business'
+                  ? 'This user receives Business Sales Commission Configuration only.'
+                  : 'Sales commission is disabled for this user.'}
+              </div>
+            )}
           </div>
         </form>
       </AdminModal>

@@ -145,6 +145,8 @@ class OrderService {
       final effectivePrimaryCode = effectiveCoupons != null
           ? effectiveCoupons.first.couponCode
           : couponCode;
+      final salesCommissionEnabled =
+          await SettingsService.instance.getSalesCommissionEnabled();
       final response = await client
           .post(
             uri,
@@ -185,6 +187,7 @@ class OrderService {
                 'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
               if (effectiveCoupons != null)
                 'coupons': effectiveCoupons.map((c) => c.toOrderJson()).toList(),
+              'sales_commission_enabled': salesCommissionEnabled,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -744,6 +747,8 @@ class OrderService {
           ? coupons.first.couponCode
           : couponCode;
       final effectiveRemoveCoupon = removeCoupon || (hasCouponsList && coupons.isEmpty);
+      final salesCommissionEnabled =
+          await SettingsService.instance.getSalesCommissionEnabled();
       final response = await client
           .put(
             uri,
@@ -775,6 +780,7 @@ class OrderService {
                 'customer_name': customerName.trim(),
               if (customerPhone != null && customerPhone.trim().isNotEmpty)
                 'customer_phone': customerPhone.trim(),
+              'sales_commission_enabled': salesCommissionEnabled,
             }),
           )
           .timeout(const Duration(seconds: 15));

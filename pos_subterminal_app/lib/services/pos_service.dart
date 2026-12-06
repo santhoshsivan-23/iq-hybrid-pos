@@ -764,6 +764,8 @@ class PosService {
 
     try {
       final resolvedBizId = await _resolveBusinessId(businessId);
+      final salesCommissionEnabled =
+          await SettingsService.instance.getSalesCommissionEnabled();
       final uri = _buildUri('/api/orders', businessId: resolvedBizId);
       final response = await client
           .post(
@@ -808,6 +810,7 @@ class PosService {
               'table_name': tableName,
               'customer_name': customerName,
               'payment_method': paymentMethod,
+              'sales_commission_enabled': salesCommissionEnabled,
             }),
           )
           .timeout(const Duration(seconds: 20));

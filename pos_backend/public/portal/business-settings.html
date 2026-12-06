@@ -372,6 +372,9 @@
         <button class="settings-tab" data-tab="points">
           <span>Customer Points</span>
         </button>
+        <button class="settings-tab" data-tab="commission">
+          <span>Commission Configuration</span>
+        </button>
       </div>
 
       <!-- ══════════════════════════════════════════════════════ -->
@@ -716,6 +719,89 @@
             <div style="margin-top:24px;">
               <button class="btn btn-primary" id="btn-save-points">
                 Save Points Settings
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══════════════════════════════════════════════════════ -->
+      <!-- TAB 5: COMMISSION CONFIGURATION                        -->
+      <!-- ══════════════════════════════════════════════════════ -->
+      <div class="tab-content" id="tab-pane-commission">
+        <div class="card">
+          <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+            <div>
+              <span class="card-title">Commission Configuration</span>
+              <div style="font-size:12px;color:var(--text-med);margin-top:2px;">
+                Enable or disable Business Sales Commission. POS syncs this flag at startup and skips all commission queries when OFF.
+              </div>
+            </div>
+            <span id="comm-enabled-badge" class="badge badge-inactive">Disabled (OFF)</span>
+          </div>
+          <div style="padding:20px;">
+            <div class="alert alert-danger" id="comm-form-error" style="display:none;margin-bottom:16px;"></div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px;border:1px solid var(--border);border-radius:10px;background:#f8fafc;margin-bottom:18px;">
+              <div>
+                <div style="font-weight:700;font-size:14.5px;color:var(--text);">Enable Business Sales Commission</div>
+                <div id="comm-enabled-hint" style="font-size:12.5px;color:var(--text-med);margin-top:2px;">
+                  OFF — POS saves OFF locally at startup and omits all commission queries on checkout.
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <label class="toggle-switch">
+                  <input type="checkbox" id="comm-enabled-toggle" />
+                  <span class="slider"></span>
+                </label>
+                <span id="comm-enabled-label" style="font-weight:600;font-size:13.5px;">OFF</span>
+              </div>
+            </div>
+
+            <div id="comm-rule-section" style="display:none;">
+              <h4 style="margin:0 0 12px 0;font-size:14px;color:var(--text);">Business Sales Commission Configuration</h4>
+              <div class="form-group">
+                <label for="comm-type">Commission Type</label>
+                <select id="comm-type" class="form-control">
+                  <option value="None">None — Use Group / User commission only</option>
+                  <option value="Fixed">Fixed Commission (Flat amount per qualifying order)</option>
+                  <option value="Percentage">Percentage Commission (% on order total)</option>
+                </select>
+              </div>
+
+              <div id="comm-threshold-wrap" style="display:none;">
+                <div class="form-group">
+                  <label for="comm-min-amt">Minimum Order Amount</label>
+                  <input type="number" id="comm-min-amt" class="form-control" min="0" step="0.01" value="0" />
+                </div>
+
+                <div class="form-group" id="comm-fixed-wrap" style="display:none;">
+                  <label for="comm-fixed-amt">Fixed Commission Amount</label>
+                  <input type="number" id="comm-fixed-amt" class="form-control" min="0" step="0.01" value="0" />
+                </div>
+
+                <div class="form-group" id="comm-pct-wrap" style="display:none;">
+                  <label for="comm-pct">Commission Percentage (%)</label>
+                  <input type="number" id="comm-pct" class="form-control" min="0" max="100" step="0.01" value="0" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="comm-status">Status</label>
+                <select id="comm-status" class="form-control">
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:20px;">
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <a href="commission-groups.html" class="btn btn-secondary" style="text-decoration:none;">Commission Groups</a>
+                <a href="users.html" class="btn btn-secondary" style="text-decoration:none;">Users Commission</a>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-save-commission">
+                Save Commission Configuration
               </button>
             </div>
           </div>

@@ -89,7 +89,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
-      if (p === 'tax' || p === 'payments' || p === 'roundoff' || p === 'points') return p;
+      if (p === 'tax' || p === 'payments' || p === 'roundoff' || p === 'points' || p === 'commission') return p;
     } catch {
       // ignore
     }
@@ -150,6 +150,16 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const [pointsRedeemAmount, setPointsRedeemAmount] = useState('1.00');
   const [pointsFormErr, setPointsFormErr] = useState('');
   const [savingPoints, setSavingPoints] = useState(false);
+
+  // Commission Configuration state (Master toggle + Business Sales Commission)
+  const [commEnabled, setCommEnabled] = useState(false);
+  const [commType, setCommType] = useState('None');
+  const [commMinOrder, setCommMinOrder] = useState('0');
+  const [commFixedAmt, setCommFixedAmt] = useState('0');
+  const [commPct, setCommPct] = useState('0');
+  const [commStatus, setCommStatus] = useState('Active');
+  const [commFormErr, setCommFormErr] = useState('');
+  const [savingComm, setSavingComm] = useState(false);
 
   const bizQuery = businessId ? `?business_id=${encodeURIComponent(businessId)}` : '';
 
@@ -231,6 +241,21 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     }
   };
 
+  const fetchCommissionConfig = async () => {
+    try {
+      const res = await AdminApi.get(`/api/sales-commission/config${bizQuery}`);
+      const c = res?.config || {};
+      setCommEnabled(Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
+      setCommType(c.commission_type || 'None');
+      setCommMinOrder(String(c.minimum_order_amount ?? 0));
+      setCommFixedAmt(String(c.fixed_commission_amount ?? 0));
+      setCommPct(String(c.commission_percentage ?? 0));
+      setCommStatus(c.status || 'Active');
+    } catch {
+      // ignore if schema not initialized yet
+    }
+  };
+
   const loadAllSettings = async () => {
     try {
       const data = await AdminApi.get(`/api/settings${bizQuery}`);
@@ -256,6 +281,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     }
     fetchMultiTaxData();
     loadPaymentMethods();
+    fetchCommissionConfig();
   };
 
   useEffect(() => {
@@ -645,6 +671,61 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     }
   };
 
+  // Save Business Commission Toggle & Business Sales Commission Configuration
+  const handleSaveCommission = async (e) => {
+    e?.preventDefault();
+    setCommFormErr('');
+
+    if (!commEnabled) {
+      setSavingComm(true);
+      try {
+        await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
+          business_id: businessId,
+          is_commission_enabled: false,
+        });
+        toast('Business sales commission turned OFF.', 'success');
+        await fetchCommissionConfig();
+      } catch (err) {
+        setCommFormErr(err.message || 'Failed to save Commission Configuration.');
+      } finally {
+        setSavingComm(false);
+      }
+      return;
+    }
+
+    const minVal = parseFloat(commMinOrder || '0');
+    const fixedVal = parseFloat(commFixedAmt || '0');
+    const pctVal = parseFloat(commPct || '0');
+    if (!Number.isFinite(minVal) || minVal < 0) {
+      return setCommFormErr('Minimum Order Amount must be 0 or greater.');
+    }
+    if (commType === 'Fixed' && (!Number.isFinite(fixedVal) || fixedVal < 0)) {
+      return setCommFormErr('Fixed Commission Amount must be 0 or greater.');
+    }
+    if (commType === 'Percentage' && (!Number.isFinite(pctVal) || pctVal < 0 || pctVal > 100)) {
+      return setCommFormErr('Commission Percentage must be between 0 and 100.');
+    }
+
+    setSavingComm(true);
+    try {
+      await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
+        business_id: businessId,
+        is_commission_enabled: true,
+        commission_type: commType,
+        minimum_order_amount: minVal,
+        fixed_commission_amount: commType === 'Fixed' ? fixedVal : 0,
+        commission_percentage: commType === 'Percentage' ? pctVal : 0,
+        status: commStatus,
+      });
+      toast('Commission configuration saved successfully.', 'success');
+      await fetchCommissionConfig();
+    } catch (err) {
+      setCommFormErr(err.message || 'Failed to save Commission Configuration.');
+    } finally {
+      setSavingComm(false);
+    }
+  };
+
   const enabledPayments = paymentMethods.filter((m) => Number(m.is_enabled) === 1);
   const posEnabledCount = enabledPayments.filter((m) => {
     const ch = normalizeAvailableIn(m.available_in);
@@ -723,6 +804,14 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
         >
           <FiAward />
           <span>Customer Points</span>
+        </button>
+        <button
+          type="button"
+          className={`bs-tab ${activeTab === 'commission' ? 'active' : ''}`}
+          onClick={() => handleSwitchTab('commission')}
+        >
+          <FiPercent />
+          <span>Commission Configuration</span>
         </button>
       </nav>
 
@@ -1572,6 +1661,192 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
               >
                 <FiSave />
                 <span>{savingPoints ? 'Saving…' : 'Save Points Settings'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* TAB 5: COMMISSION CONFIGURATION */}
+      {activeTab === 'commission' && (
+        <section className="bs-card">
+          <div className="bs-card-header">
+            <div className="bs-card-title">
+              <div className="bs-section-icon">
+                <FiPercent />
+              </div>
+              <div>
+                <h2>Commission Configuration</h2>
+                <p>Enable or disable Business Sales Commission. POS syncs this flag at startup and skips all commission queries when OFF.</p>
+              </div>
+            </div>
+            <span className={`adm-badge ${commEnabled ? 'adm-badge-green' : 'adm-badge-gray'}`}>
+              <span className="adm-status-dot" />
+              {commEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}
+            </span>
+          </div>
+
+          <form className="bs-gst-content" onSubmit={handleSaveCommission}>
+            {commFormErr ? (
+              <div className="adm-alert-error" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <FiAlertCircle style={{ flexShrink: 0, fontSize: 16 }} />
+                <span>{commFormErr}</span>
+              </div>
+            ) : null}
+
+            <div
+              className="bs-ro-toggle-row"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 16,
+                padding: '16px 18px',
+                borderRadius: 12,
+                border: '1px solid #e2e8f0',
+                background: commEnabled ? '#f0fdf4' : '#f8fafc',
+                marginBottom: 18,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14.5, color: '#0f172a' }}>
+                  Enable Business Sales Commission
+                </div>
+                <div style={{ fontSize: 12.5, color: '#475569', marginTop: 2 }}>
+                  {commEnabled
+                    ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
+                    : 'OFF — POS stores OFF locally at app startup and omits all commission queries on checkout.'}
+                </div>
+              </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  id="bs-comm-enabled"
+                  type="checkbox"
+                  checked={commEnabled}
+                  onChange={(e) => setCommEnabled(e.target.checked)}
+                  style={{ width: 18, height: 18 }}
+                />
+                <span>{commEnabled ? 'ON' : 'OFF'}</span>
+              </label>
+            </div>
+
+            {commEnabled ? (
+              <div className="adm-modal-section" style={{ marginBottom: 18 }}>
+                <div className="adm-modal-section-title">
+                  <FiPercent /> Business Sales Commission Configuration
+                </div>
+
+                <div className="adm-field">
+                  <label className="adm-label" htmlFor="bs-comm-type">
+                    Commission Type
+                  </label>
+                  <AdminSelect
+                    id="bs-comm-type"
+                    value={commType}
+                    onChange={setCommType}
+                    options={[
+                      { value: 'None', label: 'None — Use Group / User commission only' },
+                      { value: 'Fixed', label: 'Fixed Commission (Flat amount per qualifying order)' },
+                      { value: 'Percentage', label: 'Percentage Commission (% on order total)' },
+                    ]}
+                  />
+                </div>
+
+                {commType !== 'None' ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+                    <div className="adm-field">
+                      <label className="adm-label" htmlFor="bs-comm-min">
+                        Minimum Order Amount
+                      </label>
+                      <input
+                        id="bs-comm-min"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="adm-input"
+                        value={commMinOrder}
+                        onChange={(e) => setCommMinOrder(e.target.value)}
+                      />
+                    </div>
+
+                    {commType === 'Fixed' ? (
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="bs-comm-fixed">
+                          Fixed Commission Amount
+                        </label>
+                        <input
+                          id="bs-comm-fixed"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className="adm-input"
+                          value={commFixedAmt}
+                          onChange={(e) => setCommFixedAmt(e.target.value)}
+                        />
+                      </div>
+                    ) : (
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="bs-comm-pct">
+                          Commission Percentage (%)
+                        </label>
+                        <input
+                          id="bs-comm-pct"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          className="adm-input"
+                          value={commPct}
+                          onChange={(e) => setCommPct(e.target.value)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label" htmlFor="bs-comm-status">
+                    Status
+                  </label>
+                  <AdminSelect
+                    id="bs-comm-status"
+                    value={commStatus}
+                    onChange={setCommStatus}
+                    options={[
+                      { value: 'Active', label: 'Active' },
+                      { value: 'Inactive', label: 'Inactive' },
+                    ]}
+                  />
+                </div>
+              </div>
+            ) : null}
+
+            <div className="bs-pts-footer" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                {onNavigate ? (
+                  <>
+                    <button
+                      type="button"
+                      className="adm-btn adm-btn-secondary"
+                      onClick={() => onNavigate('commission-groups')}
+                    >
+                      <FiLayers />
+                      <span>Commission Groups</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="adm-btn adm-btn-secondary"
+                      onClick={() => onNavigate('users')}
+                    >
+                      <FiUsers />
+                      <span>Users Commission</span>
+                    </button>
+                  </>
+                ) : null}
+              </div>
+              <button type="submit" className="adm-btn adm-btn-primary" disabled={savingComm}>
+                <FiSave />
+                <span>{savingComm ? 'Saving…' : 'Save Commission Configuration'}</span>
               </button>
             </div>
           </form>

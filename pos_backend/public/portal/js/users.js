@@ -26,6 +26,8 @@
   };
 
   var users = [];
+  var availableGroups = [];
+  var selectedGroupIds = new Set();
   var editingId = null;
 
   var tableHost = document.getElementById('table-host');
@@ -34,6 +36,12 @@
   var modalAlert = document.getElementById('modal-alert');
   var passwordInput = document.getElementById('password');
   var passwordHint = document.getElementById('password-hint');
+  var commissionModeSelect = document.getElementById('commission_mode');
+  var userCommWrap = document.getElementById('user-commission-wrap');
+  var commModeNote = document.getElementById('commission-mode-note');
+  var groupsHeading = document.getElementById('commission-groups-heading');
+  var groupsSearchInput = document.getElementById('commission-groups-search');
+  var groupsListEl = document.getElementById('commission-groups-list');
   var saveBtn = document.getElementById('modal-save');
   var searchDebounce = null;
 
@@ -71,6 +79,20 @@
     var toggleLabel = user.status === 'Active' ? 'Deactivate' : 'Activate';
     var disabled = locked ? ' disabled title="' + lockReason + '"' : '';
 
+    var mode = user.commission_mode || (user.sales_commission_percentage != null ? 'user' : 'none');
+    var modeBadgeClass = mode === 'both' || mode === 'user' ? 'badge-active' : (mode === 'business' ? 'badge-primary' : 'badge-inactive');
+    var modeLabel = mode === 'both' ? 'Both' : (mode === 'user' ? 'User' : (mode === 'business' ? 'Business' : 'None'));
+    var pctHtml = (mode === 'user' || mode === 'both') && user.sales_commission_percentage != null
+      ? ' <strong>' + Number(user.sales_commission_percentage).toFixed(2) + '%</strong>'
+      : '';
+    var uGroups = Array.isArray(user.commission_groups) ? user.commission_groups : [];
+    var groupsHtml = uGroups.length > 0
+      ? '<div class="cell-sub">Groups: ' +
+          uGroups.slice(0, 2).map(function (g) { return escapeHtml(g.name); }).join(', ') +
+          (uGroups.length > 2 ? ' +' + (uGroups.length - 2) : '') +
+        '</div>'
+      : '';
+
     return (
       '<tr>' +
         '<td>' +
@@ -79,7 +101,7 @@
         '</td>' +
         '<td>' + escapeHtml(user.email) + '</td>' +
         '<td>' + roleBadge(user.role) + '</td>' +
-        '<td>' + (user.sales_commission_percentage != null ? Number(user.sales_commission_percentage).toFixed(2) + '%' : '—') + '</td>' +
+        '<td><span class="badge ' + modeBadgeClass + '">' + modeLabel + '</span>' + pctHtml + groupsHtml + '</td>' +
         '<td>' + statusBadge(user.status) + '</td>' +
         '<td>' + formatDate(user.created_at) + '</td>' +
         '<td class="actions-col"><div class="row-actions">' +
@@ -116,7 +138,7 @@
     tableHost.innerHTML =
       '<div class="table-wrap"><table>' +
         '<thead><tr>' +
-          '<th>Username</th><th>Email</th><th>Role</th><th>Commission %</th>' +
+          '<th>Username</th><th>Email</th><th>Role</th><th>Commission</th>' +
           '<th>Status</th><th>Created</th><th class="actions-col">Actions</th>' +
         '</tr></thead>' +
         '<tbody>' + users.map(renderRow).join('') + '</tbody>' +
@@ -179,6 +201,64 @@
 
   // ── Data ──────────────────────────────────────────────
 
+  function loadGroups() {
+    return Api.get('/api/sales-commission/groups')
+      .then(function (payload) {
+        availableGroups = (payload && payload.groups) || [];
+      })
+      .catch(function () {
+        availableGroups = [];
+      });
+  }
+
+  function renderCommissionGroupsPicker() {
+    groupsHeading.textContent = 'Commission Group (' + selectedGroupIds.size + ' selected)';
+    var q = (groupsSearchInput.value || '').trim().toLowerCase();
+    var filtered = !q
+      ? availableGroups
+      : availableGroups.filter(function (g) {
+          return (g.name || '').toLowerCase().indexOf(q) !== -1;
+        });
+
+    if (filtered.length === 0) {
+      groupsListEl.innerHTML =
+        '<div style="padding:12px;text-align:center;color:var(--text-med);font-size:12.5px;">' +
+          'No Commission Groups available.' +
+        '</div>';
+      return;
+    }
+
+    groupsListEl.innerHTML = filtered.map(function (g) {
+      var checked = selectedGroupIds.has(g.id);
+      var rateText = g.commission_type === 'Percentage'
+        ? Number(g.commission_value || 0).toFixed(2) + '%'
+        : Number(g.commission_value || 0).toFixed(2) + '/unit';
+      return (
+        '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:13px;background:' + (checked ? '#eff6ff' : 'transparent') + ';">' +
+          '<span style="display:flex;align-items:center;gap:8px;">' +
+            '<input type="checkbox" data-gid="' + g.id + '"' + (checked ? ' checked' : '') + ' />' +
+            '<span style="font-weight:' + (checked ? '600' : '500') + ';color:var(--text);">' + escapeHtml(g.name) + '</span>' +
+          '</span>' +
+          '<span style="font-size:11.5px;color:var(--text-med);">' + escapeHtml(g.target_type) + ' · ' + rateText + '</span>' +
+        '</label>'
+      );
+    }).join('');
+  }
+
+  function syncCommissionUI() {
+    var mode = commissionModeSelect.value || 'business';
+    var allowsUser = mode === 'user' || mode === 'both';
+    userCommWrap.style.display = allowsUser ? 'block' : 'none';
+    commModeNote.style.display = allowsUser ? 'none' : 'block';
+    if (!allowsUser) {
+      commModeNote.textContent = mode === 'business'
+        ? 'This user receives Business Sales Commission Configuration only.'
+        : 'Sales commission is disabled for this user.';
+    } else {
+      renderCommissionGroupsPicker();
+    }
+  }
+
   function load() {
     tableHost.innerHTML = '<div class="state"><div class="spinner"></div><p>Loading users…</p></div>';
     paginationHost.innerHTML = '';
@@ -221,7 +301,11 @@
     passwordHint.textContent =
       'Minimum 8 characters, with at least one letter and one number.';
     document.getElementById('status').value = 'Active';
+    commissionModeSelect.value = 'business';
     document.getElementById('sales_commission_percentage').value = '';
+    selectedGroupIds = new Set();
+    groupsSearchInput.value = '';
+    syncCommissionUI();
     Portal.openModal('user-modal');
     document.getElementById('username').focus();
   }
@@ -237,8 +321,12 @@
     passwordHint.textContent =
       'Leave blank to keep the current password, or type a new one to reset it.';
     document.getElementById('status').value = user.status;
+    commissionModeSelect.value = user.commission_mode || (user.sales_commission_percentage != null ? 'user' : 'business');
     document.getElementById('sales_commission_percentage').value =
       user.sales_commission_percentage != null ? String(user.sales_commission_percentage) : '';
+    selectedGroupIds = new Set(Array.isArray(user.commission_group_ids) ? user.commission_group_ids : []);
+    groupsSearchInput.value = '';
+    syncCommissionUI();
     Portal.openModal('user-modal');
     document.getElementById('username').focus();
   }
@@ -248,9 +336,11 @@
     clearModalAlert();
 
     var password = passwordInput.value;
+    var mode = commissionModeSelect.value || 'business';
+    var allowsUserRules = mode === 'user' || mode === 'both';
     var rawCommission = document.getElementById('sales_commission_percentage').value.trim();
     var parsedCommission = null;
-    if (rawCommission !== '') {
+    if (allowsUserRules && rawCommission !== '') {
       var numComm = Number(rawCommission);
       if (!Number.isFinite(numComm) || numComm < 0 || numComm > 100) {
         return showModalError('Sales commission percentage must be between 0 and 100.');
@@ -262,7 +352,9 @@
       username: document.getElementById('username').value.trim(),
       email: document.getElementById('email').value.trim(),
       status: document.getElementById('status').value,
-      sales_commission_percentage: parsedCommission,
+      commission_mode: mode,
+      sales_commission_percentage: allowsUserRules ? parsedCommission : null,
+      commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
     };
 
     if (!body.username) return showModalError('Username is required.');
@@ -381,7 +473,17 @@
       load();
     }, 300);
   });
+  commissionModeSelect.addEventListener('change', syncCommissionUI);
+  groupsSearchInput.addEventListener('input', renderCommissionGroupsPicker);
+  groupsListEl.addEventListener('change', function (event) {
+    var gid = parseInt(event.target.getAttribute('data-gid'), 10);
+    if (isNaN(gid)) return;
+    if (event.target.checked) selectedGroupIds.add(gid);
+    else selectedGroupIds.delete(gid);
+    renderCommissionGroupsPicker();
+  });
   Portal.bindModalDismiss('user-modal');
 
+  loadGroups();
   load();
 })();

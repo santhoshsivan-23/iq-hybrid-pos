@@ -4,6 +4,7 @@ import {
   FiDollarSign,
   FiLayers,
   FiPercent,
+  FiPower,
   FiSave,
   FiSliders,
 } from 'react-icons/fi';
@@ -14,6 +15,7 @@ import './CustomersPage.css';
 export default function SalesCommissionPage({ businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
 
+  const [isCommissionEnabled, setIsCommissionEnabled] = useState(false);
   const [commissionType, setCommissionType] = useState('None');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
   const [fixedAmount, setFixedAmount] = useState('0');
@@ -29,13 +31,14 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
     try {
       const res = await AdminApi.get(`/api/sales-commission/config${bizQuery}`);
       const c = res?.config || {};
+      setIsCommissionEnabled(Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
       setCommissionType(c.commission_type || 'None');
       setMinOrderAmount(String(c.minimum_order_amount ?? 0));
       setFixedAmount(String(c.fixed_commission_amount ?? 0));
       setPercentage(String(c.commission_percentage ?? 0));
       setStatus(c.status || 'Active');
     } catch (err) {
-      toast(err.message || 'Failed to load sales commission configuration.', 'error');
+      toast(err.message || 'Failed to load Business Sales Commission Configuration.', 'error');
     } finally {
       setLoading(false);
     }
@@ -48,6 +51,24 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
 
   const handleSave = async (e) => {
     e?.preventDefault();
+
+    if (!isCommissionEnabled) {
+      setSaving(true);
+      try {
+        await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
+          business_id: businessId,
+          is_commission_enabled: false,
+        });
+        toast('Sales commission turned OFF for this business.', 'success');
+        await loadConfig();
+      } catch (err) {
+        toast(err.message || 'Failed to save commission setting.', 'error');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const minVal = parseFloat(minOrderAmount || '0');
     const fixedVal = parseFloat(fixedAmount || '0');
     const pctVal = parseFloat(percentage || '0');
@@ -66,13 +87,14 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
     try {
       await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
         business_id: businessId,
+        is_commission_enabled: true,
         commission_type: commissionType,
         minimum_order_amount: minVal,
         fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
         commission_percentage: commissionType === 'Percentage' ? pctVal : 0,
         status,
       });
-      toast('Sales commission configuration saved.', 'success');
+      toast('Business Sales Commission Configuration saved.', 'success');
       await loadConfig();
     } catch (err) {
       toast(err.message || 'Failed to save commission settings.', 'error');
@@ -89,126 +111,169 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
             <FiPercent />
           </div>
           <div>
-            <h1>Sales Commission Configuration</h1>
-            <p>Configure default Fixed or Percentage commission rules with minimum order thresholds.</p>
+            <h1>Business Sales Commission Configuration</h1>
+            <p>Master switch &amp; business-standard Fixed or Percentage commission rule across completed orders.</p>
           </div>
         </div>
         {onNavigate ? (
-          <button
-            type="button"
-            className="adm-btn adm-btn-secondary"
-            onClick={() => onNavigate('commission-groups')}
-          >
-            <FiLayers />
-            <span>Manage Commission Groups</span>
-          </button>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => onNavigate('commission-groups')}
+            >
+              <FiLayers />
+              <span>Manage Commission Groups</span>
+            </button>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => onNavigate('users')}
+            >
+              <span>Manage Users</span>
+            </button>
+          </div>
         ) : null}
       </header>
 
       <section className="usr-main-card" style={{ padding: 24 }}>
         {loading ? (
           <div style={{ padding: 36, textAlign: 'center', color: '#64748b' }}>
-            Loading commission configuration…
+            Loading Business Sales Commission Configuration…
           </div>
         ) : (
           <form onSubmit={handleSave}>
-            <div className="adm-modal-section">
-              <div className="adm-modal-section-title">
-                <FiSliders /> Order-Level Commission Rule
+            <div
+              className="adm-modal-section"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 16,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <div className="adm-modal-section-title" style={{ marginBottom: 4 }}>
+                  <FiPower /> Enable Business Sales Commission
+                </div>
+                <div style={{ fontSize: 13, color: '#64748b' }}>
+                  {isCommissionEnabled
+                    ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
+                    : 'OFF — POS skips all sales commission queries on completed orders.'}
+                </div>
               </div>
-
-              <div className="adm-field">
-                <label className="adm-label" htmlFor="sc-type">
-                  <FiSliders /> Commission Type
-                </label>
-                <AdminSelect
-                  id="sc-type"
-                  value={commissionType}
-                  onChange={setCommissionType}
-                  options={[
-                    { value: 'None', label: 'None — No global fallback rule' },
-                    { value: 'Fixed', label: 'Fixed Commission (Flat amount per qualifying order)' },
-                    { value: 'Percentage', label: 'Percentage Commission (% on eligible amount)' },
-                  ]}
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  id="sc-master-enabled"
+                  type="checkbox"
+                  checked={isCommissionEnabled}
+                  onChange={(e) => setIsCommissionEnabled(e.target.checked)}
+                  style={{ width: 18, height: 18 }}
                 />
-              </div>
+                <span>{isCommissionEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}</span>
+              </label>
+            </div>
 
-              {commissionType !== 'None' ? (
-                <>
-                  <div className="adm-field">
-                    <label className="adm-label" htmlFor="sc-min-amt">
-                      <FiDollarSign /> Minimum Order Amount
-                    </label>
-                    <input
-                      id="sc-min-amt"
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="adm-input"
-                      value={minOrderAmount}
-                      onChange={(e) => setMinOrderAmount(e.target.value)}
-                      placeholder="0.00"
-                    />
-                    <span className="adm-hint">
-                      If a completed order total is below this amount, saved commission for this rule is 0.
-                    </span>
-                  </div>
+            {isCommissionEnabled ? (
+              <div className="adm-modal-section">
+                <div className="adm-modal-section-title">
+                  <FiSliders /> Business-Standard Commission Rule
+                </div>
 
-                  {commissionType === 'Fixed' ? (
+                <div className="adm-field">
+                  <label className="adm-label" htmlFor="sc-type">
+                    <FiSliders /> Commission Type
+                  </label>
+                  <AdminSelect
+                    id="sc-type"
+                    value={commissionType}
+                    onChange={setCommissionType}
+                    options={[
+                      { value: 'None', label: 'None — No business-standard commission' },
+                      { value: 'Fixed', label: 'Fixed Commission (Flat amount per qualifying order)' },
+                      { value: 'Percentage', label: 'Percentage Commission (% on order total)' },
+                    ]}
+                  />
+                </div>
+
+                {commissionType !== 'None' ? (
+                  <>
                     <div className="adm-field">
-                      <label className="adm-label" htmlFor="sc-fixed-amt">
-                        <FiDollarSign /> Fixed Commission Amount
+                      <label className="adm-label" htmlFor="sc-min-amt">
+                        <FiDollarSign /> Minimum Order Amount
                       </label>
                       <input
-                        id="sc-fixed-amt"
+                        id="sc-min-amt"
                         type="number"
                         min="0"
                         step="0.01"
                         className="adm-input"
-                        value={fixedAmount}
-                        onChange={(e) => setFixedAmount(e.target.value)}
+                        value={minOrderAmount}
+                        onChange={(e) => setMinOrderAmount(e.target.value)}
                         placeholder="0.00"
                       />
                       <span className="adm-hint">
-                        Applied once per completed order that meets the minimum order amount.
+                        If a completed order total is below this amount, Business Commission saved is 0.
                       </span>
                     </div>
-                  ) : (
-                    <div className="adm-field">
-                      <label className="adm-label" htmlFor="sc-pct">
-                        <FiPercent /> Commission Percentage (%)
-                      </label>
-                      <input
-                        id="sc-pct"
-                        type="number"
-                        min="0"
-                        max="100"
-                        step="0.01"
-                        className="adm-input"
-                        value={percentage}
-                        onChange={(e) => setPercentage(e.target.value)}
-                        placeholder="0.00"
-                      />
-                    </div>
-                  )}
-                </>
-              ) : null}
 
-              <div className="adm-field" style={{ marginBottom: 0 }}>
-                <label className="adm-label" htmlFor="sc-status">
-                  <FiCheckCircle /> Status
-                </label>
-                <AdminSelect
-                  id="sc-status"
-                  value={status}
-                  onChange={setStatus}
-                  options={[
-                    { value: 'Active', label: 'Active' },
-                    { value: 'Inactive', label: 'Inactive' },
-                  ]}
-                />
+                    {commissionType === 'Fixed' ? (
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="sc-fixed-amt">
+                          <FiDollarSign /> Fixed Commission Amount
+                        </label>
+                        <input
+                          id="sc-fixed-amt"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className="adm-input"
+                          value={fixedAmount}
+                          onChange={(e) => setFixedAmount(e.target.value)}
+                          placeholder="0.00"
+                        />
+                        <span className="adm-hint">
+                          Applied once per completed order that reaches Minimum Order Amount.
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="adm-field">
+                        <label className="adm-label" htmlFor="sc-pct">
+                          <FiPercent /> Commission Percentage (%)
+                        </label>
+                        <input
+                          id="sc-pct"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          className="adm-input"
+                          value={percentage}
+                          onChange={(e) => setPercentage(e.target.value)}
+                          placeholder="0.00"
+                        />
+                      </div>
+                    )}
+                  </>
+                ) : null}
+
+                <div className="adm-field" style={{ marginBottom: 0 }}>
+                  <label className="adm-label" htmlFor="sc-status">
+                    <FiCheckCircle /> Status
+                  </label>
+                  <AdminSelect
+                    id="sc-status"
+                    value={status}
+                    onChange={setStatus}
+                    options={[
+                      { value: 'Active', label: 'Active' },
+                      { value: 'Inactive', label: 'Inactive' },
+                    ]}
+                  />
+                </div>
               </div>
-            </div>
+            ) : null}
 
             <div
               style={{
@@ -219,9 +284,16 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
                 fontSize: 13,
                 color: '#475569',
                 marginBottom: 20,
+                lineHeight: 1.5,
               }}
             >
-              <strong>Calculation Priority:</strong> Product-based Commission Group &rarr; Category-based Commission Group &rarr; Staff Commission % (from Users) &rarr; Global Rule above (if Active) &rarr; ₹0.00. Historical completed orders and refunded orders never get recalculated.
+              <strong>Three Independent Commission Types:</strong>
+              <br />
+              1. <strong>Commission Groups:</strong> Evaluated for groups assigned to the user — Product Groups first (Minimum Units &amp; Minimum Amount), then Category Groups on remaining eligible items only.
+              <br />
+              2. <strong>User Commission %:</strong> Applied on remaining items not covered by Product or Category groups (when user mode is <em>User</em> or <em>Both</em>).
+              <br />
+              3. <strong>Business Sales Commission Configuration:</strong> Always applied independently when enabled, Active, and user mode is <em>Business</em> or <em>Both</em>. Completed &amp; refunded historical orders are never recalculated.
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

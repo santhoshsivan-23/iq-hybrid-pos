@@ -1,4 +1,8 @@
 const db = require('../config/db');
+const {
+  parseCommissionEnabledFlag,
+  isCommissionEnabledInDb,
+} = require('../services/commissionService');
 
 const round2 = (n) =>
   Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -50,7 +54,7 @@ async function getConfig(req, res) {
   try {
     const businessId = req.businessId;
     const [rows] = await db.execute(
-      `SELECT id, business_id, commission_type, minimum_order_amount,
+      `SELECT id, business_id, is_commission_enabled, commission_type, minimum_order_amount,
               fixed_commission_amount, commission_percentage, status, updated_at
          FROM sales_commission_configs
         WHERE business_id = ? LIMIT 1`,
@@ -59,6 +63,7 @@ async function getConfig(req, res) {
 
     const cfg = rows[0] || {
       business_id: businessId,
+      is_commission_enabled: 0,
       commission_type: 'None',
       minimum_order_amount: 0,
       fixed_commission_amount: 0,
@@ -67,10 +72,14 @@ async function getConfig(req, res) {
       updated_at: null,
     };
 
+    const enabled = Number(cfg.is_commission_enabled) === 1;
+
     return res.status(200).json({
       success: true,
       config: {
         business_id: businessId,
+        is_commission_enabled: enabled,
+        sales_commission_enabled: enabled,
         commission_type: cfg.commission_type,
         minimum_order_amount: round2(cfg.minimum_order_amount),
         fixed_commission_amount: round2(cfg.fixed_commission_amount),
@@ -88,13 +97,69 @@ async function getConfig(req, res) {
 async function upsertConfig(req, res) {
   try {
     const businessId = req.businessId;
-    const {
-      commission_type = 'None',
-      minimum_order_amount = 0,
-      fixed_commission_amount = 0,
-      commission_percentage = 0,
-      status = 'Active',
-    } = req.body || {};
+    const body = req.body || {};
+    const parsedFlag = parseCommissionEnabledFlag(
+      body.is_commission_enabled ?? body.sales_commission_enabled
+    );
+
+    const [existingRows] = await db.execute(
+      `SELECT is_commission_enabled, commission_type, minimum_order_amount,
+              fixed_commission_amount, commission_percentage, status
+         FROM sales_commission_configs
+        WHERE business_id = ? LIMIT 1`,
+      [businessId]
+    );
+    const existing = existingRows[0] || null;
+
+    const incomingType =
+      body.commission_type !== undefined
+        ? body.commission_type
+        : (existing ? existing.commission_type : 'None');
+    const incomingStatus =
+      body.status !== undefined
+        ? body.status
+        : (existing ? existing.status : 'Active');
+
+    const nextEnabled =
+      parsedFlag !== null
+        ? (parsedFlag ? 1 : 0)
+        : (existing
+            ? Number(existing.is_commission_enabled) === 1 ? 1 : 0
+            : (incomingType !== 'None' && incomingStatus === 'Active' ? 1 : 0));
+
+    // When toggling OFF without changing config fields, preserve existing rule values cleanly
+    if (nextEnabled === 0 && body.commission_type === undefined) {
+      const keepType = existing ? existing.commission_type : 'None';
+      const keepMin = existing ? round2(existing.minimum_order_amount) : 0;
+      const keepFixed = existing ? round2(existing.fixed_commission_amount) : 0;
+      const keepPct = existing ? round2(existing.commission_percentage) : 0;
+      const keepStatus = existing ? existing.status : 'Active';
+
+      await db.execute(
+        `INSERT INTO sales_commission_configs
+           (business_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
+         VALUES (?, 0, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           is_commission_enabled = 0`,
+        [businessId, keepType, keepMin, keepFixed, keepPct, keepStatus]
+      );
+      return getConfig(req, res);
+    }
+
+    const commission_type = incomingType || 'None';
+    const status = incomingStatus || 'Active';
+    const minimum_order_amount =
+      body.minimum_order_amount !== undefined
+        ? body.minimum_order_amount
+        : (existing ? existing.minimum_order_amount : 0);
+    const fixed_commission_amount =
+      body.fixed_commission_amount !== undefined
+        ? body.fixed_commission_amount
+        : (existing ? existing.fixed_commission_amount : 0);
+    const commission_percentage =
+      body.commission_percentage !== undefined
+        ? body.commission_percentage
+        : (existing ? existing.commission_percentage : 0);
 
     if (!CONFIG_TYPES.includes(commission_type)) {
       return res.status(400).json({
@@ -134,9 +199,10 @@ async function upsertConfig(req, res) {
 
     await db.execute(
       `INSERT INTO sales_commission_configs
-         (business_id, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
-       VALUES (?, ?, ?, ?, ?, ?)
+         (business_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
+         is_commission_enabled = VALUES(is_commission_enabled),
          commission_type = VALUES(commission_type),
          minimum_order_amount = VALUES(minimum_order_amount),
          fixed_commission_amount = VALUES(fixed_commission_amount),
@@ -144,6 +210,7 @@ async function upsertConfig(req, res) {
          status = VALUES(status)`,
       [
         businessId,
+        nextEnabled,
         commission_type,
         round2(minAmt),
         round2(fixedAmt),
@@ -166,7 +233,7 @@ async function upsertConfig(req, res) {
 async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
   let sql = `
     SELECT id, business_id, name, target_type, commission_type,
-           minimum_order_amount, commission_value, status, created_at, updated_at
+           minimum_units, minimum_order_amount, commission_value, status, created_at, updated_at
       FROM commission_groups
      WHERE business_id = ? AND is_deleted = 0`;
   const params = [businessId];
@@ -235,6 +302,8 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
       name: g.name,
       target_type: g.target_type,
       commission_type: g.commission_type,
+      minimum_units: Math.max(0, parseInt(g.minimum_units, 10) || 0),
+      minimum_amount: round2(g.minimum_order_amount),
       minimum_order_amount: round2(g.minimum_order_amount),
       commission_value: round2(g.commission_value),
       status: g.status,
@@ -352,6 +421,8 @@ function validateGroupInput(body = {}) {
     name,
     target_type,
     commission_type,
+    minimum_units = 0,
+    minimum_amount,
     minimum_order_amount = 0,
     commission_value = 0,
     status = 'Active',
@@ -373,10 +444,18 @@ function validateGroupInput(body = {}) {
     return { ok: false, message: 'status must be Active or Inactive.' };
   }
 
-  const minAmt = Number(minimum_order_amount ?? 0);
+  const rawUnits = minimum_units === '' || minimum_units === null || minimum_units === undefined ? 0 : Number(minimum_units);
+  if (!Number.isFinite(rawUnits) || Math.floor(rawUnits) !== rawUnits || rawUnits < 0) {
+    return { ok: false, message: 'Minimum units must be a whole number of 0 or greater.' };
+  }
+
+  const rawMinAmt = minimum_amount !== undefined && minimum_amount !== null && minimum_amount !== ''
+    ? minimum_amount
+    : minimum_order_amount;
+  const minAmt = Number(rawMinAmt ?? 0);
   const val = Number(commission_value ?? 0);
   if (!Number.isFinite(minAmt) || minAmt < 0) {
-    return { ok: false, message: 'Minimum order amount must be 0 or greater.' };
+    return { ok: false, message: 'Minimum amount must be 0 or greater.' };
   }
   if (!Number.isFinite(val) || val < 0) {
     return { ok: false, message: 'Commission value must be 0 or greater.' };
@@ -391,6 +470,7 @@ function validateGroupInput(body = {}) {
       name: trimmedName,
       target_type,
       commission_type,
+      minimum_units: rawUnits,
       minimum_order_amount: round2(minAmt),
       commission_value: round2(val),
       status,
@@ -438,13 +518,14 @@ async function createGroup(req, res) {
 
     const [insRes] = await conn.execute(
       `INSERT INTO commission_groups
-         (business_id, name, target_type, commission_type, minimum_order_amount, commission_value, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (business_id, name, target_type, commission_type, minimum_units, minimum_order_amount, commission_value, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         businessId,
         v.name,
         v.target_type,
         v.commission_type,
+        v.minimum_units,
         v.minimum_order_amount,
         v.commission_value,
         v.status,
@@ -533,12 +614,13 @@ async function updateGroup(req, res) {
     await conn.execute(
       `UPDATE commission_groups
           SET name = ?, target_type = ?, commission_type = ?,
-              minimum_order_amount = ?, commission_value = ?, status = ?
+              minimum_units = ?, minimum_order_amount = ?, commission_value = ?, status = ?
         WHERE id = ? AND business_id = ?`,
       [
         v.name,
         v.target_type,
         v.commission_type,
+        v.minimum_units,
         v.minimum_order_amount,
         v.commission_value,
         v.status,
@@ -719,13 +801,47 @@ async function getStaffCommissionSummary(req, res) {
     const { start_date, end_date } = req.query;
     const { startBound, endBound } = parseDateBounds(start_date, end_date);
 
+    const isCommissionEnabled = await isCommissionEnabledInDb(db, businessId).catch(() => false);
+
     const [staffUsers] = await db.execute(
-      `SELECT id, username, role, status, sales_commission_percentage
+      `SELECT id, username, role, status, sales_commission_percentage, commission_mode
          FROM users
         WHERE business_id = ?
         ORDER BY role = 'Admin' DESC, username ASC`,
       [businessId]
     );
+
+    const groupsByUser = new Map();
+    if (staffUsers.length > 0) {
+      try {
+        const [ucgRows] = await db.execute(
+          `SELECT ucg.user_id, cg.id, cg.name, cg.target_type, cg.commission_type,
+                  cg.minimum_units, cg.minimum_order_amount, cg.commission_value
+             FROM user_commission_groups ucg
+             INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+            WHERE ucg.business_id = ?
+              AND cg.business_id = ?
+              AND cg.is_deleted = 0
+            ORDER BY cg.name ASC`,
+          [businessId, businessId]
+        );
+        for (const r of ucgRows) {
+          const uid = Number(r.user_id);
+          if (!groupsByUser.has(uid)) groupsByUser.set(uid, []);
+          groupsByUser.get(uid).push({
+            id: Number(r.id),
+            name: r.name,
+            target_type: r.target_type,
+            commission_type: r.commission_type,
+            minimum_units: Number(r.minimum_units || 0),
+            minimum_amount: round2(r.minimum_order_amount),
+            commission_value: round2(r.commission_value),
+          });
+        }
+      } catch (err) {
+        if (err && err.code !== 'ER_NO_SUCH_TABLE') throw err;
+      }
+    }
 
     const dateClauses = [];
     const ledgerParams = [businessId];
@@ -745,6 +861,14 @@ async function getStaffCommissionSummary(req, res) {
               COUNT(DISTINCT oc.order_id) AS order_count,
               COALESCE(SUM(CASE WHEN oc.rule_source IN ('product_group', 'category_group')
                                 THEN oc.commission_amount ELSE 0 END), 0) AS product_based_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'product_group'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS product_group_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'category_group'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS category_group_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'staff_user'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS user_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS business_commission_earned,
               COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config' AND oc.commission_type = 'Fixed'
                                 THEN oc.commission_amount ELSE 0 END), 0) AS fixed_amount_commission_earned,
               COALESCE(SUM(CASE WHEN oc.rule_source IN ('staff_user', 'business_config') AND oc.commission_type = 'Percentage'
@@ -771,19 +895,32 @@ async function getStaffCommissionSummary(req, res) {
     const staff = staffUsers.map((u) => {
       const agg = byUser.get(Number(u.id));
       const productBased = round2(agg?.product_based_commission_earned || 0);
+      const productGroupEarned = round2(agg?.product_group_commission_earned || 0);
+      const categoryGroupEarned = round2(agg?.category_group_commission_earned || 0);
+      const userCommissionEarned = round2(agg?.user_commission_earned || 0);
+      const businessCommissionEarned = round2(agg?.business_commission_earned || 0);
       const fixedAmount = round2(agg?.fixed_amount_commission_earned || 0);
       const percentageBased = round2(agg?.percentage_based_commission_earned || 0);
       const totalCommission = round2(agg?.total_commission_amount || 0);
+      const assignedGroups = groupsByUser.get(Number(u.id)) || [];
 
       return {
         user_id: Number(u.id),
         username: u.username,
         role: u.role,
         status: u.status,
+        commission_mode: u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none'),
         sales_commission_percentage:
           u.sales_commission_percentage != null ? round2(u.sales_commission_percentage) : null,
+        commission_group_ids: assignedGroups.map((g) => g.id),
+        commission_groups: assignedGroups,
         order_count: Number(agg?.order_count || 0),
         product_based_commission_earned: productBased,
+        product_group_commission_earned: productGroupEarned,
+        category_group_commission_earned: categoryGroupEarned,
+        group_commission_earned: productBased,
+        user_commission_earned: userCommissionEarned,
+        business_commission_earned: businessCommissionEarned,
         fixed_amount_commission_earned: fixedAmount,
         percentage_based_commission_earned: percentageBased,
         total_commission_amount: totalCommission,
@@ -797,6 +934,8 @@ async function getStaffCommissionSummary(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      is_commission_enabled: isCommissionEnabled,
+      sales_commission_enabled: isCommissionEnabled,
       total_commission_amount: businessTotal,
       staff,
     });
@@ -815,7 +954,7 @@ async function getStaffCommissionDetails(req, res) {
     }
 
     const [userRows] = await db.execute(
-      `SELECT id, username, role, status, sales_commission_percentage
+      `SELECT id, username, role, status, sales_commission_percentage, commission_mode
          FROM users
         WHERE id = ? AND business_id = ? LIMIT 1`,
       [userId, businessId]
@@ -825,6 +964,30 @@ async function getStaffCommissionDetails(req, res) {
     }
 
     const staffMember = userRows[0];
+    let assignedGroups = [];
+    try {
+      const [gRows] = await db.execute(
+        `SELECT cg.id, cg.name, cg.target_type, cg.commission_type,
+                cg.minimum_units, cg.minimum_order_amount, cg.commission_value
+           FROM user_commission_groups ucg
+           INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+          WHERE ucg.business_id = ? AND ucg.user_id = ? AND cg.business_id = ? AND cg.is_deleted = 0
+          ORDER BY cg.name ASC`,
+        [businessId, userId, businessId]
+      );
+      assignedGroups = gRows.map((g) => ({
+        id: Number(g.id),
+        name: g.name,
+        target_type: g.target_type,
+        commission_type: g.commission_type,
+        minimum_units: Number(g.minimum_units || 0),
+        minimum_amount: round2(g.minimum_order_amount),
+        commission_value: round2(g.commission_value),
+      }));
+    } catch (err) {
+      if (err && err.code !== 'ER_NO_SUCH_TABLE') throw err;
+    }
+
     const { start_date, end_date } = req.query;
     const { startBound, endBound } = parseDateBounds(start_date, end_date);
 
@@ -844,6 +1007,14 @@ async function getStaffCommissionDetails(req, res) {
       `SELECT COUNT(DISTINCT oc.order_id) AS order_count,
               COALESCE(SUM(CASE WHEN oc.rule_source IN ('product_group', 'category_group')
                                 THEN oc.commission_amount ELSE 0 END), 0) AS product_based_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'product_group'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS product_group_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'category_group'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS category_group_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'staff_user'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS user_commission_earned,
+              COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config'
+                                THEN oc.commission_amount ELSE 0 END), 0) AS business_commission_earned,
               COALESCE(SUM(CASE WHEN oc.rule_source = 'business_config' AND oc.commission_type = 'Fixed'
                                 THEN oc.commission_amount ELSE 0 END), 0) AS fixed_amount_commission_earned,
               COALESCE(SUM(CASE WHEN oc.rule_source IN ('staff_user', 'business_config') AND oc.commission_type = 'Percentage'
@@ -862,6 +1033,10 @@ async function getStaffCommissionDetails(req, res) {
 
     const s = summaryRows[0] || {};
     const productBased = round2(s.product_based_commission_earned || 0);
+    const productGroupEarned = round2(s.product_group_commission_earned || 0);
+    const categoryGroupEarned = round2(s.category_group_commission_earned || 0);
+    const userCommissionEarned = round2(s.user_commission_earned || 0);
+    const businessCommissionEarned = round2(s.business_commission_earned || 0);
     const fixedAmount = round2(s.fixed_amount_commission_earned || 0);
     const percentageBased = round2(s.percentage_based_commission_earned || 0);
     const totalEarned = round2(s.total_commission_earned || 0);
@@ -882,7 +1057,9 @@ async function getStaffCommissionDetails(req, res) {
               oc.rule_source,
               oc.commission_type,
               oc.minimum_order_amount,
+              oc.minimum_units,
               oc.configured_value,
+              oc.eligible_units,
               oc.eligible_amount,
               oc.commission_amount,
               o.created_at
@@ -906,14 +1083,24 @@ async function getStaffCommissionDetails(req, res) {
         username: staffMember.username,
         role: staffMember.role,
         status: staffMember.status,
+        commission_mode:
+          staffMember.commission_mode ||
+          (staffMember.sales_commission_percentage != null ? 'user' : 'none'),
         sales_commission_percentage:
           staffMember.sales_commission_percentage != null
             ? round2(staffMember.sales_commission_percentage)
             : null,
+        commission_group_ids: assignedGroups.map((g) => g.id),
+        commission_groups: assignedGroups,
       },
       summary: {
         order_count: Number(s.order_count || 0),
         product_based_commission_earned: productBased,
+        product_group_commission_earned: productGroupEarned,
+        category_group_commission_earned: categoryGroupEarned,
+        group_commission_earned: productBased,
+        user_commission_earned: userCommissionEarned,
+        business_commission_earned: businessCommissionEarned,
         fixed_amount_commission_earned: fixedAmount,
         percentage_based_commission_earned: percentageBased,
         total_commission_earned: totalEarned,
@@ -922,7 +1109,9 @@ async function getStaffCommissionDetails(req, res) {
         ...e,
         order_grand_total: round2(e.order_grand_total),
         minimum_order_amount: round2(e.minimum_order_amount),
+        minimum_units: Number(e.minimum_units || 0),
         configured_value: round2(e.configured_value),
+        eligible_units: Number(e.eligible_units || 0),
         eligible_amount: round2(e.eligible_amount),
         commission_amount: round2(e.commission_amount),
       })),

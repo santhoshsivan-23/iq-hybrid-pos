@@ -4,6 +4,7 @@ import {
   FiDollarSign,
   FiEdit2,
   FiFolder,
+  FiHash,
   FiLayers,
   FiPackage,
   FiPauseCircle,
@@ -24,6 +25,7 @@ function emptyDraft() {
     name: '',
     target_type: 'Product',
     commission_type: 'Percentage',
+    minimum_units: '0',
     minimum_order_amount: '0',
     commission_value: '',
     status: 'Active',
@@ -107,7 +109,8 @@ export default function CommissionGroupsPage({ businessId }) {
       name: g.name || '',
       target_type: g.target_type || 'Product',
       commission_type: g.commission_type || 'Percentage',
-      minimum_order_amount: String(g.minimum_order_amount ?? 0),
+      minimum_units: String(g.minimum_units ?? 0),
+      minimum_order_amount: String(g.minimum_amount ?? g.minimum_order_amount ?? 0),
       commission_value: String(g.commission_value ?? 0),
       status: g.status || 'Active',
       product_ids: Array.isArray(g.product_ids) ? g.product_ids : [],
@@ -136,10 +139,15 @@ export default function CommissionGroupsPage({ businessId }) {
     const trimmedName = draft.name.trim();
     if (!trimmedName) return setFormErr('Commission group name is required.');
 
+    const minUnitsRaw = String(draft.minimum_units ?? '').trim();
+    const minUnits = minUnitsRaw === '' ? 0 : Number(minUnitsRaw);
     const minAmt = parseFloat(draft.minimum_order_amount || '0');
     const val = parseFloat(draft.commission_value);
+    if (!Number.isFinite(minUnits) || Math.floor(minUnits) !== minUnits || minUnits < 0) {
+      return setFormErr('Minimum units must be a whole number of 0 or greater.');
+    }
     if (!Number.isFinite(minAmt) || minAmt < 0) {
-      return setFormErr('Minimum order amount must be 0 or greater.');
+      return setFormErr('Minimum amount must be 0 or greater.');
     }
     if (!Number.isFinite(val) || val < 0) {
       return setFormErr('Please enter a valid commission amount/percentage.');
@@ -160,6 +168,8 @@ export default function CommissionGroupsPage({ businessId }) {
       name: trimmedName,
       target_type: draft.target_type,
       commission_type: draft.commission_type,
+      minimum_units: minUnits,
+      minimum_amount: minAmt,
       minimum_order_amount: minAmt,
       commission_value: val,
       status: draft.status,
@@ -272,7 +282,8 @@ export default function CommissionGroupsPage({ businessId }) {
                   <th>Group Name</th>
                   <th>Scope</th>
                   <th>Commission</th>
-                  <th>Min. Order</th>
+                  <th>Min. Units</th>
+                  <th>Min. Amount</th>
                   <th>Assigned Items</th>
                   <th>Status</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
@@ -300,7 +311,8 @@ export default function CommissionGroupsPage({ businessId }) {
                             : `${Number(g.commission_value).toFixed(2)} (Fixed / unit)`}
                         </strong>
                       </td>
-                      <td>{Number(g.minimum_order_amount || 0).toFixed(2)}</td>
+                      <td>{Number(g.minimum_units || 0)}</td>
+                      <td>{Number(g.minimum_amount ?? g.minimum_order_amount ?? 0).toFixed(2)}</td>
                       <td>
                         <span style={{ fontSize: 12.5, color: '#475569' }}>
                           {assignedList.length === 0
@@ -444,8 +456,26 @@ export default function CommissionGroupsPage({ businessId }) {
               </div>
 
               <div className="adm-field">
+                <label className="adm-label" htmlFor="cg-min-units">
+                  <FiHash /> Minimum Units (Optional)
+                </label>
+                <input
+                  id="cg-min-units"
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="adm-input"
+                  placeholder="0"
+                  value={draft.minimum_units}
+                  onChange={(e) => setDraft((p) => ({ ...p, minimum_units: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
                 <label className="adm-label" htmlFor="cg-min">
-                  <FiDollarSign /> Minimum Order Amount (Optional)
+                  <FiDollarSign /> Minimum Amount (Optional)
                 </label>
                 <input
                   id="cg-min"
@@ -458,21 +488,24 @@ export default function CommissionGroupsPage({ businessId }) {
                   onChange={(e) => setDraft((p) => ({ ...p, minimum_order_amount: e.target.value }))}
                 />
               </div>
-            </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cg-status">
-                <FiCheckCircle /> Status
-              </label>
-              <AdminSelect
-                id="cg-status"
-                value={draft.status}
-                onChange={(val) => setDraft((p) => ({ ...p, status: val }))}
-                options={[
-                  { value: 'Active', label: 'Active' },
-                  { value: 'Inactive', label: 'Inactive' },
-                ]}
-              />
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cg-status">
+                  <FiCheckCircle /> Status
+                </label>
+                <AdminSelect
+                  id="cg-status"
+                  value={draft.status}
+                  onChange={(val) => setDraft((p) => ({ ...p, status: val }))}
+                  options={[
+                    { value: 'Active', label: 'Active' },
+                    { value: 'Inactive', label: 'Inactive' },
+                  ]}
+                />
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b', marginTop: 8 }}>
+              Both <strong>Minimum Units</strong> and <strong>Minimum Amount</strong> must be met across matching items. Product groups are evaluated first; non-qualifying items remain eligible for Category groups.
             </div>
           </div>
 

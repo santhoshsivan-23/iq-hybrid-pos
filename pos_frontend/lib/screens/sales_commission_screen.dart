@@ -662,7 +662,7 @@ class _CommissionDetailsDialogState extends State<_CommissionDetailsDialog> {
                                   ? e.groupName!
                                   : (e.ruleSource == 'staff_user'
                                       ? 'Staff ${e.configuredValue.toStringAsFixed(2)}%'
-                                      : 'Business Config (${e.commissionType})');
+                                      : 'Business Sales Commission (${e.commissionType})');
                               return ListTile(
                                 dense: true,
                                 title: Text(

@@ -167,17 +167,23 @@ class SettingsService {
       'configured_customer_points_enabled';
   static const String prefSyncedCustomerPointsEnabledKey =
       'synced_customer_points_enabled';
+  static const String prefSalesCommissionEnabledKey =
+      'configured_sales_commission_enabled';
+  static const String prefSyncedSalesCommissionEnabledKey =
+      'synced_sales_commission_enabled';
 
   int _cachedPointsValue = defaultPointsValue;
   double _cachedPointsMinOrderAmount = defaultPointsMinOrderAmount;
   double _cachedPointsRedeemAmount = defaultPointsRedeemAmount;
   bool _cachedCustomerCreditsEnabled = true;
   bool _cachedCustomerPointsEnabled = true;
+  bool _cachedSalesCommissionEnabled = false;
   int get cachedPointsValue => _cachedPointsValue;
   double get cachedPointsMinOrderAmount => _cachedPointsMinOrderAmount;
   double get cachedPointsRedeemAmount => _cachedPointsRedeemAmount;
   bool get cachedCustomerCreditsEnabled => _cachedCustomerCreditsEnabled;
   bool get cachedCustomerPointsEnabled => _cachedCustomerPointsEnabled;
+  bool get cachedSalesCommissionEnabled => _cachedSalesCommissionEnabled;
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -1347,6 +1353,40 @@ class SettingsService {
     return val;
   }
 
+  Future<void> _persistSalesCommissionEnabledLocal(
+    bool enabled, {
+    SharedPreferences? prefsOverride,
+  }) async {
+    _cachedSalesCommissionEnabled = enabled;
+    final strVal = enabled ? 'true' : 'false';
+    await _setSqliteValue('sales_commission_enabled', strVal);
+    await _setSqliteValue('synced_sales_commission_enabled', strVal);
+    SharedPreferences? prefs = prefsOverride;
+    if (prefs == null) {
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+    }
+    try {
+      await prefs?.setBool(prefSalesCommissionEnabledKey, enabled);
+      await prefs?.setBool(prefSyncedSalesCommissionEnabledKey, enabled);
+    } catch (_) {}
+  }
+
+  /// Reads whether Sales Commission module is enabled for the business (default false).
+  Future<bool> getSalesCommissionEnabled() async {
+    final val = await _getSyncedBoolFeature(
+      sqliteKey: 'sales_commission_enabled',
+      syncedSqliteKey: 'synced_sales_commission_enabled',
+      prefKey: prefSalesCommissionEnabledKey,
+      syncedPrefKey: prefSyncedSalesCommissionEnabledKey,
+      settingsMapKey: 'sales_commission_enabled',
+      fallback: false,
+    );
+    _cachedSalesCommissionEnabled = val;
+    return val;
+  }
+
   /// Get show print QR icon in cart setting (defaults to true) from local data (SQLite/SharedPreferences)
   Future<bool> getShowPrintQrInCart() async {
     // 1. Try SQLite first
@@ -1911,6 +1951,7 @@ class SettingsService {
     double? pointsRedeemAmount;
     bool? customerCreditsEnabled;
     bool? customerPointsEnabled;
+    bool? salesCommissionEnabled;
     int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
@@ -2021,6 +2062,16 @@ class SettingsService {
             customerPointsEnabled = _parseBoolSetting(
               body['customer_points_enabled'] ?? settingsObj?['customer_points_enabled'],
               fallback: true,
+            );
+          }
+          if (body.containsKey('sales_commission_enabled') ||
+              body.containsKey('is_commission_enabled') ||
+              (settingsObj != null && settingsObj.containsKey('sales_commission_enabled'))) {
+            salesCommissionEnabled = _parseBoolSetting(
+              body['sales_commission_enabled'] ??
+                  body['is_commission_enabled'] ??
+                  settingsObj?['sales_commission_enabled'],
+              fallback: false,
             );
           }
 
@@ -2154,6 +2205,17 @@ class SettingsService {
               customerPointsEnabled = _parseBoolSetting(
                 body['customer_points_enabled'] ?? s['customer_points_enabled'],
                 fallback: true,
+              );
+            }
+            if (salesCommissionEnabled == null &&
+                (body.containsKey('sales_commission_enabled') ||
+                    body.containsKey('is_commission_enabled') ||
+                    s.containsKey('sales_commission_enabled'))) {
+              salesCommissionEnabled = _parseBoolSetting(
+                body['sales_commission_enabled'] ??
+                    body['is_commission_enabled'] ??
+                    s['sales_commission_enabled'],
+                fallback: false,
               );
             }
           } else {
@@ -2465,6 +2527,14 @@ class SettingsService {
     if (customerPointsEnabled == null) {
       _cachedCustomerPointsEnabled = await getCustomerPointsEnabled();
     }
+    if (salesCommissionEnabled != null) {
+      await _persistSalesCommissionEnabledLocal(
+        salesCommissionEnabled,
+        prefsOverride: prefs,
+      );
+    } else {
+      _cachedSalesCommissionEnabled = await getSalesCommissionEnabled();
+    }
 
     final persistedAny = tax != null ||
         syncedTaxes != null ||
@@ -2480,7 +2550,8 @@ class SettingsService {
         roundOffType != null ||
         roundOffValue != null ||
         hasSyncedPoints ||
-        hasSyncedCustomerToggles;
+        hasSyncedCustomerToggles ||
+        salesCommissionEnabled != null;
     if (persistedAny) {
       await _setSqliteValue('synced_settings_at', nowIso);
       try {
@@ -2535,6 +2606,7 @@ class SettingsService {
       'pointsRedeemAmount': _cachedPointsRedeemAmount,
       'customerCreditsEnabled': _cachedCustomerCreditsEnabled,
       'customerPointsEnabled': _cachedCustomerPointsEnabled,
+      'salesCommissionEnabled': _cachedSalesCommissionEnabled,
     };
   }
 

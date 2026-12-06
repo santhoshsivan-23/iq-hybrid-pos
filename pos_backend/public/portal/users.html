@@ -88,11 +88,40 @@
           </div>
 
           <div class="field">
-            <label for="sales_commission_percentage">Sales Commission Percentage (%) <small style="font-weight:400;color:#64748b;">(Optional)</small></label>
-            <input type="number" id="sales_commission_percentage" min="0" max="100" step="0.01" placeholder="Leave blank for NULL" />
-            <span class="hint">
-              Optional (0–100%). Leave blank to store NULL in the database.
-            </span>
+            <label for="commission_mode">Commission Type</label>
+            <select id="commission_mode">
+              <option value="business">Business Commission — Business Sales Commission only</option>
+              <option value="user">User Commission — User % &amp; Commission Groups only</option>
+              <option value="both">Both — User Commission + Business Sales Commission</option>
+              <option value="none">None — No sales commission</option>
+            </select>
+          </div>
+
+          <div id="user-commission-wrap" style="display:none;">
+            <div class="field">
+              <label for="sales_commission_percentage">Sales Commission Percentage (%) <small style="font-weight:400;color:#64748b;">(Optional)</small></label>
+              <input type="number" id="sales_commission_percentage" min="0" max="100" step="0.01" placeholder="Leave blank for NULL" />
+              <span class="hint">
+                Applied to remaining items not claimed by Product or Category Commission Groups.
+              </span>
+            </div>
+
+            <div class="field" style="margin-bottom:0;">
+              <label id="commission-groups-heading">Commission Group (0 selected)</label>
+              <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#fff;">
+                <div style="padding:8px;background:#f9fafb;border-bottom:1px solid var(--border);">
+                  <input type="text" id="commission-groups-search" placeholder="Filter Commission Groups…" style="width:100%;height:32px;font-size:12.5px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;" />
+                </div>
+                <div id="commission-groups-list" style="max-height:170px;overflow-y:auto;padding:6px;"></div>
+              </div>
+              <span class="hint">
+                Only the selected Commission Groups will earn Product or Category commission for this user.
+              </span>
+            </div>
+          </div>
+
+          <div id="commission-mode-note" style="padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#475569;">
+            This user receives Business Sales Commission Configuration only.
           </div>
         </div>
 

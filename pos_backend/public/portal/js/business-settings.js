@@ -18,6 +18,7 @@
   var API_TAXES = '/api/taxes';
   var API_TAX_GROUPS = '/api/taxes/groups';
   var API_TAX_ACTIVE_GROUP = '/api/taxes/active-group';
+  var API_COMMISSION_CONFIG = '/api/sales-commission/config';
   var taxesList = [];
   var taxGroupsList = [];
   var activeTaxGroupId = null;
@@ -62,6 +63,7 @@
     payments: document.getElementById('tab-pane-payments'),
     roundoff: document.getElementById('tab-pane-roundoff'),
     points: document.getElementById('tab-pane-points'),
+    commission: document.getElementById('tab-pane-commission'),
   };
 
   function switchTab(tabKey) {
@@ -1315,6 +1317,143 @@ if (btnSavePoints) {
 }
 
 // ══════════════════════════════════════════════════════════
+// 5. COMMISSION CONFIGURATION (MASTER TOGGLE & BUSINESS RULE)
+// ══════════════════════════════════════════════════════════
+var commEnabledToggle = document.getElementById('comm-enabled-toggle');
+var commEnabledBadge = document.getElementById('comm-enabled-badge');
+var commEnabledLabel = document.getElementById('comm-enabled-label');
+var commEnabledHint = document.getElementById('comm-enabled-hint');
+var commRuleSection = document.getElementById('comm-rule-section');
+var commTypeSelect = document.getElementById('comm-type');
+var commThresholdWrap = document.getElementById('comm-threshold-wrap');
+var commMinAmtInput = document.getElementById('comm-min-amt');
+var commFixedWrap = document.getElementById('comm-fixed-wrap');
+var commFixedInput = document.getElementById('comm-fixed-amt');
+var commPctWrap = document.getElementById('comm-pct-wrap');
+var commPctInput = document.getElementById('comm-pct');
+var commStatusSelect = document.getElementById('comm-status');
+var commFormError = document.getElementById('comm-form-error');
+var btnSaveCommission = document.getElementById('btn-save-commission');
+
+function showCommError(msg) {
+  if (!commFormError) return;
+  if (!msg) {
+    commFormError.style.display = 'none';
+    commFormError.textContent = '';
+  } else {
+    commFormError.style.display = 'block';
+    commFormError.textContent = msg;
+  }
+}
+
+function syncCommissionTabUI() {
+  if (!commEnabledToggle) return;
+  var enabled = Boolean(commEnabledToggle.checked);
+  if (commEnabledLabel) commEnabledLabel.textContent = enabled ? 'ON' : 'OFF';
+  if (commEnabledBadge) {
+    commEnabledBadge.textContent = enabled ? 'Enabled (ON)' : 'Disabled (OFF)';
+    commEnabledBadge.className = 'badge ' + (enabled ? 'badge-active' : 'badge-inactive');
+  }
+  if (commEnabledHint) {
+    commEnabledHint.textContent = enabled
+      ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
+      : 'OFF — POS saves OFF locally at startup and omits all commission queries on checkout.';
+  }
+  if (commRuleSection) commRuleSection.style.display = enabled ? 'block' : 'none';
+
+  var t = commTypeSelect ? (commTypeSelect.value || 'None') : 'None';
+  if (commThresholdWrap) commThresholdWrap.style.display = t === 'None' ? 'none' : 'block';
+  if (commFixedWrap) commFixedWrap.style.display = t === 'Fixed' ? 'block' : 'none';
+  if (commPctWrap) commPctWrap.style.display = t === 'Percentage' ? 'block' : 'none';
+}
+
+function fetchCommissionConfig() {
+  return fetch(withBizQuery(API_COMMISSION_CONFIG), {
+    method: 'GET',
+    headers: authHeaders(),
+  })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      if (data && data.success && data.config) {
+        var c = data.config;
+        if (commEnabledToggle) {
+          commEnabledToggle.checked = Boolean(c.is_commission_enabled || c.sales_commission_enabled);
+        }
+        if (commTypeSelect) commTypeSelect.value = c.commission_type || 'None';
+        if (commMinAmtInput) commMinAmtInput.value = String(c.minimum_order_amount != null ? c.minimum_order_amount : 0);
+        if (commFixedInput) commFixedInput.value = String(c.fixed_commission_amount != null ? c.fixed_commission_amount : 0);
+        if (commPctInput) commPctInput.value = String(c.commission_percentage != null ? c.commission_percentage : 0);
+        if (commStatusSelect) commStatusSelect.value = c.status || 'Active';
+        syncCommissionTabUI();
+      }
+    })
+    .catch(function () {});
+}
+
+if (commEnabledToggle) commEnabledToggle.addEventListener('change', syncCommissionTabUI);
+if (commTypeSelect) commTypeSelect.addEventListener('change', syncCommissionTabUI);
+
+if (btnSaveCommission) {
+  btnSaveCommission.addEventListener('click', function () {
+    showCommError('');
+    var enabled = Boolean(commEnabledToggle && commEnabledToggle.checked);
+    var payload = {
+      business_id: businessId,
+      is_commission_enabled: enabled,
+    };
+
+    if (enabled) {
+      var commType = commTypeSelect ? (commTypeSelect.value || 'None') : 'None';
+      var minVal = parseFloat(commMinAmtInput ? commMinAmtInput.value || '0' : '0');
+      var fixedVal = parseFloat(commFixedInput ? commFixedInput.value || '0' : '0');
+      var pctVal = parseFloat(commPctInput ? commPctInput.value || '0' : '0');
+
+      if (!isFinite(minVal) || minVal < 0) {
+        return showCommError('Minimum Order Amount must be 0 or greater.');
+      }
+      if (commType === 'Fixed' && (!isFinite(fixedVal) || fixedVal < 0)) {
+        return showCommError('Fixed Commission Amount must be 0 or greater.');
+      }
+      if (commType === 'Percentage' && (!isFinite(pctVal) || pctVal < 0 || pctVal > 100)) {
+        return showCommError('Commission Percentage must be between 0 and 100.');
+      }
+
+      payload.commission_type = commType;
+      payload.minimum_order_amount = minVal;
+      payload.fixed_commission_amount = commType === 'Fixed' ? fixedVal : 0;
+      payload.commission_percentage = commType === 'Percentage' ? pctVal : 0;
+      payload.status = commStatusSelect ? (commStatusSelect.value || 'Active') : 'Active';
+    }
+
+    btnSaveCommission.disabled = true;
+    btnSaveCommission.textContent = 'Saving…';
+
+    fetch(withBizQuery(API_COMMISSION_CONFIG), {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        btnSaveCommission.disabled = false;
+        btnSaveCommission.textContent = 'Save Commission Configuration';
+        if (data && data.success) {
+          fetchCommissionConfig();
+          toast(enabled ? 'Commission configuration saved successfully.' : 'Business sales commission turned OFF.', 'success');
+        } else {
+          showCommError((data && data.message) || 'Failed to save Commission Configuration.');
+        }
+      })
+      .catch(function (err) {
+        console.error(err);
+        btnSaveCommission.disabled = false;
+        btnSaveCommission.textContent = 'Save Commission Configuration';
+        showCommError('Network error saving Commission Configuration.');
+      });
+  });
+}
+
+// ══════════════════════════════════════════════════════════
 // INITIAL DATA FETCH
 // ══════════════════════════════════════════════════════════
 function initAllSettings() {
@@ -1340,6 +1479,7 @@ function initAllSettings() {
 
   loadPaymentMethods();
   fetchMultiTaxData();
+  fetchCommissionConfig();
 }
 
 initAllSettings();

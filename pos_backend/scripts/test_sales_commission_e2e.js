@@ -130,34 +130,34 @@ async function run() {
     const [tbResA] = await db.execute(`INSERT INTO tables (business_id, floor_id, table_name, status) VALUES (?, ?, 'T-C1', 'Available')`, [BIZ_A, floorA]);
     const tableA = tbResA.insertId;
 
-    // 1. Test Add User with NULL commission vs numeric 5% commission
+    // 1. Test Add User with NULL commission vs numeric 5% commission & commission_mode
     const addNullUser = mockReqRes({
       body: {
         username: 'staff_null_c91',
         email: 'staff_null_c91@example.com',
         password: 'Password123',
         status: 'Active',
+        commission_mode: 'business',
         sales_commission_percentage: null,
       },
     });
     await userController.addUser(addNullUser.req, addNullUser.res);
     assert.strictEqual(addNullUser.res.statusCode, 201);
     assert.strictEqual(addNullUser.res.data.user.sales_commission_percentage, null);
+    assert.strictEqual(addNullUser.res.data.user.commission_mode, 'business');
     const staffNullId = addNullUser.res.data.user.id;
 
-    const addStaffUser = mockReqRes({
+    // 2. Enable Business Commission master toggle and configure Product & Category groups
+    const enableCfg = mockReqRes({
       body: {
-        username: 'waiter_5pct_c91',
-        email: 'waiter_5pct_c91@example.com',
-        password: 'Password123',
+        is_commission_enabled: true,
+        commission_type: 'None',
         status: 'Active',
-        sales_commission_percentage: 5,
       },
     });
-    await userController.addUser(addStaffUser.req, addStaffUser.res);
-    assert.strictEqual(addStaffUser.res.statusCode, 201);
-    assert.strictEqual(Number(addStaffUser.res.data.user.sales_commission_percentage), 5);
-    const staff5Id = addStaffUser.res.data.user.id;
+    await salesCommissionController.upsertConfig(enableCfg.req, enableCfg.res);
+    assert.strictEqual(enableCfg.res.statusCode, 200);
+    assert.strictEqual(enableCfg.res.data.config.is_commission_enabled, true);
 
     // Seed Categories & Products for Priority Testing
     const [cSpecial] = await db.execute(`INSERT INTO categories (business_id, name, status) VALUES (?, 'Specials', 'Active')`, [BIZ_A]);
@@ -176,13 +176,13 @@ async function run() {
     const prodB = await insProd('Prod B (Category 12% Group)', 200, catSpecialId);
     const prodD = await insProd('Prod D (No Group)', 400, catRegularId);
 
-    // 2. Configure Product Group (Fixed ₹30/unit for Prod A) and Category Group (12% for catSpecialId)
     const createProdGrp = mockReqRes({
       body: {
         name: 'Product Fixed Group',
         target_type: 'Product',
         commission_type: 'Fixed',
-        minimum_order_amount: 0,
+        minimum_units: 1,
+        minimum_amount: 0,
         commission_value: 30,
         status: 'Active',
         product_ids: [prodA],
@@ -190,13 +190,15 @@ async function run() {
     });
     await salesCommissionController.createGroup(createProdGrp.req, createProdGrp.res);
     assert.strictEqual(createProdGrp.res.statusCode, 201);
+    const prodGroupId = createProdGrp.res.data.group.id;
 
     const createCatGrp = mockReqRes({
       body: {
         name: 'Category 12% Group',
         target_type: 'Category',
         commission_type: 'Percentage',
-        minimum_order_amount: 0,
+        minimum_units: 1,
+        minimum_amount: 0,
         commission_value: 12,
         status: 'Active',
         category_ids: [catSpecialId],
@@ -204,6 +206,25 @@ async function run() {
     });
     await salesCommissionController.createGroup(createCatGrp.req, createCatGrp.res);
     assert.strictEqual(createCatGrp.res.statusCode, 201);
+    const catGroupId = createCatGrp.res.data.group.id;
+
+    const addStaffUser = mockReqRes({
+      body: {
+        username: 'waiter_5pct_c91',
+        email: 'waiter_5pct_c91@example.com',
+        password: 'Password123',
+        status: 'Active',
+        commission_mode: 'user',
+        sales_commission_percentage: 5,
+        commission_group_ids: [prodGroupId, catGroupId],
+      },
+    });
+    await userController.addUser(addStaffUser.req, addStaffUser.res);
+    assert.strictEqual(addStaffUser.res.statusCode, 201);
+    assert.strictEqual(Number(addStaffUser.res.data.user.sales_commission_percentage), 5);
+    assert.strictEqual(addStaffUser.res.data.user.commission_mode, 'user');
+    assert.strictEqual(addStaffUser.res.data.user.commission_group_ids.length, 2);
+    const staff5Id = addStaffUser.res.data.user.id;
 
     // Duplicate assignment to another active Product group must reject with 409
     const dupGrp = mockReqRes({
@@ -234,6 +255,7 @@ async function run() {
         order_status: 'Completed',
         payment_method: 'Cash',
         tax_percentage: 0,
+        sales_commission_enabled: true,
         items: [
           { product_id: prodA, product_name: 'Prod A (Product Fixed Group)', quantity: 2, price: 200 },
           { product_id: prodB, product_name: 'Prod B (Category 12% Group)', quantity: 1, price: 200 },
@@ -258,9 +280,10 @@ async function run() {
     conn.release();
     assert.strictEqual(dupCalc.skipped, true);
 
-    // 4. Global Business Config Fixed ₹100 with Minimum Order Amount ₹500 on staff_null_c91 (no staff %, no groups -> Prod D)
+    // 4. Global Business Config Fixed ₹100 with Minimum Order Amount ₹500 on staff_null_c91 (mode 'business')
     const setFixedCfg = mockReqRes({
       body: {
+        is_commission_enabled: true,
         commission_type: 'Fixed',
         minimum_order_amount: 500,
         fixed_commission_amount: 100,
@@ -294,7 +317,7 @@ async function run() {
     const completeLowDineIn = mockReqRes({
       user: { id: staffNullId, business_id: BIZ_A, username: 'staff_null_c91', role: 'Staff' },
       params: { id: String(lowDineInId) },
-      body: { order_status: 'Completed', payment_method: 'Cash', business_id: BIZ_A },
+      body: { order_status: 'Completed', payment_method: 'Cash', business_id: BIZ_A, sales_commission_enabled: true },
     });
     await orderController.updateOrderStatus(completeLowDineIn.req, completeLowDineIn.res);
     assert.strictEqual(completeLowDineIn.res.statusCode, 200);
@@ -325,7 +348,7 @@ async function run() {
     const completeQualifyDineIn = mockReqRes({
       user: { id: staffNullId, business_id: BIZ_A, username: 'staff_null_c91', role: 'Staff' },
       params: { id: String(qualifyDineInId) },
-      body: { order_status: 'Completed', payment_method: 'Cash', business_id: BIZ_A },
+      body: { order_status: 'Completed', payment_method: 'Cash', business_id: BIZ_A, sales_commission_enabled: true },
     });
     await orderController.updateOrderStatus(completeQualifyDineIn.req, completeQualifyDineIn.res);
     assert.strictEqual(completeQualifyDineIn.res.statusCode, 200);

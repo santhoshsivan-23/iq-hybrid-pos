@@ -62,7 +62,7 @@
       label: 'Sales Commission',
       icon: '💰',
       children: [
-        { key: 'sales-commission', label: 'Commission Settings', href: 'sales-commission.html' },
+        { key: 'sales-commission', label: 'Business Sales Commission Configuration', href: 'sales-commission.html' },
         { key: 'commission-groups', label: 'Commission Groups', href: 'commission-groups.html' },
       ],
     },

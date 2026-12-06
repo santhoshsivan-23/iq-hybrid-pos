@@ -243,7 +243,7 @@ const SIDEBAR_ITEMS = [
     color: 'icon-green',
     defaultOpen: false,
     children: [
-      { key: 'sales-commission', label: 'Commission Settings', icon: 'sliders' },
+      { key: 'sales-commission', label: 'Business Sales Commission Configuration', icon: 'sliders' },
       { key: 'commission-groups', label: 'Commission Groups', icon: 'layers' },
     ],
   },

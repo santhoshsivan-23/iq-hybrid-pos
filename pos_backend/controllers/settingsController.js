@@ -30,6 +30,7 @@ const {
   applyCustomerSettingsDefaults,
 } = require('../utils/customerSettingsHelper');
 const { disconnectTableSockets } = require('../socket');
+const { isCommissionEnabledInDb } = require('../services/commissionService');
 
 // GET /api/settings
 async function getSettings(req, res) {
@@ -55,11 +56,12 @@ async function getSettings(req, res) {
 
     const customerCfg = applyCustomerSettingsDefaults(settingsObj);
 
-    const [bizTaxCfg, taxes, taxGroups, pointsCfg] = await Promise.all([
+    const [bizTaxCfg, taxes, taxGroups, pointsCfg, salesCommissionEnabled] = await Promise.all([
       getBusinessTaxConfig(db, businessId),
       fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
       fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
       getBusinessPointsConfig(db, businessId),
+      isCommissionEnabledInDb(db, businessId).catch(() => false),
     ]);
 
     settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
@@ -85,6 +87,8 @@ async function getSettings(req, res) {
       enable_delivery_module: customerCfg.enable_delivery_module,
       customer_credits_enabled: customerCfg.customer_credits_enabled,
       customer_points_enabled: customerCfg.customer_points_enabled,
+      sales_commission_enabled: Boolean(salesCommissionEnabled),
+      is_commission_enabled: Boolean(salesCommissionEnabled),
       settings: settingsObj,
     });
   } catch (error) {
@@ -380,11 +384,12 @@ async function syncSettings(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
-    const [taxes, taxGroups, bizTaxCfg, pointsCfg] = await Promise.all([
+    const [taxes, taxGroups, bizTaxCfg, pointsCfg, salesCommissionEnabled] = await Promise.all([
       fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
       fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
       getBusinessTaxConfig(db, businessId),
       getBusinessPointsConfig(db, businessId),
+      isCommissionEnabledInDb(db, businessId).catch(() => false),
     ]);
 
     settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
@@ -437,6 +442,8 @@ async function syncSettings(req, res) {
       enable_delivery_module: customerCfg.enable_delivery_module,
       customer_credits_enabled: customerCfg.customer_credits_enabled,
       customer_points_enabled: customerCfg.customer_points_enabled,
+      sales_commission_enabled: Boolean(salesCommissionEnabled),
+      is_commission_enabled: Boolean(salesCommissionEnabled),
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,

@@ -1,5 +1,5 @@
 /**
- * Sales Commission Configuration page for the Backend Admin Portal.
+ * Business Sales Commission Configuration page for the Backend Admin Portal.
  * Talks to GET/PUT /api/sales-commission/config.
  */
 (function () {
@@ -14,6 +14,10 @@
   var loadingEl = document.getElementById('loading-state');
   var formEl = document.getElementById('commission-config-form');
   var alertEl = document.getElementById('config-alert');
+  var masterToggle = document.getElementById('sc-master-enabled');
+  var masterLabel = document.getElementById('sc-master-label');
+  var masterHint = document.getElementById('sc-master-hint');
+  var ruleSection = document.getElementById('sc-rule-section');
   var typeSelect = document.getElementById('sc-type');
   var thresholdWrap = document.getElementById('sc-threshold-wrap');
   var fixedWrap = document.getElementById('sc-fixed-wrap');
@@ -35,6 +39,13 @@
   }
 
   function syncFieldVisibility() {
+    var enabled = Boolean(masterToggle.checked);
+    masterLabel.textContent = enabled ? 'Enabled (ON)' : 'Disabled (OFF)';
+    masterHint.textContent = enabled
+      ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
+      : 'OFF — POS skips all sales commission queries on completed orders.';
+    ruleSection.style.display = enabled ? 'block' : 'none';
+
     var t = typeSelect.value || 'None';
     if (t === 'None') {
       thresholdWrap.style.display = 'none';
@@ -55,6 +66,7 @@
     Api.get('/api/sales-commission/config')
       .then(function (res) {
         var c = (res && res.config) || {};
+        masterToggle.checked = Boolean(c.is_commission_enabled || c.sales_commission_enabled);
         typeSelect.value = c.commission_type || 'None';
         minAmtInput.value = String(c.minimum_order_amount != null ? c.minimum_order_amount : 0);
         fixedInput.value = String(c.fixed_commission_amount != null ? c.fixed_commission_amount : 0);
@@ -65,16 +77,38 @@
         formEl.style.display = 'block';
       })
       .catch(function (err) {
-        loadingEl.textContent = err.message || 'Failed to load sales commission configuration.';
-        toast(err.message || 'Failed to load sales commission configuration.', 'error');
+        loadingEl.textContent = err.message || 'Failed to load Business Sales Commission Configuration.';
+        toast(err.message || 'Failed to load Business Sales Commission Configuration.', 'error');
       });
   }
 
+  masterToggle.addEventListener('change', syncFieldVisibility);
   typeSelect.addEventListener('change', syncFieldVisibility);
 
   formEl.addEventListener('submit', function (e) {
     e.preventDefault();
     clearError();
+
+    if (!masterToggle.checked) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      Api.put('/api/sales-commission/config', {
+        is_commission_enabled: false,
+      })
+        .then(function () {
+          toast('Sales commission turned OFF.');
+          return loadConfig();
+        })
+        .catch(function (err) {
+          showError(err.message || 'Failed to save commission settings.');
+          toast(err.message || 'Failed to save commission settings.', 'error');
+        })
+        .finally(function () {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Configuration';
+        });
+      return;
+    }
 
     var commissionType = typeSelect.value || 'None';
     var minVal = parseFloat(minAmtInput.value || '0');
@@ -95,6 +129,7 @@
     saveBtn.textContent = 'Saving…';
 
     Api.put('/api/sales-commission/config', {
+      is_commission_enabled: true,
       commission_type: commissionType,
       minimum_order_amount: minVal,
       fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
@@ -102,7 +137,7 @@
       status: statusSelect.value || 'Active',
     })
       .then(function () {
-        toast('Sales commission configuration saved.');
+        toast('Business Sales Commission Configuration saved.');
         return loadConfig();
       })
       .catch(function (err) {
