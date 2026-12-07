@@ -32,7 +32,7 @@ import '../utils/order_pricing.dart';
 import '../widgets/api_error_toaster.dart';
 import '../utils/order_void_helper.dart';
 
-import '../widgets/cart_line_total.dart';
+import '../widgets/cart_quantity_dialog.dart';
 import '../widgets/discount_dialog.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/receipt_preview_dialog.dart';
@@ -2036,6 +2036,41 @@ class _DineInScreenState extends State<DineInScreen>
     setState(() {
       state.hasLocalEdits = true;
       state.items.remove(item);
+      removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
+    });
+    _handlePostItemMutation(state, removedMsg);
+  }
+
+  int? _maxQtyForLine(_DineInCartItem item) {
+    if (!item.product.isSellable) return item.quantity;
+    if (!item.product.trackStock) return null;
+    final otherInCart = _getQty(item.product.id) - item.quantity;
+    final remaining = (item.product.stock ?? 0) - otherInCart;
+    return remaining > item.quantity ? remaining : item.quantity;
+  }
+
+  void _setLineQuantity(_DineInCartItem item, int newQty) {
+    if (_cartTable == null || newQty < 1) return;
+    if (newQty > item.quantity) {
+      if (!item.product.isSellable) return;
+      if (item.product.trackStock) {
+        final otherInCart = _getQty(item.product.id) - item.quantity;
+        final maxAvailable = item.product.stock ?? 0;
+        if (otherInCart + newQty > maxAvailable) {
+          _showSnackBar(
+            'Cannot add more "${item.product.name}". Only $maxAvailable available in stock.',
+            isError: true,
+          );
+          return;
+        }
+      }
+    }
+    if (newQty == item.quantity) return;
+    final state = _stateFor(_cartTable!.id);
+    String? removedMsg;
+    setState(() {
+      state.hasLocalEdits = true;
+      item.quantity = newQty;
       removedMsg = _clearDiscountsOnKitchenInCartEdit(state);
     });
     _handlePostItemMutation(state, removedMsg);
@@ -5050,43 +5085,16 @@ class _DineInScreenState extends State<DineInScreen>
               ),
               const SizedBox(width: 8),
 
-              // Qty controls
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _qtyBtn(
-                    Icons.remove,
-                    () => _decrementLine(item),
-                    const Color(0xFFF3F4F6),
-                    AppConstants.posTextDark,
-                  ),
-                  SizedBox(
-                    width: kCartQtyWidth,
-                    child: Text(
-                      '${item.quantity}',
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                  ),
-                  _qtyBtn(
-                    Icons.add,
-                    () => _incrementLine(item),
-                    AppConstants.posGreenLight,
-                    AppConstants.posGreen,
-                  ),
-                ],
-              ),
-              const SizedBox(width: 6),
-
-              // Line total — tap to override it
-              CartLineTotal(
-                total: item.total,
+              // Inner action controls capsule: -, qty box, +, total, remove
+              CartItemControls(
                 productName: item.product.name,
                 quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                lineTotal: item.total,
+                maxQuantity: _maxQtyForLine(item),
+                onDecrement: () => _decrementLine(item),
+                onIncrement: () => _incrementLine(item),
+                onQuantityChanged: (newQty) => _setLineQuantity(item, newQty),
                 onTotalChanged: (newTotal) {
                   setState(() {
                     item.customPrice = newTotal / item.quantity;
@@ -5098,27 +5106,7 @@ class _DineInScreenState extends State<DineInScreen>
                     _revalidateTableCoupon(_stateFor(_cartTable!.id));
                   }
                 },
-              ),
-
-              const SizedBox(width: 6),
-
-              // Remove
-              GestureDetector(
-                onTap: () => _removeLine(item),
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: AppConstants.posRedLight,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFFBD5D5)),
-                  ),
-                  child: const Icon(
-                    Icons.delete_outline_rounded,
-                    size: 18,
-                    color: AppConstants.posRed,
-                  ),
-                ),
+                onRemove: () => _removeLine(item),
               ),
             ],
           ),
@@ -5258,21 +5246,6 @@ class _DineInScreenState extends State<DineInScreen>
             ),
           ],
         ],
-      ),
-    );
-  }
-
-  Widget _qtyBtn(IconData icon, VoidCallback onTap, Color bg, Color iconColor) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(icon, size: 18, color: iconColor),
       ),
     );
   }

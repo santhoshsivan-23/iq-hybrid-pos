@@ -18,7 +18,7 @@ import '../state/product_catalog.dart';
 import '../utils/cart_signature.dart';
 import '../utils/order_pricing.dart';
 import '../widgets/apply_coupon_dialog.dart';
-import '../widgets/cart_line_total.dart';
+import '../widgets/cart_quantity_dialog.dart';
 import '../widgets/category_selector.dart';
 import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
@@ -620,6 +620,41 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   void _removeLine(_CartItem item) {
     setState(() => _cart.remove(item));
+    _revalidateAppliedCoupon();
+  }
+
+  int? _maxQtyForLine(_CartItem item) {
+    if (!item.product.isSellable) return item.quantity;
+    if (!item.product.trackStock) return null;
+    final otherInCart = _getQty(item.product.id) - item.quantity;
+    final remaining = (item.product.stock ?? 0) - otherInCart;
+    return remaining > item.quantity ? remaining : item.quantity;
+  }
+
+  void _setLineQuantity(_CartItem item, int newQty) {
+    if (newQty < 1) return;
+    if (newQty > item.quantity) {
+      if (!item.product.isSellable) return;
+      if (item.product.trackStock) {
+        final otherInCart = _getQty(item.product.id) - item.quantity;
+        final maxAvailable = item.product.stock ?? 0;
+        if (otherInCart + newQty > maxAvailable) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Cannot add more "${item.product.name}". Only $maxAvailable available in stock.',
+              ),
+              backgroundColor: Colors.red.shade700,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+          return;
+        }
+      }
+    }
+    if (newQty == item.quantity) return;
+    setState(() => item.quantity = newQty);
     _revalidateAppliedCoupon();
   }
 
@@ -1856,68 +1891,21 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
               ),
               const SizedBox(width: 8),
 
-              // Qty controls
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _qtyButton(
-                    Icons.remove,
-                    () => _decrementLine(item),
-                    const Color(0xFFF3F4F6),
-                    AppConstants.posTextDark,
-                  ),
-                  SizedBox(
-                    width: kCartQtyWidth,
-                    child: Text(
-                      '${item.quantity}',
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: AppConstants.posTextDark,
-                      ),
-                    ),
-                  ),
-                  _qtyButton(
-                    Icons.add,
-                    () => _incrementLine(item),
-                    AppConstants.posGreenLight,
-                    AppConstants.posGreen,
-                  ),
-                ],
-              ),
-              const SizedBox(width: 6),
-
-              // Line total — tap to override it
-              CartLineTotal(
-                total: item.total,
+              // Inner action controls capsule: -, qty box, +, total, remove
+              CartItemControls(
                 productName: item.product.name,
                 quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                lineTotal: item.total,
+                maxQuantity: _maxQtyForLine(item),
+                onDecrement: () => _decrementLine(item),
+                onIncrement: () => _incrementLine(item),
+                onQuantityChanged: (newQty) => _setLineQuantity(item, newQty),
                 onTotalChanged: (newTotal) {
                   setState(() => item.customPrice = newTotal / item.quantity);
                   _revalidateAppliedCoupon();
                 },
-              ),
-
-              const SizedBox(width: 6),
-
-              // Remove
-              GestureDetector(
-                onTap: () => _removeLine(item),
-                child: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: AppConstants.posRedLight,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFFBD5D5)),
-                  ),
-                  child: const Icon(
-                    Icons.delete_outline_rounded,
-                    size: 18,
-                    color: AppConstants.posRed,
-                  ),
-                ),
+                onRemove: () => _removeLine(item),
               ),
             ],
           ),
@@ -1930,26 +1918,6 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
             formatCurrency: formatCurrency,
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _qtyButton(
-    IconData icon,
-    VoidCallback onTap,
-    Color bg,
-    Color iconColor,
-  ) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(icon, size: 18, color: iconColor),
       ),
     );
   }
