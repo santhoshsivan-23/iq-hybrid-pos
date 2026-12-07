@@ -1032,7 +1032,7 @@ class _StaffOrderCommissionDialog extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 560),
+        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 580),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1165,36 +1165,66 @@ class _StaffOrderCommissionDialog extends StatelessWidget {
               Flexible(
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(10),
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: AppConstants.posBorderMedium),
                   ),
-                  child: order.entries.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            'No rule breakdown items available.',
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              color: AppConstants.posTextMedium,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(11),
+                    child: order.entries.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              'No rule breakdown items available.',
+                              style: GoogleFonts.inter(
+                                fontSize: 12.5,
+                                color: AppConstants.posTextMedium,
+                              ),
+                            ),
+                          )
+                        : SingleChildScrollView(
+                            child: Table(
+                              columnWidths: const {
+                                0: FlexColumnWidth(2.3),
+                                1: FlexColumnWidth(1.5),
+                                2: FlexColumnWidth(1.0),
+                              },
+                              border: const TableBorder(
+                                horizontalInside: BorderSide(
+                                  color: SalesCommissionColors.cellBorder,
+                                ),
+                                verticalInside: BorderSide(
+                                  color: SalesCommissionColors.cellBorder,
+                                ),
+                              ),
+                              defaultVerticalAlignment:
+                                  TableCellVerticalAlignment.middle,
+                              children: [
+                                TableRow(
+                                  decoration: const BoxDecoration(
+                                    color: AppConstants.posGreenLight,
+                                  ),
+                                  children: [
+                                    _breakdownHeaderCell(
+                                      'Item / Source',
+                                      align: TextAlign.left,
+                                    ),
+                                    _breakdownHeaderCell(
+                                      'Commission Name',
+                                      align: TextAlign.left,
+                                    ),
+                                    _breakdownHeaderCell(
+                                      'Amount',
+                                      align: TextAlign.right,
+                                    ),
+                                  ],
+                                ),
+                                for (final entry in order.entries)
+                                  _buildBreakdownRow(entry),
+                              ],
                             ),
                           ),
-                        )
-                      : ListView.separated(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          itemCount: order.entries.length,
-                          separatorBuilder: (_, __) => const Divider(
-                            height: 14,
-                            color: SalesCommissionColors.cellBorder,
-                          ),
-                          itemBuilder: (_, index) => _RuleBreakdownRow(
-                            entry: order.entries[index],
-                          ),
-                        ),
+                  ),
                 ),
               ),
               const SizedBox(height: 14),
@@ -1227,6 +1257,93 @@ class _StaffOrderCommissionDialog extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _breakdownHeaderCell(String label, {required TextAlign align}) {
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: AppConstants.posGreenBorder),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Text(
+        label,
+        textAlign: align,
+        style: GoogleFonts.inter(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: AppConstants.posTextDark,
+        ),
+      ),
+    );
+  }
+
+  TableRow _buildBreakdownRow(CommissionLedgerEntry entry) {
+    final itemSource = resolveCommissionItemSource(entry);
+    final commissionName = resolveCommissionDisplayName(entry);
+    final typeLabel = entry.commissionType.toLowerCase().contains('fixed')
+        ? 'Fixed (${formatCurrency(entry.configuredValue)})'
+        : '${entry.configuredValue.toStringAsFixed(2)}%';
+
+    return TableRow(
+      decoration: const BoxDecoration(color: Colors.white),
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                itemSource,
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                'Rule: $typeLabel • Eligible: ${formatCurrency(entry.eligibleAmount)}',
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  color: AppConstants.posTextMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Text(
+            commissionName,
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppConstants.posTextDark,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                formatCurrency(entry.commissionAmount),
+                style: GoogleFonts.inter(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1410,65 +1527,6 @@ class _SectionCard extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _RuleBreakdownRow extends StatelessWidget {
-  const _RuleBreakdownRow({required this.entry});
-
-  final CommissionLedgerEntry entry;
-
-  @override
-  Widget build(BuildContext context) {
-    final targetName = (entry.productName?.trim().isNotEmpty ?? false)
-        ? entry.productName!.trim()
-        : (entry.categoryName?.trim().isNotEmpty ?? false)
-            ? entry.categoryName!.trim()
-            : (entry.groupName?.trim().isNotEmpty ?? false)
-                ? entry.groupName!.trim()
-                : 'Order Rule';
-
-    final typeLabel = entry.commissionType.toLowerCase().contains('fixed')
-        ? 'Fixed (${formatCurrency(entry.configuredValue)})'
-        : '${entry.configuredValue.toStringAsFixed(2)}%';
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '$targetName • ${entry.ruleSource}',
-                style: GoogleFonts.inter(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppConstants.posTextDark,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Rule: $typeLabel • Eligible: ${formatCurrency(entry.eligibleAmount)}',
-                style: GoogleFonts.inter(
-                  fontSize: 11.5,
-                  color: AppConstants.posTextMedium,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 12),
-        Text(
-          formatCurrency(entry.commissionAmount),
-          style: GoogleFonts.inter(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w800,
-            color: AppConstants.posGreenDark,
-          ),
-        ),
-      ],
     );
   }
 }

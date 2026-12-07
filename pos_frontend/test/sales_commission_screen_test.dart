@@ -293,6 +293,87 @@ void main() {
         expect(points.last.percentage, closeTo(0.92, 0.001));
       },
     );
+
+    test(
+      'resolveCommissionDisplayName & resolveCommissionItemSource hide raw rule sources',
+      () {
+        final businessEntry = CommissionLedgerEntry(
+          id: 1,
+          orderId: 10,
+          orderNumber: '10',
+          orderType: 'DineIn',
+          orderGrandTotal: 585.0,
+          productName: null,
+          categoryName: null,
+          groupName: null,
+          ruleSource: 'business_config',
+          commissionType: 'Fixed',
+          configuredValue: 20.0,
+          eligibleAmount: 585.0,
+          commissionAmount: 20.0,
+        );
+        final userEntry = CommissionLedgerEntry(
+          id: 2,
+          orderId: 10,
+          orderNumber: '10',
+          orderType: 'DineIn',
+          orderGrandTotal: 585.0,
+          productName: 'Burger',
+          categoryName: null,
+          groupName: null,
+          ruleSource: 'staff_user',
+          commissionType: 'Percentage',
+          configuredValue: 10.0,
+          eligibleAmount: 200.0,
+          commissionAmount: 20.0,
+        );
+        final categoryGroupEntry = CommissionLedgerEntry(
+          id: 3,
+          orderId: 10,
+          orderNumber: '10',
+          orderType: 'DineIn',
+          orderGrandTotal: 585.0,
+          productName: 'Chicken Pizza',
+          categoryName: 'Pizza',
+          groupName: 'Category',
+          ruleSource: 'category_group',
+          commissionType: 'Percentage',
+          configuredValue: 10.0,
+          eligibleAmount: 200.0,
+          commissionAmount: 20.0,
+        );
+        final productGroupEntry = CommissionLedgerEntry(
+          id: 4,
+          orderId: 10,
+          orderNumber: '10',
+          orderType: 'DineIn',
+          orderGrandTotal: 585.0,
+          productName: 'Lemon Juice',
+          categoryName: 'Drinks',
+          groupName: 'Product',
+          ruleSource: 'product_group',
+          commissionType: 'Percentage',
+          configuredValue: 10.0,
+          eligibleAmount: 30.0,
+          commissionAmount: 3.0,
+        );
+
+        expect(resolveCommissionItemSource(businessEntry), 'Order Rule');
+        expect(
+          resolveCommissionDisplayName(businessEntry),
+          'Business Commission',
+        );
+
+        expect(resolveCommissionItemSource(userEntry), 'Burger');
+        expect(resolveCommissionDisplayName(userEntry), 'Staff Commission');
+
+        expect(resolveCommissionItemSource(categoryGroupEntry), 'Chicken Pizza');
+        expect(resolveCommissionDisplayName(categoryGroupEntry), 'Category');
+
+        expect(resolveCommissionItemSource(productGroupEntry), 'Lemon Juice');
+        expect(resolveCommissionDisplayName(productGroupEntry), 'Product');
+      },
+    );
   });
 
   group('Sales Commission Header & Screens', () {
@@ -480,11 +561,26 @@ void main() {
                     'order_grand_total': 1400.0,
                     'product_name': 'Dessert Box',
                     'group_name': 'Sweets',
-                    'rule_source': 'staff_percentage',
+                    'rule_source': 'staff_user',
                     'commission_type': 'Percentage',
                     'configured_value': 2.5,
                     'eligible_amount': 1400.0,
                     'commission_amount': 35.0,
+                    'created_at': todayStr,
+                  },
+                  {
+                    'id': 10,
+                    'order_id': 305,
+                    'order_number': '3005',
+                    'order_type': 'QuickSale',
+                    'order_grand_total': 1400.0,
+                    'product_name': null,
+                    'group_name': null,
+                    'rule_source': 'business_config',
+                    'commission_type': 'Fixed',
+                    'configured_value': 20.0,
+                    'eligible_amount': 585.0,
+                    'commission_amount': 20.0,
                     'created_at': todayStr,
                   },
                 ],
@@ -598,11 +694,27 @@ void main() {
           find.text('Order #ORD-0091 – Staff Commission Details'),
           findsOneWidget,
         );
-        expect(
-          find.text('Special Platter • product_group'),
-          findsOneWidget,
+        expect(find.text('Item / Source'), findsOneWidget);
+        expect(find.text('Commission Name'), findsOneWidget);
+        expect(find.text('Amount'), findsOneWidget);
+
+        // Table header uses light green background.
+        final dialogTable = tester.widget<Table>(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.byType(Table),
+          ),
         );
-        expect(find.text('Dessert Box • staff_percentage'), findsNothing);
+        final headerDecor = dialogTable.children.first.decoration as BoxDecoration;
+        expect(headerDecor.color, AppConstants.posGreenLight);
+
+        expect(find.text('Special Platter'), findsOneWidget);
+        expect(find.text('VIP Combos'), findsOneWidget);
+        expect(find.text('Staff Commission'), findsOneWidget);
+        expect(find.textContaining('product_group'), findsNothing);
+        expect(find.textContaining('category_group'), findsNothing);
+        expect(find.textContaining('business_config'), findsNothing);
+        expect(find.text('Dessert Box'), findsNothing);
 
         // Close popup.
         await tester.tap(
@@ -620,7 +732,7 @@ void main() {
         expect(find.byType(SidebarWidget), findsOneWidget);
         expect(find.byType(StaffCommissionDetailsScreen), findsNothing);
 
-        // Open cashier_anu details and verify staff isolation (never mixes waiter_ravi orders!).
+        // Open cashier_anu details and verify staff isolation + Business/Staff names.
         await tester.tap(find.text('View Details').at(1));
         await tester.pumpAndSettle();
         expect(requestedDetailsUserIds, contains(8));
@@ -633,8 +745,12 @@ void main() {
           find.text('Order #3005 – Staff Commission Details'),
           findsOneWidget,
         );
-        expect(find.text('Dessert Box • staff_percentage'), findsOneWidget);
-        expect(find.text('Special Platter • product_group'), findsNothing);
+        expect(find.text('Dessert Box'), findsOneWidget);
+        expect(find.text('Order Rule'), findsOneWidget);
+        expect(find.text('Staff Commission'), findsOneWidget);
+        expect(find.text('Business Commission'), findsOneWidget);
+        expect(find.textContaining('business_config'), findsNothing);
+        expect(find.text('Special Platter'), findsNothing);
       },
     );
 

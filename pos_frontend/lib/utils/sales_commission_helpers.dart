@@ -195,6 +195,39 @@ String normalizeCommissionOrderType(String raw) {
   }
 }
 
+/// Resolves the primary "Item / Source" label displayed in the Staff Commission
+/// breakdown table (`Product Name`, `Category Name`, or `'Order Rule'`).
+String resolveCommissionItemSource(CommissionLedgerEntry entry) {
+  final product = entry.productName?.trim();
+  if (product != null && product.isNotEmpty) return product;
+  final category = entry.categoryName?.trim();
+  if (category != null && category.isNotEmpty) return category;
+  return 'Order Rule';
+}
+
+/// Resolves the human-readable "Commission Name" for a ledger entry:
+/// - `business_config` -> `'Business Commission'`
+/// - `staff_user` / `staff_*` / `user` -> `'Staff Commission'`
+/// - `product_group` / `category_group` / others -> the commission group name only.
+String resolveCommissionDisplayName(CommissionLedgerEntry entry) {
+  final src = entry.ruleSource.trim().toLowerCase();
+  if (src == 'business_config' || src == 'business') {
+    return 'Business Commission';
+  }
+  if (src == 'staff_user' || src == 'user' || src.startsWith('staff')) {
+    return 'Staff Commission';
+  }
+  final group = entry.groupName?.trim();
+  if (group != null && group.isNotEmpty) {
+    return group;
+  }
+  final category = entry.categoryName?.trim();
+  if (category != null && category.isNotEmpty) {
+    return category;
+  }
+  return 'Commission Group';
+}
+
 /// Slice data for the dashboard Staff Commission Pie Chart.
 class StaffCommissionPieSlice {
   const StaffCommissionPieSlice({
