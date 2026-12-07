@@ -1334,6 +1334,7 @@ var commPctInput = document.getElementById('comm-pct');
 var commStatusSelect = document.getElementById('comm-status');
 var commFormError = document.getElementById('comm-form-error');
 var btnSaveCommission = document.getElementById('btn-save-commission');
+var commModuleEnabled = true;
 
 function showCommError(msg) {
   if (!commFormError) return;
@@ -1348,17 +1349,24 @@ function showCommError(msg) {
 
 function syncCommissionTabUI() {
   if (!commEnabledToggle) return;
-  var enabled = Boolean(commEnabledToggle.checked);
+  if (!commModuleEnabled) commEnabledToggle.checked = false;
+  commEnabledToggle.disabled = !commModuleEnabled;
+  var enabled = commModuleEnabled && Boolean(commEnabledToggle.checked);
   if (commEnabledLabel) commEnabledLabel.textContent = enabled ? 'ON' : 'OFF';
   if (commEnabledBadge) {
-    commEnabledBadge.textContent = enabled ? 'Enabled (ON)' : 'Disabled (OFF)';
+    commEnabledBadge.textContent = !commModuleEnabled
+      ? 'Module Disabled'
+      : (enabled ? 'Enabled (ON)' : 'Disabled (OFF)');
     commEnabledBadge.className = 'badge ' + (enabled ? 'badge-active' : 'badge-inactive');
   }
   if (commEnabledHint) {
-    commEnabledHint.textContent = enabled
-      ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
-      : 'OFF — POS saves OFF locally at startup and omits all commission queries on checkout.';
+    commEnabledHint.textContent = !commModuleEnabled
+      ? 'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable the Sales Commission module first to activate Business Sales Commission.'
+      : enabled
+        ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
+        : 'OFF — POS saves OFF locally at startup and omits all commission queries on checkout.';
   }
+  if (btnSaveCommission) btnSaveCommission.disabled = !commModuleEnabled;
   if (commRuleSection) commRuleSection.style.display = enabled ? 'block' : 'none';
 
   var t = commTypeSelect ? (commTypeSelect.value || 'None') : 'None';
@@ -1376,8 +1384,9 @@ function fetchCommissionConfig() {
     .then(function (data) {
       if (data && data.success && data.config) {
         var c = data.config;
+        commModuleEnabled = c.module_enabled !== false;
         if (commEnabledToggle) {
-          commEnabledToggle.checked = Boolean(c.is_commission_enabled || c.sales_commission_enabled);
+          commEnabledToggle.checked = commModuleEnabled && Boolean(c.is_commission_enabled || c.sales_commission_enabled);
         }
         if (commTypeSelect) commTypeSelect.value = c.commission_type || 'None';
         if (commMinAmtInput) commMinAmtInput.value = String(c.minimum_order_amount != null ? c.minimum_order_amount : 0);
@@ -1441,6 +1450,7 @@ if (btnSaveCommission) {
           fetchCommissionConfig();
           toast(enabled ? 'Commission configuration saved successfully.' : 'Business sales commission turned OFF.', 'success');
         } else {
+          fetchCommissionConfig();
           showCommError((data && data.message) || 'Failed to save Commission Configuration.');
         }
       })

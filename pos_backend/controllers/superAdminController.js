@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 const { JWT_SECRET } = require('../middleware/superAdminMiddleware');
 const { toDateString, isExpired } = require('../utils/license');
+const { deactivateSalesCommissionConfig } = require('../services/commissionService');
 
 const SECRET_REGISTRATION_KEY = '9025420000';
 
@@ -222,6 +223,7 @@ async function ensureRequiredColumns() {
   try {
     const { ensureColumn } = require('../config/ensureSchema');
     await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'renewal_date', 'DATE NULL');
   } catch (_) { }
 }
@@ -256,6 +258,7 @@ async function getBusinesses(req, res) {
         COALESCE(b.module_email_configuration, 0) AS module_email_configuration,
         COALESCE(b.module_stock_management, 0) AS module_stock_management,
         COALESCE(b.module_smart_ordering, 0) AS module_smart_ordering,
+        COALESCE(b.module_sales_commission, 0) AS module_sales_commission,
         COUNT(DISTINCT t.id) AS total_terminals,
         COUNT(DISTINCT s.id) AS total_staff,
         COUNT(DISTINCT o.id) AS total_orders
@@ -291,6 +294,7 @@ async function getBusinesses(req, res) {
         COALESCE(u.module_email_configuration, 0) AS module_email_configuration,
         COALESCE(u.module_stock_management, 0) AS module_stock_management,
         COALESCE(u.module_smart_ordering, 0) AS module_smart_ordering,
+        COALESCE(u.module_sales_commission, 0) AS module_sales_commission,
         COUNT(DISTINCT t.id) AS total_terminals,
         COUNT(DISTINCT s.id) AS total_staff,
         COUNT(DISTINCT o.id) AS total_orders
@@ -318,6 +322,7 @@ async function getBusinesses(req, res) {
             [businesses] = await db.query(userFallbackQuery);
             businesses.forEach((b) => {
               b.module_smart_ordering = 0;
+              b.module_sales_commission = 0;
               b.renewal_date = null;
             });
           }
@@ -359,6 +364,7 @@ async function getBusinesses(req, res) {
         module_email_configuration: Boolean(b.module_email_configuration),
         module_stock_management: Boolean(b.module_stock_management),
         module_smart_ordering: Boolean(b.module_smart_ordering),
+        module_sales_commission: Boolean(b.module_sales_commission),
       })),
     });
   } catch (error) {
@@ -401,6 +407,7 @@ async function getBusinessById(req, res) {
         COALESCE(b.module_email_configuration, 0) AS module_email_configuration,
         COALESCE(b.module_stock_management, 0) AS module_stock_management,
         COALESCE(b.module_smart_ordering, 0) AS module_smart_ordering,
+        COALESCE(b.module_sales_commission, 0) AS module_sales_commission,
         COUNT(DISTINCT t.id) AS total_terminals,
         COUNT(DISTINCT s.id) AS total_staff,
         COUNT(DISTINCT o.id) AS total_orders
@@ -437,6 +444,7 @@ async function getBusinessById(req, res) {
         COALESCE(u.module_email_configuration, 0) AS module_email_configuration,
         COALESCE(u.module_stock_management, 0) AS module_stock_management,
         COALESCE(u.module_smart_ordering, 0) AS module_smart_ordering,
+        COALESCE(u.module_sales_commission, 0) AS module_sales_commission,
         COUNT(DISTINCT t.id) AS total_terminals,
         COUNT(DISTINCT s.id) AS total_staff,
         COUNT(DISTINCT o.id) AS total_orders
@@ -464,6 +472,7 @@ async function getBusinessById(req, res) {
             [rows] = await db.query(userFallbackQuery, [id, id]);
             if (rows.length > 0) {
               rows[0].module_smart_ordering = 0;
+              rows[0].module_sales_commission = 0;
               rows[0].renewal_date = null;
             }
           }
@@ -519,6 +528,7 @@ async function getBusinessById(req, res) {
         module_email_configuration: Boolean(b.module_email_configuration),
         module_stock_management: Boolean(b.module_stock_management),
         module_smart_ordering: Boolean(b.module_smart_ordering),
+        module_sales_commission: Boolean(b.module_sales_commission),
       },
     });
   } catch (error) {
@@ -599,6 +609,7 @@ async function updateBusinessModules(req, res) {
       module_email_configuration,
       module_stock_management,
       module_smart_ordering,
+      module_sales_commission,
     } = req.body;
 
     // Quick Sale must ALWAYS remain enabled (1) by default
@@ -610,6 +621,7 @@ async function updateBusinessModules(req, res) {
     const emailConfig = module_email_configuration === true || module_email_configuration === 1 || module_email_configuration === '1' ? 1 : 0;
     const stock = module_stock_management === true || module_stock_management === 1 || module_stock_management === '1' ? 1 : 0;
     const smartOrdering = module_smart_ordering === true || module_smart_ordering === 1 || module_smart_ordering === '1' ? 1 : 0;
+    const salesCommission = module_sales_commission === true || module_sales_commission === 1 || module_sales_commission === '1' ? 1 : 0;
 
     // Support lookup by integer users.id or char(3) users.business_id
     let business = null;
@@ -647,9 +659,10 @@ async function updateBusinessModules(req, res) {
              module_barcode = ?,
              module_email_configuration = ?,
              module_stock_management = ?,
-             module_smart_ordering = ?
+             module_smart_ordering = ?,
+             module_sales_commission = ?
          WHERE business_id = ? OR id = ?`,
-        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
+        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission, business.business_id, business.id]
       );
     } catch (_) {}
 
@@ -664,9 +677,10 @@ async function updateBusinessModules(req, res) {
              module_barcode = ?,
              module_email_configuration = ?,
              module_stock_management = ?,
-             module_smart_ordering = ?
+             module_smart_ordering = ?,
+             module_sales_commission = ?
          WHERE business_id = ? OR id = ?`,
-        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
+        [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission, business.business_id, business.id]
       );
     } catch (upErr) {
       if (upErr && upErr.code === 'ER_BAD_FIELD_ERROR') {
@@ -681,9 +695,10 @@ async function updateBusinessModules(req, res) {
                  module_barcode = ?,
                  module_email_configuration = ?,
                  module_stock_management = ?,
-                 module_smart_ordering = ?
+                 module_smart_ordering = ?,
+                 module_sales_commission = ?
              WHERE business_id = ? OR id = ?`,
-            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, business.business_id, business.id]
+            [dineIn, quickSale, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission, business.business_id, business.id]
           );
         } catch (_) {
           await db.execute(
@@ -702,6 +717,12 @@ async function updateBusinessModules(req, res) {
       }
     }
 
+    // When Super Admin turns OFF the Sales Commission Module, immediately turn OFF
+    // "Enable Business Sales Commission" in Customer Admin config as well.
+    if (salesCommission === 0 && business.business_id) {
+      await deactivateSalesCommissionConfig(db, business.business_id);
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Business module configuration updated successfully.',
@@ -715,6 +736,7 @@ async function updateBusinessModules(req, res) {
         module_email_configuration: Boolean(emailConfig),
         module_stock_management: Boolean(stock),
         module_smart_ordering: Boolean(smartOrdering),
+        module_sales_commission: Boolean(salesCommission),
       },
     });
   } catch (error) {

@@ -1996,6 +1996,7 @@ async function ensureBusinessModulesSchema() {
     await ensureColumn('users', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'renewal_date', 'DATE NULL');
 
     // Ensure Quick Sale is enabled (1) by default on existing businesses
@@ -2016,6 +2017,7 @@ async function ensureBusinessModulesSchema() {
           module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
           module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
           module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+          module_sales_commission TINYINT(1) NOT NULL DEFAULT 0,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           INDEX idx_pos_modules_business (business_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -2031,6 +2033,7 @@ async function ensureBusinessModulesSchema() {
       await ensureColumn('pos_modules', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
       await ensureColumn('pos_modules', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
       await ensureColumn('pos_modules', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('pos_modules', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
       await ensureColumn('pos_modules', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
       await ensureIndex('pos_modules', 'idx_pos_modules_business', 'business_id');
     }
@@ -2046,9 +2049,10 @@ async function ensureBusinessModulesSchema() {
         module_barcode,
         module_email_configuration,
         module_stock_management,
-        module_smart_ordering
+        module_smart_ordering,
+        module_sales_commission
       )
-      SELECT business_id, 0, 1, 0, 0, 0, 0, 0, 0
+      SELECT business_id, 0, 1, 0, 0, 0, 0, 0, 0, 0
       FROM users
       WHERE (role = 'Admin' OR company_name IS NOT NULL)
         AND business_id IS NOT NULL
@@ -2164,6 +2168,7 @@ async function ensureMandatoryBusinessIdSchema() {
         module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
         module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
         module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
+        module_sales_commission TINYINT(1) NOT NULL DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_businesses_biz (business_id),
@@ -2195,6 +2200,7 @@ async function ensureMandatoryBusinessIdSchema() {
     await ensureColumn('businesses', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('businesses', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('businesses', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
 
     // 8. Safely migrate existing business data from users table into businesses base table
     await db.query(`
@@ -2204,7 +2210,7 @@ async function ensureMandatoryBusinessIdSchema() {
         expiration_date, renewal_date, renewal_status,
         module_dine_in, module_quick_sale, module_analytics_dashboard,
         module_printers, module_barcode, module_email_configuration,
-        module_stock_management, module_smart_ordering, created_at
+        module_stock_management, module_smart_ordering, module_sales_commission, created_at
       )
       SELECT 
         u.business_id,
@@ -2225,6 +2231,7 @@ async function ensureMandatoryBusinessIdSchema() {
         COALESCE(u.module_email_configuration, 0),
         COALESCE(u.module_stock_management, 0),
         COALESCE(u.module_smart_ordering, 0),
+        COALESCE(u.module_sales_commission, 0),
         u.created_at
       FROM users u
       WHERE (u.role = 'Admin' OR u.company_name IS NOT NULL)
@@ -2252,7 +2259,8 @@ async function ensureMandatoryBusinessIdSchema() {
         module_barcode = VALUES(module_barcode),
         module_email_configuration = VALUES(module_email_configuration),
         module_stock_management = VALUES(module_stock_management),
-        module_smart_ordering = VALUES(module_smart_ordering);
+        module_smart_ordering = VALUES(module_smart_ordering),
+        module_sales_commission = VALUES(module_sales_commission);
     `);
     console.log('🛠️  Ensured base table businesses, columns/indexes, and migrated data from users');
   } catch (error) {

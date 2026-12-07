@@ -352,6 +352,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const emailToggle = document.getElementById('modToggleEmail');
           const stockToggle = document.getElementById('modToggleStock');
           const smartOrderingToggle = document.getElementById('modToggleSmartOrdering');
+          const salesCommissionToggle = document.getElementById('modToggleSalesCommission');
 
           if (dineInToggle) dineInToggle.checked = Boolean(biz.module_dine_in);
           if (quickSaleToggle) {
@@ -364,6 +365,7 @@ document.addEventListener('DOMContentLoaded', () => {
           if (emailToggle) emailToggle.checked = Boolean(biz.module_email_configuration);
           if (stockToggle) stockToggle.checked = Boolean(biz.module_stock_management);
           if (smartOrderingToggle) smartOrderingToggle.checked = Boolean(biz.module_smart_ordering);
+          if (salesCommissionToggle) salesCommissionToggle.checked = Boolean(biz.module_sales_commission);
         }
 
         async function openBusinessDetailsModal(biz) {
@@ -439,6 +441,7 @@ document.addEventListener('DOMContentLoaded', () => {
               module_email_configuration: Boolean(document.getElementById('modToggleEmail')?.checked),
               module_stock_management: Boolean(document.getElementById('modToggleStock')?.checked),
               module_smart_ordering: Boolean(document.getElementById('modToggleSmartOrdering')?.checked),
+              module_sales_commission: Boolean(document.getElementById('modToggleSalesCommission')?.checked),
             };
 
             saveBizModulesBtn.disabled = true;
@@ -464,6 +467,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   biz.module_email_configuration = payload.module_email_configuration;
                   biz.module_stock_management = payload.module_stock_management;
                   biz.module_smart_ordering = payload.module_smart_ordering;
+                  biz.module_sales_commission = payload.module_sales_commission;
                 }
                 if (currentModalBusiness) {
                   currentModalBusiness.module_dine_in = payload.module_dine_in;
@@ -474,6 +478,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   currentModalBusiness.module_email_configuration = payload.module_email_configuration;
                   currentModalBusiness.module_stock_management = payload.module_stock_management;
                   currentModalBusiness.module_smart_ordering = payload.module_smart_ordering;
+                  currentModalBusiness.module_sales_commission = payload.module_sales_commission;
                 }
 
                 showToast(`Module configuration for "${name}" saved successfully!`);

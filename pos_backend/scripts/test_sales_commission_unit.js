@@ -349,6 +349,39 @@ async function runTests() {
       rBadMode
     );
     assert.equal(rBadMode.statusCode, 400);
+
+    // Verify module gating blocks enabling Business Sales Commission and reports false
+    let deactivatedCalled = false;
+    db.execute = async (sql) => {
+      const s = sql.replace(/\s+/g, ' ').trim();
+      if (s.includes('FROM businesses')) return [[{ module_sales_commission: 0 }]];
+      if (s.includes('FROM sales_commission_configs')) {
+        return [[{ is_commission_enabled: 1, commission_type: 'Fixed', minimum_order_amount: 0, fixed_commission_amount: 10, commission_percentage: 0, status: 'Active' }]];
+      }
+      if (s.startsWith('UPDATE sales_commission_configs SET is_commission_enabled = 0')) {
+        deactivatedCalled = true;
+        return [{ affectedRows: 1 }];
+      }
+      return [[]];
+    };
+    const blockedEnabled = await commissionService.isCommissionEnabledInDb(db, '100');
+    assert.equal(blockedEnabled, false);
+
+    const rBlockedUpsert = mockRes();
+    await salesCommissionController.upsertConfig(
+      { businessId: '100', body: { is_commission_enabled: true, commission_type: 'Fixed', fixed_commission_amount: 10 } },
+      rBlockedUpsert
+    );
+    assert.equal(rBlockedUpsert.statusCode, 403);
+    assert.equal(deactivatedCalled, true);
+
+    deactivatedCalled = false;
+    const rSyncDisabled = mockRes();
+    await salesCommissionController.getConfig({ businessId: '100' }, rSyncDisabled);
+    assert.equal(rSyncDisabled.statusCode, 200);
+    assert.equal(rSyncDisabled.data.config.module_enabled, false);
+    assert.equal(rSyncDisabled.data.config.is_commission_enabled, false);
+    assert.equal(deactivatedCalled, true);
   } finally {
     db.execute = origDbExecute;
   }
@@ -356,7 +389,9 @@ async function runTests() {
   console.log('✅ All Sales Commission v2 unit tests passed!');
 }
 
-runTests().catch((err) => {
-  console.error('❌ Sales Commission v2 unit tests failed:', err);
-  process.exit(1);
-});
+runTests()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error('❌ Sales Commission v2 unit tests failed:', err);
+    process.exit(1);
+  });

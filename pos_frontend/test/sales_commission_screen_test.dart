@@ -7,8 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/constants/pos_sections.dart';
+import 'package:flutter_frontend/models/business_module_config.dart';
 import 'package:flutter_frontend/screens/sales_commission_screen.dart';
 import 'package:flutter_frontend/screens/staff_commission_details_screen.dart';
+import 'package:flutter_frontend/services/business_module_service.dart';
 import 'package:flutter_frontend/services/sales_commission_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/utils/sales_commission_helpers.dart';
@@ -380,6 +382,15 @@ void main() {
     testWidgets(
       'Settings dropdown includes Sales Commission and navigates when selected',
       (tester) async {
+        BusinessModuleService.instance.setMockConfig(
+          BusinessModuleConfig(
+            businessId: '988',
+            moduleSalesCommission: true,
+            updatedAt: DateTime.now(),
+          ),
+        );
+        addTearDown(BusinessModuleService.instance.resetToDefault);
+
         PosSection? selected;
         tester.view.physicalSize = const Size(1400, 800);
         tester.view.devicePixelRatio = 1.0;

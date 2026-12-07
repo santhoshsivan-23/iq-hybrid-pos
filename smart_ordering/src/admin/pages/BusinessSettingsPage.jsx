@@ -152,6 +152,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const [savingPoints, setSavingPoints] = useState(false);
 
   // Commission Configuration state (Master toggle + Business Sales Commission)
+  const [commModuleEnabled, setCommModuleEnabled] = useState(true);
   const [commEnabled, setCommEnabled] = useState(false);
   const [commType, setCommType] = useState('None');
   const [commMinOrder, setCommMinOrder] = useState('0');
@@ -245,7 +246,9 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     try {
       const res = await AdminApi.get(`/api/sales-commission/config${bizQuery}`);
       const c = res?.config || {};
-      setCommEnabled(Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
+      const modEnabled = c.module_enabled !== false;
+      setCommModuleEnabled(modEnabled);
+      setCommEnabled(modEnabled && Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
       setCommType(c.commission_type || 'None');
       setCommMinOrder(String(c.minimum_order_amount ?? 0));
       setCommFixedAmt(String(c.fixed_commission_amount ?? 0));
@@ -675,6 +678,12 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const handleSaveCommission = async (e) => {
     e?.preventDefault();
     setCommFormErr('');
+
+    if (!commModuleEnabled) {
+      return setCommFormErr(
+        'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable it first to activate Business Sales Commission.'
+      );
+    }
 
     if (!commEnabled) {
       setSavingComm(true);
@@ -1680,9 +1689,9 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                 <p>Enable or disable Business Sales Commission. POS syncs this flag at startup and skips all commission queries when OFF.</p>
               </div>
             </div>
-            <span className={`adm-badge ${commEnabled ? 'adm-badge-green' : 'adm-badge-gray'}`}>
+            <span className={`adm-badge ${commModuleEnabled && commEnabled ? 'adm-badge-green' : 'adm-badge-gray'}`}>
               <span className="adm-status-dot" />
-              {commEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}
+              {!commModuleEnabled ? 'Module Disabled' : (commEnabled ? 'Enabled (ON)' : 'Disabled (OFF)')}
             </span>
           </div>
 
@@ -1713,24 +1722,35 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                   Enable Business Sales Commission
                 </div>
                 <div style={{ fontSize: 12.5, color: '#475569', marginTop: 2 }}>
-                  {commEnabled
-                    ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
-                    : 'OFF — POS stores OFF locally at app startup and omits all commission queries on checkout.'}
+                  {!commModuleEnabled
+                    ? 'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable the module first to activate commission.'
+                    : commEnabled
+                      ? 'ON — Configure Business Sales Commission rules below; POS sends this enabled flag on completed orders.'
+                      : 'OFF — POS stores OFF locally at app startup and omits all commission queries on checkout.'}
                 </div>
               </div>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 600 }}>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  cursor: commModuleEnabled ? 'pointer' : 'not-allowed',
+                  fontWeight: 600,
+                }}
+              >
                 <input
                   id="bs-comm-enabled"
                   type="checkbox"
-                  checked={commEnabled}
+                  checked={commModuleEnabled && commEnabled}
+                  disabled={!commModuleEnabled}
                   onChange={(e) => setCommEnabled(e.target.checked)}
                   style={{ width: 18, height: 18 }}
                 />
-                <span>{commEnabled ? 'ON' : 'OFF'}</span>
+                <span>{commModuleEnabled && commEnabled ? 'ON' : 'OFF'}</span>
               </label>
             </div>
 
-            {commEnabled ? (
+            {commModuleEnabled && commEnabled ? (
               <div className="adm-modal-section" style={{ marginBottom: 18 }}>
                 <div className="adm-modal-section-title">
                   <FiPercent /> Business Sales Commission Configuration
@@ -1844,7 +1864,11 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                   </>
                 ) : null}
               </div>
-              <button type="submit" className="adm-btn adm-btn-primary" disabled={savingComm}>
+              <button
+                type="submit"
+                className="adm-btn adm-btn-primary"
+                disabled={savingComm || !commModuleEnabled}
+              >
                 <FiSave />
                 <span>{savingComm ? 'Saving…' : 'Save Commission Configuration'}</span>
               </button>

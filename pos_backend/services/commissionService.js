@@ -68,6 +68,91 @@ function parseCommissionEnabledFlag(raw) {
 }
 
 /**
+ * Checks whether the Sales Commission module is permitted & active for a business
+ * (`businesses` / `users` Super Admin flag AND `pos_modules` customer selection).
+ * Gracefully falls back to `true` when tenant module tables/rows are absent
+ * (e.g., offline mocked connection in unit tests).
+ */
+async function isSalesCommissionModuleEnabled(runner, businessId) {
+  const cleanBiz = businessId ? String(businessId).trim() : '';
+  if (!runner || !cleanBiz) return false;
+  try {
+    let superAdminAllowed = null;
+    try {
+      const [bRows] = await runner.execute(
+        'SELECT module_sales_commission FROM businesses WHERE business_id = ? LIMIT 1',
+        [cleanBiz]
+      );
+      if (bRows.length > 0 && bRows[0].module_sales_commission !== undefined) {
+        superAdminAllowed = Number(bRows[0].module_sales_commission) === 1;
+      }
+    } catch (err) {
+      if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
+        throw err;
+      }
+    }
+
+    if (superAdminAllowed === null) {
+      try {
+        const [uRows] = await runner.execute(
+          `SELECT module_sales_commission FROM users
+            WHERE business_id = ?
+            ORDER BY (role = 'Admin') DESC, id ASC LIMIT 1`,
+          [cleanBiz]
+        );
+        if (uRows.length > 0 && uRows[0].module_sales_commission !== undefined) {
+          superAdminAllowed = Number(uRows[0].module_sales_commission) === 1;
+        }
+      } catch (err) {
+        if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
+          throw err;
+        }
+      }
+    }
+
+    if (superAdminAllowed === false) return false;
+
+    try {
+      const [pmRows] = await runner.execute(
+        'SELECT module_sales_commission FROM pos_modules WHERE business_id = ? LIMIT 1',
+        [cleanBiz]
+      );
+      if (pmRows.length > 0 && pmRows[0].module_sales_commission !== undefined) {
+        return Number(pmRows[0].module_sales_commission) === 1;
+      }
+    } catch (err) {
+      if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
+        throw err;
+      }
+    }
+
+    return superAdminAllowed !== null ? superAdminAllowed : true;
+  } catch (err) {
+    if (err && err.code === 'ER_NO_SUCH_TABLE') return true;
+    throw err;
+  }
+}
+
+/**
+ * Turns OFF `is_commission_enabled` in `sales_commission_configs` for a business
+ * (used automatically whenever the Sales Commission module is turned off).
+ */
+async function deactivateSalesCommissionConfig(runner, businessId) {
+  const cleanBiz = businessId ? String(businessId).trim() : '';
+  if (!runner || !cleanBiz) return;
+  try {
+    await runner.execute(
+      'UPDATE sales_commission_configs SET is_commission_enabled = 0 WHERE business_id = ?',
+      [cleanBiz]
+    );
+  } catch (err) {
+    if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
+      throw err;
+    }
+  }
+}
+
+/**
  * Single lightweight DB check used only when a caller omits
  * `sales_commission_enabled` from the order completion payload.
  */
@@ -75,6 +160,9 @@ async function isCommissionEnabledInDb(runner, businessId) {
   const cleanBiz = businessId ? String(businessId).trim() : '';
   if (!runner || !cleanBiz) return false;
   try {
+    if (!(await isSalesCommissionModuleEnabled(runner, cleanBiz))) {
+      return false;
+    }
     const [rows] = await runner.execute(
       `SELECT is_commission_enabled
          FROM sales_commission_configs
@@ -113,6 +201,9 @@ async function loadUserAssignedGroupIds(runner, businessId, userId) {
 
 async function loadBusinessCommissionConfig(runner, businessId) {
   if (!(await tableExists(runner, 'sales_commission_configs'))) {
+    return { moduleEnabled: false, businessConfig: null };
+  }
+  if (!(await isSalesCommissionModuleEnabled(runner, businessId))) {
     return { moduleEnabled: false, businessConfig: null };
   }
   const [cfgRows] = await runner.execute(
@@ -708,6 +799,8 @@ async function calculateAndPersistOrderCommission(
 
 module.exports = {
   parseCommissionEnabledFlag,
+  isSalesCommissionModuleEnabled,
+  deactivateSalesCommissionConfig,
   isCommissionEnabledInDb,
   calculateAndPersistOrderCommission,
   loadActiveRulesForBusiness,

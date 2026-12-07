@@ -20,6 +20,7 @@ import {
   FaMagnifyingGlass,
   FaMobileScreenButton,
   FaPause,
+  FaPercent,
   FaPlay,
   FaPrint,
   FaReceipt,
@@ -127,6 +128,18 @@ const MODULE_ITEMS = [
     },
     locked: false,
   },
+  {
+    key: 'module_sales_commission',
+    title: 'Sales Commission Module',
+    desc: 'Staff sales commission dashboard, rule groups, and automated order commission tracking.',
+    icon: FaPercent,
+    iconStyle: {
+      background: 'rgba(34, 197, 94, 0.15)',
+      color: '#22c55e',
+      borderColor: 'rgba(34, 197, 94, 0.3)',
+    },
+    locked: false,
+  },
 ];
 
 function extractModules(biz) {
@@ -139,6 +152,7 @@ function extractModules(biz) {
     module_email_configuration: Boolean(biz?.module_email_configuration),
     module_stock_management: Boolean(biz?.module_stock_management),
     module_smart_ordering: Boolean(biz?.module_smart_ordering),
+    module_sales_commission: Boolean(biz?.module_sales_commission),
   };
 }
 

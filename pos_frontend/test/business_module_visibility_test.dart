@@ -354,6 +354,80 @@ void main() {
       expect(find.text('Analysis'), findsOneWidget);
       expect(find.text('Stock Management'), findsNothing);
     });
+
+    testWidgets('When Sales Commission disabled: Hides Sales Commission from header settings popup while keeping others',
+        (tester) async {
+      BusinessModuleService.instance.setMockConfig(
+        BusinessModuleConfig(
+          businessId: '001',
+          moduleAnalyticsDashboard: true,
+          moduleStockManagement: true,
+          moduleSalesCommission: false,
+          updatedAt: DateTime.now(),
+        ),
+      );
+
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            appBar: PreferredSize(
+              preferredSize: const Size.fromHeight(68),
+              child: AppHeader(
+                activeSection: PosSection.quickSale,
+                onSectionSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await settleScreen(tester);
+
+      await tester.tap(find.byTooltip('Settings menu'));
+      await settleScreen(tester);
+
+      expect(find.text('Sales Commission'), findsNothing);
+      expect(find.text('Analysis'), findsOneWidget);
+      expect(find.text('Stock Management'), findsOneWidget);
+    });
+
+    testWidgets('When Sales Commission enabled: Shows Sales Commission in header settings popup',
+        (tester) async {
+      BusinessModuleService.instance.setMockConfig(
+        BusinessModuleConfig(
+          businessId: '001',
+          moduleSalesCommission: true,
+          updatedAt: DateTime.now(),
+        ),
+      );
+
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            appBar: PreferredSize(
+              preferredSize: const Size.fromHeight(68),
+              child: AppHeader(
+                activeSection: PosSection.quickSale,
+                onSectionSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await settleScreen(tester);
+
+      await tester.tap(find.byTooltip('Settings menu'));
+      await settleScreen(tester);
+
+      expect(find.text('Sales Commission'), findsOneWidget);
+    });
   });
 
   group('Settings Screen Visibility Rules', () {

@@ -45,6 +45,7 @@ void main() {
       expect(config.isEmailConfigEnabled, isFalse);
       expect(config.isStockManagementEnabled, isFalse);
       expect(config.isSmartOrderingEnabled, isFalse);
+      expect(config.isSalesCommissionEnabled, isFalse);
     });
 
     test('Quick Sale getter strictly returns true even if initialized with false', () {
@@ -73,6 +74,7 @@ void main() {
         moduleEmailConfiguration: false,
         moduleStockManagement: true,
         moduleSmartOrdering: true,
+        moduleSalesCommission: true,
         updatedAt: DateTime.parse('2026-11-20T12:00:00.000Z'),
       );
 
@@ -86,6 +88,7 @@ void main() {
       expect(map['module_email_configuration'], equals(0));
       expect(map['module_stock_management'], equals(1));
       expect(map['module_smart_ordering'], equals(1));
+      expect(map['module_sales_commission'], equals(1));
 
       final restored = BusinessModuleConfig.fromMap(map);
       expect(restored.businessId, equals('001'));
@@ -98,6 +101,7 @@ void main() {
       expect(restored.isEmailConfigEnabled, isFalse);
       expect(restored.isStockManagementEnabled, isTrue);
       expect(restored.isSmartOrderingEnabled, isTrue);
+      expect(restored.isSalesCommissionEnabled, isTrue);
     });
 
     test('Parses correctly from /api/account/modules API payload', () {
@@ -122,6 +126,7 @@ void main() {
           'module_email_configuration': true,
           'module_stock_management': false,
           'module_smart_ordering': true,
+          'module_sales_commission': true,
         },
       };
 
@@ -141,6 +146,7 @@ void main() {
       expect(config.isEmailConfigEnabled, isTrue);
       expect(config.isStockManagementEnabled, isFalse);
       expect(config.isSmartOrderingEnabled, isTrue);
+      expect(config.isSalesCommissionEnabled, isTrue);
     });
   });
 

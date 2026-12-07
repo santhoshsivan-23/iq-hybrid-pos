@@ -523,11 +523,13 @@ class _AppHeaderState extends State<AppHeader> {
             TerminalService.instance.current?.isPrimary ?? false;
         final isAnalytics = moduleConfig.isAnalyticsEnabled;
         final isStock = moduleConfig.isStockManagementEnabled;
+        final isSalesCommission = moduleConfig.isSalesCommissionEnabled;
 
         final visibleSections = kHeaderSettingsSections.where((section) {
           if (section == PosSection.terminals && !isPrimaryTerminal) return false;
           if (section == PosSection.analysis && !isAnalytics) return false;
           if (section == PosSection.stockManagement && !isStock) return false;
+          if (section == PosSection.salesCommission && !isSalesCommission) return false;
           return true;
         }).toList();
 

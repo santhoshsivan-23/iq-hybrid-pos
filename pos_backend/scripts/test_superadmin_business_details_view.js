@@ -73,6 +73,7 @@ async function runTests() {
     assert(typeof bizDetails.module_barcode === 'boolean', 'Barcode boolean toggle present');
     assert(typeof bizDetails.module_email_configuration === 'boolean', 'Email configuration boolean toggle present');
     assert(typeof bizDetails.module_stock_management === 'boolean', 'Stock management boolean toggle present');
+    assert(typeof bizDetails.module_sales_commission === 'boolean', 'Sales Commission boolean toggle present');
 
     // 3. Test non-existent business
     const notFoundRes = createMockRes();
@@ -92,6 +93,7 @@ async function runTests() {
           module_barcode: false,
           module_email_configuration: true,
           module_stock_management: false,
+          module_sales_commission: true,
         },
       },
       updateRes
@@ -105,6 +107,7 @@ async function runTests() {
     assert(updateRes.jsonData.modules.module_barcode === false, 'Barcode set to false');
     assert(updateRes.jsonData.modules.module_email_configuration === true, 'Email Config set to true');
     assert(updateRes.jsonData.modules.module_stock_management === false, 'Stock Mgmt set to false');
+    assert(updateRes.jsonData.modules.module_sales_commission === true, 'Sales Commission set to true');
 
     // 5. Re-open Business Details view and verify previously saved configurations load
     const reopenedRes = createMockRes();
@@ -118,6 +121,7 @@ async function runTests() {
     assert(reopenedBiz.module_barcode === false, 'Saved Barcode state persisted and reloaded');
     assert(reopenedBiz.module_email_configuration === true, 'Saved Email Config state persisted and reloaded');
     assert(reopenedBiz.module_stock_management === false, 'Saved Stock Mgmt state persisted and reloaded');
+    assert(reopenedBiz.module_sales_commission === true, 'Saved Sales Commission state persisted and reloaded');
 
     console.log(`\n🏁 Summary: ${passed} Passed, ${failed} Failed.`);
     process.exit(failed > 0 ? 1 : 0);

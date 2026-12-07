@@ -63,6 +63,12 @@
       desc: 'Table QR code ordering, customer self-service menu, and real-time smart order dispatching.',
       locked: false,
     },
+    {
+      key: 'module_sales_commission',
+      name: 'Sales Commission',
+      desc: 'Staff sales commission dashboard, rule groups, and automated order commission tracking.',
+      locked: false,
+    },
   ];
 
   var currentData = null;

@@ -53,6 +53,7 @@ async function runTests() {
     assert(typeof firstBiz.module_barcode === 'boolean', 'firstBiz has boolean module_barcode');
     assert(typeof firstBiz.module_email_configuration === 'boolean', 'firstBiz has boolean module_email_configuration');
     assert(typeof firstBiz.module_stock_management === 'boolean', 'firstBiz has boolean module_stock_management');
+    assert(typeof firstBiz.module_sales_commission === 'boolean', 'firstBiz has boolean module_sales_commission');
 
     // 2. Test updateBusinessModules on firstBiz
     let updateReq = {
@@ -65,6 +66,7 @@ async function runTests() {
         module_barcode: true,
         module_email_configuration: false,
         module_stock_management: false,
+        module_sales_commission: true,
       },
     };
     let updateRes = {
@@ -88,6 +90,7 @@ async function runTests() {
     assert(updateRes.jsonData.modules.module_analytics_dashboard === true, 'Analytics updated to true');
     assert(updateRes.jsonData.modules.module_printers === false, 'Printers updated to false');
     assert(updateRes.jsonData.modules.module_barcode === true, 'Barcode updated to true');
+    assert(updateRes.jsonData.modules.module_sales_commission === true, 'Sales Commission updated to true');
 
     // 3. Verify in database that firstBiz was updated
     const [dbRows] = await db.query(

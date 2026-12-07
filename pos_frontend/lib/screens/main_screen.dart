@@ -320,7 +320,8 @@ class _MainScreenState extends State<MainScreen> {
             (_selectedSection == PosSection.printers && !moduleConfig.isPrintersEnabled) ||
             (_selectedSection == PosSection.barcodeScanner && !moduleConfig.isBarcodeEnabled) ||
             (_selectedSection == PosSection.analysis && !moduleConfig.isAnalyticsEnabled) ||
-            (_selectedSection == PosSection.stockManagement && !moduleConfig.isStockManagementEnabled);
+            (_selectedSection == PosSection.stockManagement && !moduleConfig.isStockManagementEnabled) ||
+            (_selectedSection == PosSection.salesCommission && !moduleConfig.isSalesCommissionEnabled);
 
         if (isSectionDisabled) {
           _selectedSection = PosSection.quickSale;

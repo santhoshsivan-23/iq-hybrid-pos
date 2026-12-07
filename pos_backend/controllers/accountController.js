@@ -7,6 +7,7 @@ const {
 } = require('../utils/validators');
 const { toDateString, isExpired, daysRemaining } = require('../utils/license');
 const { passwordFingerprint } = require('./authController');
+const { deactivateSalesCommissionConfig } = require('../services/commissionService');
 
 // ─────────────────────────────────────────
 // The only columns ever sent back to a client. `password` is deliberately
@@ -25,7 +26,8 @@ const ACCOUNT_COLUMNS = `
   COALESCE(module_barcode, 0) AS module_barcode,
   COALESCE(module_email_configuration, 0) AS module_email_configuration,
   COALESCE(module_stock_management, 0) AS module_stock_management,
-  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+  COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+  COALESCE(module_sales_commission, 0) AS module_sales_commission
 `;
 
 // The only columns a user may change. Anything else in the request body —
@@ -56,6 +58,7 @@ async function ensureRequiredColumns() {
     await ensureColumn('users', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn('users', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('users', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
   } catch (_) { }
 }
 
@@ -79,7 +82,8 @@ async function findAccountById(id) {
          COALESCE(b.module_barcode, u.module_barcode, 0) AS module_barcode,
          COALESCE(b.module_email_configuration, u.module_email_configuration, 0) AS module_email_configuration,
          COALESCE(b.module_stock_management, u.module_stock_management, 0) AS module_stock_management,
-         COALESCE(b.module_smart_ordering, u.module_smart_ordering, 0) AS module_smart_ordering
+         COALESCE(b.module_smart_ordering, u.module_smart_ordering, 0) AS module_smart_ordering,
+         COALESCE(b.module_sales_commission, u.module_sales_commission, 0) AS module_sales_commission
        FROM users u
        LEFT JOIN businesses b ON b.business_id = u.business_id
        WHERE u.id = ?`,
@@ -117,6 +121,7 @@ async function findAccountById(id) {
             module_email_configuration: 0,
             module_stock_management: 0,
             module_smart_ordering: 0,
+            module_sales_commission: 0,
           };
         }
         return null;
@@ -180,6 +185,7 @@ async function getAccount(req, res) {
       module_email_configuration: Boolean(account.module_email_configuration),
       module_stock_management: Boolean(account.module_stock_management),
       module_smart_ordering: Boolean(account.module_smart_ordering),
+      module_sales_commission: Boolean(account.module_sales_commission),
     };
 
     const [posRows] = await db.execute(
@@ -196,6 +202,7 @@ async function getAccount(req, res) {
       module_email_configuration: false,
       module_stock_management: false,
       module_smart_ordering: false,
+      module_sales_commission: false,
     };
 
     if (posRows.length > 0) {
@@ -209,6 +216,7 @@ async function getAccount(req, res) {
         module_email_configuration: Boolean(pm.module_email_configuration),
         module_stock_management: Boolean(pm.module_stock_management),
         module_smart_ordering: Boolean(pm.module_smart_ordering),
+        module_sales_commission: Boolean(pm.module_sales_commission),
       };
     }
 
@@ -221,6 +229,7 @@ async function getAccount(req, res) {
       module_email_configuration: superAdmin.module_email_configuration && customerSelections.module_email_configuration,
       module_stock_management: superAdmin.module_stock_management && customerSelections.module_stock_management,
       module_smart_ordering: superAdmin.module_smart_ordering && customerSelections.module_smart_ordering,
+      module_sales_commission: superAdmin.module_sales_commission && customerSelections.module_sales_commission,
     };
 
     account.super_admin_permissions = superAdmin;
@@ -235,6 +244,7 @@ async function getAccount(req, res) {
     account.module_email_configuration = effectiveModules.module_email_configuration;
     account.module_stock_management = effectiveModules.module_stock_management;
     account.module_smart_ordering = effectiveModules.module_smart_ordering;
+    account.module_sales_commission = effectiveModules.module_sales_commission;
 
     return res.status(200).json({ success: true, user: account });
   } catch (error) {
@@ -443,7 +453,8 @@ async function getBusinessModules(req, res) {
                 COALESCE(module_barcode, 0) AS module_barcode,
                 COALESCE(module_email_configuration, 0) AS module_email_configuration,
                 COALESCE(module_stock_management, 0) AS module_stock_management,
-                COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+                COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+                COALESCE(module_sales_commission, 0) AS module_sales_commission
          FROM businesses
          WHERE business_id = ?
          LIMIT 1`,
@@ -470,7 +481,8 @@ async function getBusinessModules(req, res) {
                   COALESCE(module_barcode, 0) AS module_barcode,
                   COALESCE(module_email_configuration, 0) AS module_email_configuration,
                   COALESCE(module_stock_management, 0) AS module_stock_management,
-                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+                  COALESCE(module_sales_commission, 0) AS module_sales_commission
            FROM users
            WHERE business_id = ?
            ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
@@ -502,6 +514,7 @@ async function getBusinessModules(req, res) {
             bizRows[0].module_email_configuration = 0;
             bizRows[0].module_stock_management = 0;
             bizRows[0].module_smart_ordering = 0;
+            bizRows[0].module_sales_commission = 0;
           }
         } else {
           throw innerErr;
@@ -527,6 +540,7 @@ async function getBusinessModules(req, res) {
       module_email_configuration: Boolean(b.module_email_configuration),
       module_stock_management: Boolean(b.module_stock_management),
       module_smart_ordering: Boolean(b.module_smart_ordering),
+      module_sales_commission: Boolean(b.module_sales_commission),
     };
 
     // 2. Fetch Customer Admin module selections from pos_modules
@@ -546,6 +560,7 @@ async function getBusinessModules(req, res) {
         module_email_configuration: false,
         module_stock_management: false,
         module_smart_ordering: false,
+        module_sales_commission: false,
       };
     } else {
       const pm = posRows[0];
@@ -558,6 +573,7 @@ async function getBusinessModules(req, res) {
         module_email_configuration: Boolean(pm.module_email_configuration),
         module_stock_management: Boolean(pm.module_stock_management),
         module_smart_ordering: Boolean(pm.module_smart_ordering),
+        module_sales_commission: Boolean(pm.module_sales_commission),
       };
     }
 
@@ -571,6 +587,7 @@ async function getBusinessModules(req, res) {
       module_email_configuration: superAdminPermissions.module_email_configuration && customerSelections.module_email_configuration,
       module_stock_management: superAdminPermissions.module_stock_management && customerSelections.module_stock_management,
       module_smart_ordering: superAdminPermissions.module_smart_ordering && customerSelections.module_smart_ordering,
+      module_sales_commission: superAdminPermissions.module_sales_commission && customerSelections.module_sales_commission,
     };
 
     const expDateStr = toDateString(b.expiration_date);
@@ -646,7 +663,8 @@ async function updateBusinessModules(req, res) {
                 COALESCE(module_barcode, 0) AS module_barcode,
                 COALESCE(module_email_configuration, 0) AS module_email_configuration,
                 COALESCE(module_stock_management, 0) AS module_stock_management,
-                COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+                COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+                COALESCE(module_sales_commission, 0) AS module_sales_commission
          FROM businesses
          WHERE business_id = ?
          LIMIT 1`,
@@ -667,7 +685,8 @@ async function updateBusinessModules(req, res) {
                   COALESCE(module_barcode, 0) AS module_barcode,
                   COALESCE(module_email_configuration, 0) AS module_email_configuration,
                   COALESCE(module_stock_management, 0) AS module_stock_management,
-                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+                  COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+                  COALESCE(module_sales_commission, 0) AS module_sales_commission
            FROM users
            WHERE business_id = ?
            ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
@@ -687,7 +706,8 @@ async function updateBusinessModules(req, res) {
                       COALESCE(module_barcode, 0) AS module_barcode,
                       COALESCE(module_email_configuration, 0) AS module_email_configuration,
                       COALESCE(module_stock_management, 0) AS module_stock_management,
-                      COALESCE(module_smart_ordering, 0) AS module_smart_ordering
+                      COALESCE(module_smart_ordering, 0) AS module_smart_ordering,
+                      COALESCE(module_sales_commission, 0) AS module_sales_commission
                FROM users
                WHERE business_id = ?
                ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
@@ -709,6 +729,7 @@ async function updateBusinessModules(req, res) {
               module_email_configuration: 0,
               module_stock_management: 0,
               module_smart_ordering: 0,
+              module_sales_commission: 0,
             }));
           }
         } else {
@@ -734,6 +755,7 @@ async function updateBusinessModules(req, res) {
       module_email_configuration: Boolean(b.module_email_configuration),
       module_stock_management: Boolean(b.module_stock_management),
       module_smart_ordering: Boolean(b.module_smart_ordering),
+      module_sales_commission: Boolean(b.module_sales_commission),
     };
 
     const toBool = (val) => val === true || val === 1 || val === '1' || val === 'true';
@@ -747,6 +769,7 @@ async function updateBusinessModules(req, res) {
     const emailConfig = superAdmin.module_email_configuration && toBool(req.body.module_email_configuration) ? 1 : 0;
     const stock = superAdmin.module_stock_management && toBool(req.body.module_stock_management) ? 1 : 0;
     const smartOrdering = superAdmin.module_smart_ordering && toBool(req.body.module_smart_ordering) ? 1 : 0;
+    const salesCommission = superAdmin.module_sales_commission && toBool(req.body.module_sales_commission) ? 1 : 0;
 
     // 2. Upsert into pos_modules (unique business_id, no duplicates)
     await db.execute(
@@ -759,8 +782,9 @@ async function updateBusinessModules(req, res) {
         module_barcode,
         module_email_configuration,
         module_stock_management,
-        module_smart_ordering
-      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)
+        module_smart_ordering,
+        module_sales_commission
+      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         module_dine_in = VALUES(module_dine_in),
         module_quick_sale = 1,
@@ -770,8 +794,9 @@ async function updateBusinessModules(req, res) {
         module_email_configuration = VALUES(module_email_configuration),
         module_stock_management = VALUES(module_stock_management),
         module_smart_ordering = VALUES(module_smart_ordering),
+        module_sales_commission = VALUES(module_sales_commission),
         updated_at = CURRENT_TIMESTAMP`,
-      [bizId, dineIn, analytics, printers, barcode, emailConfig, stock, smartOrdering]
+      [bizId, dineIn, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission]
     );
 
     const customerSelections = {
@@ -783,6 +808,7 @@ async function updateBusinessModules(req, res) {
       module_email_configuration: Boolean(emailConfig),
       module_stock_management: Boolean(stock),
       module_smart_ordering: Boolean(smartOrdering),
+      module_sales_commission: Boolean(salesCommission),
     };
 
     const effectiveModules = {
@@ -794,7 +820,13 @@ async function updateBusinessModules(req, res) {
       module_email_configuration: superAdmin.module_email_configuration && customerSelections.module_email_configuration,
       module_stock_management: superAdmin.module_stock_management && customerSelections.module_stock_management,
       module_smart_ordering: superAdmin.module_smart_ordering && customerSelections.module_smart_ordering,
+      module_sales_commission: superAdmin.module_sales_commission && customerSelections.module_sales_commission,
     };
+
+    // When Sales Commission module is turned off effectively, turn OFF Business Sales Commission config too
+    if (!effectiveModules.module_sales_commission) {
+      await deactivateSalesCommissionConfig(db, bizId);
+    }
 
     return res.status(200).json({
       success: true,

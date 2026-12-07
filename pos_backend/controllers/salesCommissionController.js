@@ -2,6 +2,8 @@ const db = require('../config/db');
 const {
   parseCommissionEnabledFlag,
   isCommissionEnabledInDb,
+  isSalesCommissionModuleEnabled,
+  deactivateSalesCommissionConfig,
 } = require('../services/commissionService');
 
 const round2 = (n) =>
@@ -53,6 +55,7 @@ function parseUniqueIntIds(arr) {
 async function getConfig(req, res) {
   try {
     const businessId = req.businessId;
+    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId);
     const [rows] = await db.execute(
       `SELECT id, business_id, is_commission_enabled, commission_type, minimum_order_amount,
               fixed_commission_amount, commission_percentage, status, updated_at
@@ -72,12 +75,20 @@ async function getConfig(req, res) {
       updated_at: null,
     };
 
-    const enabled = Number(cfg.is_commission_enabled) === 1;
+    let enabled = Number(cfg.is_commission_enabled) === 1;
+    if (!moduleEnabled && enabled) {
+      await deactivateSalesCommissionConfig(db, businessId);
+      enabled = false;
+    }
+    if (!moduleEnabled) {
+      enabled = false;
+    }
 
     return res.status(200).json({
       success: true,
       config: {
         business_id: businessId,
+        module_enabled: moduleEnabled,
         is_commission_enabled: enabled,
         sales_commission_enabled: enabled,
         commission_type: cfg.commission_type,
@@ -126,6 +137,16 @@ async function upsertConfig(req, res) {
         : (existing
             ? Number(existing.is_commission_enabled) === 1 ? 1 : 0
             : (incomingType !== 'None' && incomingStatus === 'Active' ? 1 : 0));
+
+    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId);
+    if (!moduleEnabled && nextEnabled === 1) {
+      await deactivateSalesCommissionConfig(db, businessId);
+      return res.status(403).json({
+        success: false,
+        message: 'Sales Commission Module is disabled. Enable it in Super Admin / Business Details before enabling Business Sales Commission.',
+        module_enabled: false,
+      });
+    }
 
     // When toggling OFF without changing config fields, preserve existing rule values cleanly
     if (nextEnabled === 0 && body.commission_type === undefined) {

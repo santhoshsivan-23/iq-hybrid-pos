@@ -181,6 +181,7 @@ class UserSqlite {
         module_email_configuration INTEGER NOT NULL DEFAULT 0,
         module_stock_management INTEGER NOT NULL DEFAULT 0,
         module_smart_ordering INTEGER NOT NULL DEFAULT 0,
+        module_sales_commission INTEGER NOT NULL DEFAULT 0,
         session_token TEXT,
         last_login_at TEXT,
         is_active INTEGER NOT NULL DEFAULT 0
@@ -198,6 +199,11 @@ class UserSqlite {
         if (!columns.contains(col)) {
           await db.execute('ALTER TABLE $tableName ADD COLUMN $col TEXT');
         }
+      }
+      if (!columns.contains('module_sales_commission')) {
+        await db.execute(
+          'ALTER TABLE $tableName ADD COLUMN module_sales_commission INTEGER NOT NULL DEFAULT 0',
+        );
       }
       if (!columns.contains('is_active')) {
         await db.execute(
@@ -280,6 +286,8 @@ class UserSqlite {
           _boolToInt(rawUserJson?['module_stock_management'], fallback: 0),
       'module_smart_ordering':
           _boolToInt(rawUserJson?['module_smart_ordering'], fallback: 0),
+      'module_sales_commission':
+          _boolToInt(rawUserJson?['module_sales_commission'], fallback: 0),
       'session_token': cleanToken,
       'last_login_at': nowIso,
       'is_active': effectiveIsActive ? 1 : 0,

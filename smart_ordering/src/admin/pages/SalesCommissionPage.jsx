@@ -15,6 +15,7 @@ import './CustomersPage.css';
 export default function SalesCommissionPage({ businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
 
+  const [isModuleEnabled, setIsModuleEnabled] = useState(true);
   const [isCommissionEnabled, setIsCommissionEnabled] = useState(false);
   const [commissionType, setCommissionType] = useState('None');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
@@ -31,7 +32,9 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
     try {
       const res = await AdminApi.get(`/api/sales-commission/config${bizQuery}`);
       const c = res?.config || {};
-      setIsCommissionEnabled(Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
+      const modEnabled = c.module_enabled !== false;
+      setIsModuleEnabled(modEnabled);
+      setIsCommissionEnabled(modEnabled && Boolean(c.is_commission_enabled ?? c.sales_commission_enabled));
       setCommissionType(c.commission_type || 'None');
       setMinOrderAmount(String(c.minimum_order_amount ?? 0));
       setFixedAmount(String(c.fixed_commission_amount ?? 0));
@@ -51,6 +54,13 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
 
   const handleSave = async (e) => {
     e?.preventDefault();
+
+    if (!isModuleEnabled) {
+      return toast(
+        'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable it first to activate commission.',
+        'error'
+      );
+    }
 
     if (!isCommissionEnabled) {
       setSaving(true);
@@ -158,24 +168,35 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
                   <FiPower /> Enable Business Sales Commission
                 </div>
                 <div style={{ fontSize: 13, color: '#64748b' }}>
-                  {isCommissionEnabled
-                    ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
-                    : 'OFF — POS skips all sales commission queries on completed orders.'}
+                  {!isModuleEnabled
+                    ? 'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable it first to activate commission.'
+                    : isCommissionEnabled
+                      ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
+                      : 'OFF — POS skips all sales commission queries on completed orders.'}
                 </div>
               </div>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontWeight: 600 }}>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  cursor: isModuleEnabled ? 'pointer' : 'not-allowed',
+                  fontWeight: 600,
+                }}
+              >
                 <input
                   id="sc-master-enabled"
                   type="checkbox"
-                  checked={isCommissionEnabled}
+                  checked={isModuleEnabled && isCommissionEnabled}
+                  disabled={!isModuleEnabled}
                   onChange={(e) => setIsCommissionEnabled(e.target.checked)}
                   style={{ width: 18, height: 18 }}
                 />
-                <span>{isCommissionEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}</span>
+                <span>{isModuleEnabled && isCommissionEnabled ? 'Enabled (ON)' : 'Disabled (OFF)'}</span>
               </label>
             </div>
 
-            {isCommissionEnabled ? (
+            {isModuleEnabled && isCommissionEnabled ? (
               <div className="adm-modal-section">
                 <div className="adm-modal-section-title">
                   <FiSliders /> Business-Standard Commission Rule
@@ -297,7 +318,11 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="adm-btn adm-btn-primary" disabled={saving}>
+              <button
+                type="submit"
+                className="adm-btn adm-btn-primary"
+                disabled={saving || !isModuleEnabled}
+              >
                 <FiSave />
                 <span>{saving ? 'Saving…' : 'Save Configuration'}</span>
               </button>

@@ -67,6 +67,7 @@ async function cleanup() {
     await db.execute('DELETE FROM floors WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM terminals WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM settings WHERE business_id = ?', [biz]).catch(() => {});
+    await db.execute('DELETE FROM pos_modules WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM users WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM businesses WHERE business_id = ?', [biz]).catch(() => {});
   }
@@ -92,11 +93,13 @@ async function run() {
     assert.strictEqual(prodCols.length, 0, 'products table must not have commission columns');
     assert.strictEqual(catCols.length, 0, 'categories table must not have commission columns');
 
-    // Seed Businesses A & B
+    // Seed Businesses A & B (with Sales Commission module enabled)
+    await ensureSchema.ensureMandatoryBusinessIdSchema().catch(() => {});
+    await ensureSchema.ensureBusinessModulesSchema().catch(() => {});
     await db.execute(
-      `INSERT INTO businesses (business_id, company_name, owner_name, email, status)
-       VALUES (?, 'Commission Cafe A', 'Owner A', 'comm_a@example.com', 'Active'),
-              (?, 'Commission Cafe B', 'Owner B', 'comm_b@example.com', 'Active')`,
+      `INSERT INTO businesses (business_id, company_name, owner_name, email, status, module_sales_commission)
+       VALUES (?, 'Commission Cafe A', 'Owner A', 'comm_a@example.com', 'Active', 1),
+              (?, 'Commission Cafe B', 'Owner B', 'comm_b@example.com', 'Active', 1)`,
       [BIZ_A, BIZ_B]
     );
     await db.execute(
@@ -439,6 +442,116 @@ async function run() {
     const crossDet = mockReqRes({ businessId: BIZ_B, params: { userId: String(staff5Id) } });
     await salesCommissionController.getStaffCommissionDetails(crossDet.req, crossDet.res);
     assert.strictEqual(crossDet.res.statusCode, 404);
+
+    // 8. Super Admin disabling module_sales_commission turns OFF Enable Business Sales Commission automatically
+    const superAdminController = require('../controllers/superAdminController');
+    const saDisableRes = mockReqRes({
+      businessId: BIZ_A,
+      params: { id: BIZ_A },
+      body: {
+        module_dine_in: true,
+        module_quick_sale: true,
+        module_analytics_dashboard: true,
+        module_printers: true,
+        module_barcode: true,
+        module_email_configuration: true,
+        module_stock_management: true,
+        module_smart_ordering: true,
+        module_sales_commission: false,
+      },
+    });
+    await superAdminController.updateBusinessModules(saDisableRes.req, saDisableRes.res);
+    assert.strictEqual(saDisableRes.res.statusCode, 200);
+    assert.strictEqual(saDisableRes.res.data.modules.module_sales_commission, false);
+
+    const [[cfgAfterModuleOff]] = await db.execute(
+      'SELECT is_commission_enabled FROM sales_commission_configs WHERE business_id = ?',
+      [BIZ_A]
+    );
+    assert.strictEqual(Number(cfgAfterModuleOff.is_commission_enabled), 0, 'is_commission_enabled must turn OFF automatically when module disabled');
+
+    const getCfgOff = mockReqRes({ businessId: BIZ_A });
+    await salesCommissionController.getConfig(getCfgOff.req, getCfgOff.res);
+    assert.strictEqual(getCfgOff.res.data.config.module_enabled, false);
+    assert.strictEqual(getCfgOff.res.data.config.is_commission_enabled, false);
+
+    const reEnableAttempt = mockReqRes({
+      businessId: BIZ_A,
+      body: { is_commission_enabled: true, commission_type: 'Fixed', fixed_commission_amount: 5 },
+    });
+    await salesCommissionController.upsertConfig(reEnableAttempt.req, reEnableAttempt.res);
+    assert.strictEqual(reEnableAttempt.res.statusCode, 403);
+
+    // 9. Customer Admin Business Details module toggle sync via accountController
+    const accountController = require('../controllers/accountController');
+    const saReEnableRes = mockReqRes({
+      businessId: BIZ_A,
+      params: { id: BIZ_A },
+      body: {
+        module_dine_in: true,
+        module_quick_sale: true,
+        module_analytics_dashboard: true,
+        module_printers: true,
+        module_barcode: true,
+        module_email_configuration: true,
+        module_stock_management: true,
+        module_smart_ordering: true,
+        module_sales_commission: true,
+      },
+    });
+    await superAdminController.updateBusinessModules(saReEnableRes.req, saReEnableRes.res);
+    assert.strictEqual(saReEnableRes.res.statusCode, 200);
+
+    const custEnableRes = mockReqRes({
+      businessId: BIZ_A,
+      body: {
+        module_dine_in: true,
+        module_quick_sale: true,
+        module_analytics_dashboard: true,
+        module_printers: true,
+        module_barcode: true,
+        module_email_configuration: true,
+        module_stock_management: true,
+        module_smart_ordering: true,
+        module_sales_commission: true,
+      },
+    });
+    await accountController.updateBusinessModules(custEnableRes.req, custEnableRes.res);
+    assert.strictEqual(custEnableRes.res.statusCode, 200);
+    assert.strictEqual(custEnableRes.res.data.effective_modules.module_sales_commission, true);
+
+    const enableCfgAgain = mockReqRes({
+      businessId: BIZ_A,
+      body: { is_commission_enabled: true, commission_type: 'Fixed', fixed_commission_amount: 10 },
+    });
+    await salesCommissionController.upsertConfig(enableCfgAgain.req, enableCfgAgain.res);
+    assert.strictEqual(enableCfgAgain.res.statusCode, 200);
+    assert.strictEqual(enableCfgAgain.res.data.config.is_commission_enabled, true);
+
+    // Customer Admin turns OFF Sales Commission in Business Details -> Enable Business Sales Commission turns OFF
+    const custDisableRes = mockReqRes({
+      businessId: BIZ_A,
+      body: {
+        module_dine_in: true,
+        module_quick_sale: true,
+        module_analytics_dashboard: true,
+        module_printers: true,
+        module_barcode: true,
+        module_email_configuration: true,
+        module_stock_management: true,
+        module_smart_ordering: true,
+        module_sales_commission: false,
+      },
+    });
+    await accountController.updateBusinessModules(custDisableRes.req, custDisableRes.res);
+    assert.strictEqual(custDisableRes.res.statusCode, 200);
+    assert.strictEqual(custDisableRes.res.data.effective_modules.module_sales_commission, false);
+
+    const [[cfgAfterCustOff]] = await db.execute(
+      'SELECT is_commission_enabled FROM sales_commission_configs WHERE business_id = ?',
+      [BIZ_A]
+    );
+    assert.strictEqual(Number(cfgAfterCustOff.is_commission_enabled), 0);
 
     console.log('✅ ALL SALES COMMISSION E2E & REFUND INDEPENDENCE TESTS PASSED!');
   } finally {

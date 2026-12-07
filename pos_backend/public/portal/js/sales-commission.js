@@ -27,6 +27,7 @@
   var pctInput = document.getElementById('sc-pct');
   var statusSelect = document.getElementById('sc-status');
   var saveBtn = document.getElementById('save-config-btn');
+  var isModuleEnabled = true;
 
   function showError(msg) {
     alertEl.textContent = msg;
@@ -39,11 +40,16 @@
   }
 
   function syncFieldVisibility() {
-    var enabled = Boolean(masterToggle.checked);
+    var enabled = isModuleEnabled && Boolean(masterToggle.checked);
+    masterToggle.disabled = !isModuleEnabled;
+    if (!isModuleEnabled) masterToggle.checked = false;
     masterLabel.textContent = enabled ? 'Enabled (ON)' : 'Disabled (OFF)';
-    masterHint.textContent = enabled
-      ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
-      : 'OFF — POS skips all sales commission queries on completed orders.';
+    masterHint.textContent = !isModuleEnabled
+      ? 'Sales Commission Module is turned OFF in Super Admin / Business Details. Enable the Sales Commission module first to activate commission.'
+      : enabled
+        ? 'ON — POS syncs this flag at startup and evaluates Group, User, and Business rules on completed orders.'
+        : 'OFF — POS skips all sales commission queries on completed orders.';
+    if (saveBtn) saveBtn.disabled = !isModuleEnabled;
     ruleSection.style.display = enabled ? 'block' : 'none';
 
     var t = typeSelect.value || 'None';
@@ -66,7 +72,8 @@
     Api.get('/api/sales-commission/config')
       .then(function (res) {
         var c = (res && res.config) || {};
-        masterToggle.checked = Boolean(c.is_commission_enabled || c.sales_commission_enabled);
+        isModuleEnabled = c.module_enabled !== false;
+        masterToggle.checked = isModuleEnabled && Boolean(c.is_commission_enabled || c.sales_commission_enabled);
         typeSelect.value = c.commission_type || 'None';
         minAmtInput.value = String(c.minimum_order_amount != null ? c.minimum_order_amount : 0);
         fixedInput.value = String(c.fixed_commission_amount != null ? c.fixed_commission_amount : 0);

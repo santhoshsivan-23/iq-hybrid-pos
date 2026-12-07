@@ -19,6 +19,8 @@ import 'auth_service.dart';
 /// - [isBarcodeEnabled]
 /// - [isEmailConfigEnabled]
 /// - [isStockManagementEnabled]
+/// - [isSmartOrderingEnabled]
+/// - [isSalesCommissionEnabled]
 class BusinessModuleService {
   BusinessModuleService._();
   static final BusinessModuleService instance = BusinessModuleService._();
@@ -33,6 +35,7 @@ class BusinessModuleService {
     'module_email_configuration',
     'module_stock_management',
     'module_smart_ordering',
+    'module_sales_commission',
   ];
 
   static bool _hasAnyModuleKey(Map<String, dynamic>? map) {
@@ -78,6 +81,9 @@ class BusinessModuleService {
 
   /// True if Smart Ordering is enabled.
   bool isSmartOrderingEnabled() => configNotifier.value.isSmartOrderingEnabled;
+
+  /// True if Sales Commission is enabled.
+  bool isSalesCommissionEnabled() => configNotifier.value.isSalesCommissionEnabled;
 
   // ── Login & Session Initialization Workflow ───────────────
 
