@@ -414,28 +414,8 @@
     var data = new FormData();
     data.append('image', file);
 
-    var headers = {};
-    var token = global.Portal.Session.token();
-    if (token) headers.Authorization = 'Bearer ' + token;
-
-    return fetch('/api/upload', {
-      method: 'POST',
-      headers: headers,
-      body: data,
-      credentials: 'same-origin',
-    })
-      .then(function (response) {
-        return response.json().catch(function () {
-          throw new Error('The server returned an unreadable response (HTTP ' + response.status + ').');
-        });
-      })
+    return global.Portal.Api.uploadFormData('/api/upload', data)
       .then(function (payload) {
-        if (!payload || payload.success === false) {
-          throw new Error((payload && payload.message) || 'Image upload failed.');
-        }
-        // The endpoint returns both an absolute `imageUrl` and a relative
-        // `path`. The relative path (/uploads/...) is preferred and stored,
-        // ensuring product images resolve cleanly regardless of domain/IP.
         return payload.path || normalizeImageUrl(payload.imageUrl) || '';
       });
   }

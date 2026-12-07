@@ -99,9 +99,27 @@ function applyCustomerSettingsDefaults(settingsObj = {}) {
   return normalized;
 }
 
-async function getSettingValue(db, key, defaultValue = '', businessId = null) {
+const { getDefaultLocationForBusiness } = require('./locationValidator');
+
+async function getSettingValue(db, key, defaultValue = '', businessId = null, locationId = null) {
   try {
     const biz = businessId ? String(businessId).trim() : '';
+    let locId = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+      ? Number(locationId)
+      : null;
+    if (biz && !locId) {
+      const defLoc = await getDefaultLocationForBusiness(biz, db);
+      locId = defLoc ? Number(defLoc.id) : null;
+    }
+    if (biz && locId) {
+      const [locRows] = await db.execute(
+        'SELECT setting_value FROM settings WHERE business_id = ? AND location_id = ? AND setting_key = ? LIMIT 1',
+        [biz, locId, key]
+      );
+      if (locRows.length > 0 && locRows[0].setting_value !== undefined && locRows[0].setting_value !== null) {
+        return locRows[0].setting_value;
+      }
+    }
     if (biz) {
       const [bizRows] = await db.execute(
         'SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = ? LIMIT 1',
@@ -124,13 +142,13 @@ async function getSettingValue(db, key, defaultValue = '', businessId = null) {
   }
 }
 
-async function getBusinessCustomerSettings(db, businessId = null) {
+async function getBusinessCustomerSettings(db, businessId = null, locationId = null) {
   const raw = {};
   for (const key of CUSTOMER_SETTING_KEYS) {
     const fallback = key === SMART_ORDERING_BASE_URL_KEY
       ? 'http://localhost:5173'
       : (key === CUSTOMER_CREDITS_ENABLED_KEY || key === CUSTOMER_POINTS_ENABLED_KEY ? 'true' : 'false');
-    raw[key] = await getSettingValue(db, key, fallback, businessId);
+    raw[key] = await getSettingValue(db, key, fallback, businessId, locationId);
   }
   return normalizeCustomerSettings(raw);
 }

@@ -246,22 +246,36 @@ function parsePointsUsedFromReference(ref) {
   return null;
 }
 
+const { getDefaultLocationForBusiness } = require('./locationValidator');
+
+async function resolvePointsLocationId(runner, businessId, locationId = null) {
+  if (locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+    return Number(locationId);
+  }
+  const defLoc = await getDefaultLocationForBusiness(businessId, runner);
+  return defLoc ? Number(defLoc.id) : null;
+}
+
 /**
- * Retrieves points config for `businessId` from `settings`, reading both the
+ * Retrieves points config for `(businessId, locationId)` from `settings`, reading both the
  * dedicated settings columns (`points_value`, `points_min_order_amount`,
  * `points_redeem_amount`) and key-value rows, with safe defaults.
  */
-async function getBusinessPointsConfig(runner, businessId) {
+async function getBusinessPointsConfig(runner, businessId, locationId = null) {
   const bizId = String(businessId || '').trim();
   if (!bizId) return normalizePointsConfig({});
 
   try {
-    const [rows] = await runner.execute(
-      `SELECT setting_key, setting_value, points_value, points_min_order_amount, points_redeem_amount
-         FROM settings
-        WHERE business_id = ?`,
-      [bizId]
-    );
+    const resolvedLocId = await resolvePointsLocationId(runner, bizId, locationId);
+    const sql = resolvedLocId
+      ? `SELECT setting_key, setting_value, points_value, points_min_order_amount, points_redeem_amount
+           FROM settings
+          WHERE business_id = ? AND location_id = ?`
+      : `SELECT setting_key, setting_value, points_value, points_min_order_amount, points_redeem_amount
+           FROM settings
+          WHERE business_id = ?`;
+    const params = resolvedLocId ? [bizId, resolvedLocId] : [bizId];
+    const [rows] = await runner.execute(sql, params);
 
     if (!rows || rows.length === 0) {
       return normalizePointsConfig({});
@@ -302,18 +316,21 @@ async function getBusinessPointsConfig(runner, businessId) {
   } catch (err) {
     // Fallback if columns do not exist yet in an edge query context
     try {
-      const [kvRows] = await runner.execute(
-        `SELECT setting_key, setting_value
-           FROM settings
-          WHERE business_id = ?
-            AND setting_key IN (?, ?, ?)`,
-        [
-          bizId,
-          POINTS_VALUE_KEY,
-          POINTS_MIN_ORDER_AMOUNT_KEY,
-          POINTS_REDEEM_AMOUNT_KEY,
-        ]
-      );
+      const resolvedLocId = await resolvePointsLocationId(runner, bizId, locationId);
+      const kvSql = resolvedLocId
+        ? `SELECT setting_key, setting_value
+             FROM settings
+            WHERE business_id = ?
+              AND location_id = ?
+              AND setting_key IN (?, ?, ?)`
+        : `SELECT setting_key, setting_value
+             FROM settings
+            WHERE business_id = ?
+              AND setting_key IN (?, ?, ?)`;
+      const kvParams = resolvedLocId
+        ? [bizId, resolvedLocId, POINTS_VALUE_KEY, POINTS_MIN_ORDER_AMOUNT_KEY, POINTS_REDEEM_AMOUNT_KEY]
+        : [bizId, POINTS_VALUE_KEY, POINTS_MIN_ORDER_AMOUNT_KEY, POINTS_REDEEM_AMOUNT_KEY];
+      const [kvRows] = await runner.execute(kvSql, kvParams);
       const kv = {};
       for (const r of kvRows) kv[r.setting_key] = r.setting_value;
       return normalizePointsConfig({
@@ -332,13 +349,20 @@ async function getBusinessPointsConfig(runner, businessId) {
  * the dedicated `settings` columns (`points_value`, `points_min_order_amount`,
  * `points_redeem_amount`) for `businessId`.
  */
-async function saveBusinessPointsConfig(runner, businessId, partialInput = {}) {
+async function saveBusinessPointsConfig(runner, businessId, partialInput = {}, locationId = null) {
   const bizId = String(businessId || '').trim();
   if (!bizId) {
     throw new Error('business_id is required to save points settings.');
   }
 
-  const current = await getBusinessPointsConfig(runner, bizId);
+  const resolvedLocId = await resolvePointsLocationId(runner, bizId, locationId);
+  if (!resolvedLocId) {
+    const err = new Error('location_id is required to save points settings.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const current = await getBusinessPointsConfig(runner, bizId, resolvedLocId);
   const mergedInput = {
     points_value:
       partialInput.points_value !== undefined
@@ -371,8 +395,8 @@ async function saveBusinessPointsConfig(runner, businessId, partialInput = {}) {
 
   for (const [k, v] of kvPairs) {
     await runner.execute(
-      `INSERT INTO settings (setting_key, setting_value, business_id, points_value, points_min_order_amount, points_redeem_amount)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO settings (setting_key, setting_value, business_id, location_id, points_value, points_min_order_amount, points_redeem_amount)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          setting_value = VALUES(setting_value),
          points_value = VALUES(points_value),
@@ -382,6 +406,7 @@ async function saveBusinessPointsConfig(runner, businessId, partialInput = {}) {
         k,
         v,
         bizId,
+        resolvedLocId,
         cfg.points_value,
         cfg.points_min_order_amount.toFixed(2),
         cfg.points_redeem_amount.toFixed(2),
@@ -389,18 +414,19 @@ async function saveBusinessPointsConfig(runner, businessId, partialInput = {}) {
     );
   }
 
-  // Keep dedicated columns in sync across every settings row of the business
+  // Keep dedicated columns in sync across every settings row of the location
   await runner.execute(
     `UPDATE settings
         SET points_value = ?,
             points_min_order_amount = ?,
             points_redeem_amount = ?
-      WHERE business_id = ?`,
+      WHERE business_id = ? AND location_id = ?`,
     [
       cfg.points_value,
       cfg.points_min_order_amount.toFixed(2),
       cfg.points_redeem_amount.toFixed(2),
       bizId,
+      resolvedLocId,
     ]
   );
 

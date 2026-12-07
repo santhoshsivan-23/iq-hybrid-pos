@@ -27,6 +27,7 @@
     { key: 'reports', label: 'Reports', href: 'reports.html', icon: '📑' },
     { key: 'analytics', label: 'Analytics Dashboard', href: 'analytics.html', icon: '📈' },
     { key: 'business-details', label: 'Business Details', href: 'business-details.html', icon: '🏢' },
+    { key: 'locations', label: 'Business Locations', href: 'locations.html', icon: '📍' },
     { key: 'business-settings', label: 'Business Settings', href: 'business-settings.html', icon: '⚙️' },
     { key: 'customer-settings', label: 'Customer Settings', href: 'customer-settings.html', isSubItem: true, icon: '👥' },
     { key: 'tables', label: 'Tables & QR Codes', href: 'tables.html', icon: '🪑' },
@@ -354,11 +355,329 @@
     } catch (err) {}
   }
 
+  var SINGLE_ONLY_KEYS = {
+    'business-details': true,
+    'business-settings': true,
+    'customer-settings': true,
+    'tables': true,
+    'smart-ordering': true,
+    'smart-ordering-qr': true,
+    'smart-ordering-config': true,
+    'sales-commission': true,
+  };
+
+  function populateLocationSelectOptions(selectEl, allowAll) {
+    if (!selectEl || !global.Portal.Location) return;
+    var locs = global.Portal.Location.list();
+    var currentVal = global.Portal.Location.getSelected();
+    var html = '';
+
+    if (allowAll && locs.length > 1) {
+      html += '<option value="all">All Locations (' + locs.length + ')</option>';
+    }
+    for (var i = 0; i < locs.length; i++) {
+      var l = locs[i];
+      var label = l.name + (l.location_code ? ' (' + l.location_code + ')' : '');
+      if (l.is_default) label += ' ★';
+      if (l.status !== 'Active') label += ' [Inactive]';
+      html += '<option value="' + escapeHtml(String(l.id)) + '">' + escapeHtml(label) + '</option>';
+    }
+    if (!html) {
+      html = '<option value="">Main Location</option>';
+    }
+    selectEl.innerHTML = html;
+    if (currentVal && Array.prototype.some.call(selectEl.options, function (o) { return o.value === currentVal; })) {
+      selectEl.value = currentVal;
+    } else if (selectEl.options.length > 0) {
+      var fallbackVal = allowAll && locs.length > 1 ? 'all' : selectEl.options[0].value;
+      if (locs.length === 1) fallbackVal = String(locs[0].id);
+      selectEl.value = fallbackVal;
+    }
+  }
+
+  function mountHeaderLocationSelector(activeKey) {
+    if (!global.Portal.Location) return;
+    var singleOnly = Boolean(SINGLE_ONLY_KEYS[activeKey]);
+    global.Portal.Location.setSingleOnly(singleOnly);
+
+    // Kick off locations load early so pickers and modals have data immediately
+    var loadPromise = global.Portal.Location.load(false);
+
+    if (activeKey === 'locations') return;
+
+    var pageHead = document.querySelector('.main .page-head');
+    if (!pageHead) return;
+
+    var existingWrap = document.getElementById('portal-location-wrap');
+    if (existingWrap) {
+      populateLocationSelectOptions(document.getElementById('portal-location-select'), !singleOnly);
+      return;
+    }
+
+    var wrap = document.createElement('div');
+    wrap.id = 'portal-location-wrap';
+    wrap.className = 'location-switcher-wrap';
+    wrap.innerHTML =
+      '<span class="location-switcher-icon" aria-hidden="true">📍</span>' +
+      '<div class="location-switcher-inner">' +
+        '<span class="location-switcher-lbl">' + (singleOnly ? 'Location' : 'Branch View') + '</span>' +
+        '<select id="portal-location-select" class="location-switcher-select" aria-label="Select Business Location">' +
+          '<option value="">Loading locations…</option>' +
+        '</select>' +
+      '</div>';
+
+    var children = Array.prototype.slice.call(pageHead.children);
+    var titleBlock = children[0];
+    var rightSiblings = children.slice(1);
+
+    var rightGroup = document.createElement('div');
+    rightGroup.className = 'page-head-right';
+    rightGroup.appendChild(wrap);
+    for (var i = 0; i < rightSiblings.length; i++) {
+      rightGroup.appendChild(rightSiblings[i]);
+    }
+    pageHead.appendChild(rightGroup);
+
+    var selectEl = document.getElementById('portal-location-select');
+    if (selectEl) {
+      selectEl.addEventListener('change', function () {
+        global.Portal.Location.setSelected(selectEl.value);
+      });
+    }
+
+    var syncSelect = function () {
+      populateLocationSelectOptions(document.getElementById('portal-location-select'), !singleOnly);
+    };
+
+    if (global.Portal.Location.list().length > 0) {
+      syncSelect();
+    }
+    loadPromise.then(syncSelect);
+    window.addEventListener('portal:locations-loaded', syncSelect);
+    window.addEventListener('portal:locations-updated', syncSelect);
+    window.addEventListener('portal:location-change', function (e) {
+      var sel = document.getElementById('portal-location-select');
+      if (sel && e.detail && e.detail.value && sel.value !== String(e.detail.value)) {
+        if (Array.prototype.some.call(sel.options, function (o) { return o.value === String(e.detail.value); })) {
+          sel.value = String(e.detail.value);
+        }
+      }
+    });
+  }
+
+  /**
+   * Reusable location selector inside CRUD popups/modals.
+   * mode: 'multi' (checkbox list + Select All) | 'single' (dropdown)
+   */
+  var LocationPicker = {
+    mount: function (containerOrId, opts) {
+      opts = opts || {};
+      var container = typeof containerOrId === 'string'
+        ? document.getElementById(containerOrId)
+        : containerOrId;
+      if (!container) return null;
+
+      var mode = opts.mode === 'single' ? 'single' : 'multi';
+      var includeInactive = Boolean(opts.includeInactive);
+      var labelText = opts.label || (mode === 'multi' ? 'Visible in Locations' : 'Location');
+      var hintText = opts.hint || (mode === 'multi'
+        ? 'Select one or more branches where this item is available.'
+        : 'Select the specific branch for this resource.');
+      var pickerId = opts.id || ('loc-picker-' + Math.random().toString(36).slice(2, 8));
+
+      var state = {
+        selectedIds: Array.isArray(opts.selectedIds)
+          ? opts.selectedIds.map(Number).filter(function (n) { return n > 0; })
+          : (opts.selectedId ? [Number(opts.selectedId)].filter(function (n) { return n > 0; }) : []),
+      };
+
+      function getFilteredLocs() {
+        var all = global.Portal.Location ? global.Portal.Location.list() : [];
+        return all.filter(function (l) {
+          if (includeInactive) return true;
+          return l.status === 'Active' || state.selectedIds.indexOf(Number(l.id)) !== -1;
+        });
+      }
+
+      function ensureDefaultIfEmpty(locs) {
+        if (state.selectedIds.length === 0 && !opts.allowEmpty && locs.length > 0) {
+          var fallbackId = global.Portal.Location ? global.Portal.Location.resolveForWrite() : null;
+          var match = locs.find(function (l) { return Number(l.id) === Number(fallbackId); }) || locs[0];
+          if (match) state.selectedIds = [Number(match.id)];
+        }
+      }
+
+      function emitChange() {
+        if (typeof opts.onChange === 'function') {
+          opts.onChange(mode === 'single' ? (state.selectedIds[0] || null) : state.selectedIds.slice());
+        }
+      }
+
+      function render() {
+        var locs = getFilteredLocs();
+        ensureDefaultIfEmpty(locs);
+
+        if (mode === 'single') {
+          var optionsHtml = locs.map(function (l) {
+            var lbl = l.name + (l.location_code ? ' (' + l.location_code + ')' : '');
+            if (l.is_default) lbl += ' ★';
+            if (l.status !== 'Active') lbl += ' [Inactive]';
+            var sel = state.selectedIds.indexOf(Number(l.id)) !== -1 ? ' selected' : '';
+            return '<option value="' + l.id + '"' + sel + '>' + escapeHtml(lbl) + '</option>';
+          }).join('');
+          container.innerHTML =
+            '<div class="field loc-picker-field">' +
+              '<label for="' + pickerId + '-select">' + escapeHtml(labelText) + '</label>' +
+              '<select id="' + pickerId + '-select" class="loc-picker-select">' +
+                (optionsHtml || '<option value="">No active locations found</option>') +
+              '</select>' +
+              (hintText ? '<span class="hint">' + escapeHtml(hintText) + '</span>' : '') +
+            '</div>';
+          var selEl = document.getElementById(pickerId + '-select');
+          if (selEl) {
+            selEl.addEventListener('change', function () {
+              var n = parseInt(selEl.value, 10);
+              state.selectedIds = n > 0 ? [n] : [];
+              emitChange();
+            });
+          }
+          return;
+        }
+
+        // Multi-select checkboxes with "Select All Locations (N)" toggle
+        var allChecked = locs.length > 0 && locs.every(function (l) {
+          return state.selectedIds.indexOf(Number(l.id)) !== -1;
+        });
+        var checkboxesHtml = locs.map(function (l) {
+          var checked = state.selectedIds.indexOf(Number(l.id)) !== -1 ? ' checked' : '';
+          return (
+            '<label class="loc-picker-item">' +
+              '<input type="checkbox" class="loc-picker-cb" value="' + l.id + '"' + checked + ' />' +
+              '<span class="loc-picker-name">' + escapeHtml(l.name) + '</span>' +
+              (l.location_code ? '<span class="loc-picker-code">' + escapeHtml(l.location_code) + '</span>' : '') +
+              (l.is_default ? '<span class="loc-picker-tag">Default</span>' : '') +
+              (l.status !== 'Active' ? '<span class="loc-picker-tag inactive">Inactive</span>' : '') +
+            '</label>'
+          );
+        }).join('');
+
+        container.innerHTML =
+          '<div class="field loc-picker-field">' +
+            '<div class="loc-picker-head">' +
+              '<label>' + escapeHtml(labelText) + ' <span class="loc-picker-count">(' + state.selectedIds.length + '/' + locs.length + ')</span></label>' +
+              (locs.length > 1
+                ? '<label class="loc-picker-select-all">' +
+                    '<input type="checkbox" id="' + pickerId + '-all"' + (allChecked ? ' checked' : '') + ' />' +
+                    '<span>Select All Locations (' + locs.length + ')</span>' +
+                  '</label>'
+                : '') +
+            '</div>' +
+            '<div class="loc-picker-list">' +
+              (checkboxesHtml || '<div class="hint" style="padding:8px;">No locations available.</div>') +
+            '</div>' +
+            (hintText ? '<span class="hint">' + escapeHtml(hintText) + '</span>' : '') +
+          '</div>';
+
+        var allCb = document.getElementById(pickerId + '-all');
+        var itemCbs = container.querySelectorAll('.loc-picker-cb');
+        var countSpan = container.querySelector('.loc-picker-count');
+
+        function syncFromCheckboxes() {
+          var next = [];
+          for (var i = 0; i < itemCbs.length; i++) {
+            if (itemCbs[i].checked) {
+              next.push(parseInt(itemCbs[i].value, 10));
+            }
+          }
+          state.selectedIds = next;
+          if (countSpan) countSpan.textContent = '(' + next.length + '/' + locs.length + ')';
+          if (allCb) allCb.checked = locs.length > 0 && next.length === locs.length;
+          emitChange();
+        }
+
+        if (allCb) {
+          allCb.addEventListener('change', function () {
+            for (var i = 0; i < itemCbs.length; i++) {
+              itemCbs[i].checked = allCb.checked;
+            }
+            syncFromCheckboxes();
+          });
+        }
+        for (var j = 0; j < itemCbs.length; j++) {
+          itemCbs[j].addEventListener('change', syncFromCheckboxes);
+        }
+      }
+
+      render();
+      if (global.Portal.Location) {
+        global.Portal.Location.ready().then(function () {
+          if (container.isConnected) render();
+        });
+      }
+
+      return {
+        getSelectedIds: function () {
+          return state.selectedIds.slice();
+        },
+        getSelectedId: function () {
+          return state.selectedIds[0] || null;
+        },
+        setSelectedIds: function (ids) {
+          state.selectedIds = Array.isArray(ids)
+            ? ids.map(Number).filter(function (n) { return n > 0; })
+            : (ids ? [Number(ids)].filter(function (n) { return n > 0; }) : []);
+          render();
+        },
+        validate: function () {
+          if (state.selectedIds.length === 0) {
+            return 'Please select at least one location.';
+          }
+          return null;
+        },
+        refresh: render,
+      };
+    },
+  };
+
+  function renderLocationBadges(item, maxVisible) {
+    maxVisible = maxVisible || 2;
+    var locs = [];
+    if (Array.isArray(item)) {
+      locs = item;
+    } else if (item && Array.isArray(item.locations) && item.locations.length > 0) {
+      locs = item.locations;
+    } else if (item && Array.isArray(item.location_ids) && item.location_ids.length > 0 && global.Portal.Location) {
+      locs = item.location_ids.map(function (id) {
+        return global.Portal.Location.getById(id) || { id: id, name: 'Loc #' + id };
+      });
+    } else if (item && (item.location_name || item.location_id)) {
+      var found = (!item.location_name && global.Portal.Location) ? global.Portal.Location.getById(item.location_id) : null;
+      locs = [{ id: item.location_id, name: item.location_name || (found ? found.name : 'Loc #' + item.location_id), location_code: item.location_code || (found && found.location_code) }];
+    }
+
+    if (!locs.length) return '<span class="loc-badge muted">—</span>';
+
+    var totalAvailable = global.Portal.Location ? global.Portal.Location.activeList().length : 0;
+    if (totalAvailable > 1 && locs.length >= totalAvailable && locs.every(function (l) { return l.status !== 'Inactive'; })) {
+      return '<span class="loc-badge loc-badge-all" title="' + escapeHtml(locs.map(function (l) { return l.name; }).join(', ')) + '">All Locations (' + locs.length + ')</span>';
+    }
+
+    var shown = locs.slice(0, maxVisible).map(function (l) {
+      return '<span class="loc-badge">' + escapeHtml(l.name || l.location_code || ('#' + l.id)) + '</span>';
+    }).join(' ');
+    if (locs.length > maxVisible) {
+      var extraTitle = locs.slice(maxVisible).map(function (l) { return l.name; }).join(', ');
+      shown += ' <span class="loc-badge loc-badge-more" title="' + escapeHtml(extraTitle) + '">+' + (locs.length - maxVisible) + '</span>';
+    }
+    return '<div class="loc-badges-wrap">' + shown + '</div>';
+  }
+
   /** Guard, then draw the shell. Returns the signed-in user, or null if redirecting. */
   function initPage(activeKey) {
     var user = guard();
     if (!user) return null;
     renderSidebar(activeKey, user);
+    mountHeaderLocationSelector(activeKey);
     return user;
   }
 
@@ -444,6 +763,8 @@
 
   global.Portal.HOME = HOME;
   global.Portal.initPage = initPage;
+  global.Portal.LocationPicker = LocationPicker;
+  global.Portal.renderLocationBadges = renderLocationBadges;
   global.Portal.openModal = openModal;
   global.Portal.closeModal = closeModal;
   global.Portal.bindModalDismiss = bindModalDismiss;

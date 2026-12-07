@@ -472,6 +472,7 @@
               '<div>' +
                 '<div class="cell-strong">' + escapeHtml(p.name) + '</div>' +
                 (p.sku ? '<div class="cell-sub">' + escapeHtml(p.sku) + '</div>' : '') +
+                ((p.locations || p.location_ids) ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(p, 2) + '</div>' : '') +
               '</div>' +
             '</div>' +
           '</td>' +
@@ -652,6 +653,9 @@
     modalAlert.className = 'alert alert-error';
   }
 
+  var productLocPicker = null;
+  var bulkLocPicker = null;
+
   function redrawModal() {
     typePicker.innerHTML = typePickerHtml(draft.product_type);
     renderFields(fieldsHost, draft);
@@ -680,6 +684,12 @@
     comboSearchResults = [];
     clearModalAlert();
     redrawModal();
+    productLocPicker = Portal.LocationPicker.mount('product-location-picker', {
+      mode: 'multi',
+      includeInactive: Boolean(product),
+      selectedIds: product ? (product.location_ids || (product.location_id ? [product.location_id] : [])) : undefined,
+      label: 'Visible in Locations *',
+    });
     Portal.openModal('product-modal');
   }
 
@@ -799,11 +809,20 @@
       return;
     }
 
+    var locErr = productLocPicker ? productLocPicker.validate() : null;
+    if (locErr) {
+      showModalAlert(escapeHtml(locErr));
+      return;
+    }
+
     var saveBtn = document.getElementById('modal-save');
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
     var body = Form.toPayload(draft);
+    if (productLocPicker) {
+      body.location_ids = productLocPicker.getSelectedIds();
+    }
     var request = editingId
       ? Api.put('/api/products/' + editingId, body)
       : Api.post('/api/products', body);
@@ -1008,6 +1027,11 @@
     bulkProgress.classList.remove('show');
     document.getElementById('bulk-upload').disabled = false;
 
+    bulkLocPicker = Portal.LocationPicker.mount('bulk-location-picker', {
+      mode: 'multi',
+      label: 'Assign All Uploaded Products to Locations *',
+    });
+
     addBulkRows(3);
     Portal.closeModal('bulk-type-modal');
     Portal.openModal('bulk-modal');
@@ -1161,6 +1185,13 @@
       return;
     }
 
+    var bulkLocErr = bulkLocPicker ? bulkLocPicker.validate() : null;
+    if (bulkLocErr) {
+      showBulkAlert(escapeHtml(bulkLocErr));
+      return;
+    }
+    var bulkLocIds = bulkLocPicker ? bulkLocPicker.getSelectedIds() : null;
+
     bulkUploading = true;
     document.getElementById('bulk-upload').disabled = true;
     document.getElementById('bulk-upload').textContent = 'Uploading…';
@@ -1176,7 +1207,11 @@
      * One product, through the same endpoint the single form posts to.
      */
     function send(row, index) {
-      return Api.post('/api/products', Form.toPayload(row))
+      var payload = Form.toPayload(row);
+      if (bulkLocIds && bulkLocIds.length > 0) {
+        payload.location_ids = bulkLocIds;
+      }
+      return Api.post('/api/products', payload)
         .then(function () {
           succeeded.push({ index: index, name: row.name });
           markRow(index, 'ok', 'Uploaded.');
@@ -1359,6 +1394,12 @@
 
   window.addEventListener('portal:products-updated', function () {
     productsState.page = 1;
+    load();
+  });
+
+  window.addEventListener('portal:location-change', function () {
+    productsState.page = 1;
+    productsState.category_id = '';
     load();
   });
 

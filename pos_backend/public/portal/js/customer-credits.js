@@ -131,12 +131,15 @@
       var creditAmount = formatCurrency(item.credit_amount !== undefined ? item.credit_amount : item.amount);
       var paymentMethod = item.payment_method || 'Cash';
       var txDate = formatDateTime(item.created_at);
+      var locMeta = (item.location_name || item.location_id)
+        ? ' · ' + escapeHtml(item.location_name || ('Loc #' + item.location_id))
+        : '';
 
       return (
         '<tr>' +
           '<td>' +
             '<strong style="color:var(--text);font-size:14px;">' + escapeHtml(customerName) + '</strong>' +
-            '<div style="font-size:11.5px;color:var(--text-med);">ID: #' + escapeHtml(String(item.customer_id)) + '</div>' +
+            '<div style="font-size:11.5px;color:var(--text-med);">ID: #' + escapeHtml(String(item.customer_id)) + locMeta + '</div>' +
           '</td>' +
           '<td>' +
             '<span class="phone-text">' + escapeHtml(customerPhone) + '</span>' +
@@ -241,4 +244,9 @@
 
   // Initial load
   loadTransactions();
+
+  window.addEventListener('portal:location-change', function () {
+    state.page = 1;
+    loadTransactions();
+  });
 })();

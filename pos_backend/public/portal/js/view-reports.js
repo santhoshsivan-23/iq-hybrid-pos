@@ -143,9 +143,13 @@
             ? '<div style="font-size:11.5px;color:#b91c1c;margin-top:4px;max-width:240px;">' + escapeHtml(job.error_message) + '</div>'
             : '';
 
+        var locPill = job.location_name
+          ? '<span class="loc-badge" style="margin-left:6px;">' + escapeHtml(job.location_name) + '</span>'
+          : (job.location_id ? '' : '<span class="loc-badge loc-badge-all" style="margin-left:6px;">All Locations</span>');
+
         return (
           '<tr>' +
-            '<td><strong>' + escapeHtml(job.report_name) + '</strong><div style="font-size:11.5px;color:#64748b;">#' + job.id + '</div></td>' +
+            '<td><strong>' + escapeHtml(job.report_name) + '</strong>' + locPill + '<div style="font-size:11.5px;color:#64748b;">#' + job.id + '</div></td>' +
             '<td>' + escapeHtml(job.date_range_label || '—') + '</td>' +
             '<td>' + escapeHtml(job.generated_by || 'Admin') + '</td>' +
             '<td>' + escapeHtml(formatDateTime(job.created_at)) + '</td>' +
@@ -389,4 +393,9 @@
 
   bindEvents();
   loadGeneratedReports(false);
+
+  window.addEventListener('portal:location-change', function () {
+    state.page = 1;
+    loadGeneratedReports(false);
+  });
 })(window);

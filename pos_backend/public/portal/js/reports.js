@@ -1274,6 +1274,11 @@
       var bizName = getBusinessDisplayName();
       var bizAddr = (state.businessInfo && (state.businessInfo.address || state.businessInfo.addr_line1)) || '';
       var bizPhone = (state.businessInfo && state.businessInfo.phone) || '';
+      var activeLocLabel = 'All Locations';
+      if (global.Portal && global.Portal.Location && !global.Portal.Location.isAllSelected()) {
+        var selLoc = global.Portal.Location.getById(global.Portal.Location.getSelected());
+        if (selLoc) activeLocLabel = selLoc.name + (selLoc.location_code ? ' (' + selLoc.location_code + ')' : '');
+      }
       var dateLabel = formatRangeDisplay(state.startDate, state.endDate);
       var generatedAt = formatTimestamp();
       var reportTitle = getReportLabel(state.reportType).toUpperCase();
@@ -1283,7 +1288,7 @@
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(16);
       doc.setTextColor(15, 23, 42); // slate-900
-      doc.text(bizName, 40, startY);
+      doc.text(bizName + ' — ' + activeLocLabel, 40, startY);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
@@ -1906,5 +1911,15 @@
   }
 
   init();
+
+  window.addEventListener('portal:location-change', function () {
+    loadBusinessDetails();
+    state.appliedRange = null;
+    if (state.reportType === 'hourly') {
+      fetchCurrentReport();
+    } else if (state.currentReportData) {
+      fetchCurrentReport();
+    }
+  });
 
 })(window);

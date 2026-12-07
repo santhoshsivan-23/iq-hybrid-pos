@@ -116,6 +116,7 @@
     state.importing = false;
     state.importSummary = null;
     state.downloadingFailed = false;
+    state.selectedLocationIds = [];
     if (fileInputEl) fileInputEl.value = '';
   }
 
@@ -374,6 +375,7 @@
             ? '<div class="portal-xl-stat-box skipped"><span>Duplicates (Skipped)</span><strong>' + escapeHtml(pd.skipped_records) + '</strong></div>'
             : '') +
         '</div>' +
+        '<div id="excel-location-picker"></div>' +
         '<div class="portal-xl-filter-bar">' +
           filterTabs
             .map(function (t) {
@@ -396,6 +398,22 @@
           '</table>' +
         '</div>' +
         paginationHtml;
+
+      if (window.Portal && window.Portal.LocationPicker) {
+        var excelLocPicker = window.Portal.LocationPicker.mount('excel-location-picker', {
+          mode: 'multi',
+          selectedIds: (state.selectedLocationIds && state.selectedLocationIds.length)
+            ? state.selectedLocationIds
+            : undefined,
+          label: 'Import Valid Products into Locations *',
+          onChange: function (ids) {
+            state.selectedLocationIds = ids;
+          },
+        });
+        if ((!state.selectedLocationIds || !state.selectedLocationIds.length) && excelLocPicker) {
+          state.selectedLocationIds = excelLocPicker.getSelectedIds();
+        }
+      }
 
       footEl.innerHTML =
         '<button type="button" class="btn btn-secondary" id="xl-choose-other"' +
@@ -607,11 +625,17 @@
 
   function handleConfirmImport() {
     if (state.importing || !state.uploadedFile) return;
+    if (!state.selectedLocationIds || state.selectedLocationIds.length === 0) {
+      toast('Please select at least one location for the imported products.', 'error');
+      return;
+    }
     state.importing = true;
     render();
 
     var fd = new FormData();
     fd.append('file', state.uploadedFile);
+    fd.append('location_ids', JSON.stringify(state.selectedLocationIds));
+    fd.append('location_id', String(state.selectedLocationIds[0]));
 
     Api.uploadFormData('/api/products/excel/import', fd)
       .then(function (res) {

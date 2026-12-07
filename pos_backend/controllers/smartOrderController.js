@@ -14,6 +14,38 @@ const {
 const {
   attachModifierSetsToFormattedProducts,
 } = require('../utils/modifierHelper');
+const {
+  extractRawLocationId,
+  buildLocationFilterSql,
+  buildOptionalLocationFilterSql,
+  buildJunctionLocationFilterSql,
+  resolveWriteLocationIds,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+async function resolveSmartOrderLocation(req, businessId) {
+  if (req.locationScope === 'all') {
+    return {
+      locationId: null,
+      allowedLocationIds: Array.isArray(req.locationIds) ? req.locationIds : null,
+    };
+  }
+  if (req.locationScope === 'single' && req.locationId) {
+    return { locationId: Number(req.locationId), allowedLocationIds: null };
+  }
+  const rawTableId = req.query?.tableId || req.query?.table_id || req.body?.table_id || null;
+  if (rawTableId && !isNaN(parseInt(rawTableId, 10))) {
+    const [tRows] = await db.execute(
+      'SELECT location_id FROM tables WHERE id = ? AND business_id = ? LIMIT 1',
+      [parseInt(rawTableId, 10), businessId]
+    );
+    if (tRows.length > 0 && tRows[0].location_id) {
+      return { locationId: Number(tRows[0].location_id), allowedLocationIds: null };
+    }
+  }
+  const defLoc = await getDefaultLocationForBusiness(businessId, db);
+  return { locationId: defLoc ? Number(defLoc.id) : null, allowedLocationIds: null };
+}
 
 /**
  * Attach combo items and centralized `modifier_sets` (plus flattened `modifiers`
@@ -99,6 +131,8 @@ async function getSmartOrderProducts(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
     const offset = (pageNum - 1) * limitNum;
 
+    const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, effectiveBiz);
+
     let sql = `
       SELECT p.*, c.name AS category_name
       FROM products p
@@ -117,6 +151,26 @@ async function getSmartOrderProducts(req, res) {
     countSql += ' AND p.business_id = ?';
     params.push(effectiveBiz);
     countParams.push(effectiveBiz);
+
+    if (locationId) {
+      sql += ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
+      countSql += ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
+      params.push(locationId);
+      countParams.push(locationId);
+    } else if (Array.isArray(allowedLocationIds)) {
+      if (allowedLocationIds.length === 0) {
+        return res.status(200).json({
+          success: true,
+          products: [],
+          pagination: { total: 0, page: pageNum, limit: limitNum, totalPages: 1 },
+        });
+      }
+      const ph = allowedLocationIds.map(() => '?').join(', ');
+      sql += ` AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id IN (${ph}))`;
+      countSql += ` AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id IN (${ph}))`;
+      params.push(...allowedLocationIds);
+      countParams.push(...allowedLocationIds);
+    }
 
     if (category_id && category_id !== 'all' && !isNaN(parseInt(category_id, 10))) {
       sql += ' AND p.category_id = ?';
@@ -187,13 +241,26 @@ async function searchSmartOrderProducts(req, res) {
       });
     }
 
+    const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, effectiveBiz);
     const wildcard = `%${searchTerm}%`;
+    const params = [effectiveBiz];
+    let locSql = '';
+    if (locationId) {
+      locSql = ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
+      params.push(locationId);
+    } else if (Array.isArray(allowedLocationIds)) {
+      if (allowedLocationIds.length === 0) {
+        return res.status(200).json({ success: true, products: [], count: 0 });
+      }
+      locSql = ` AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id IN (${allowedLocationIds.map(() => '?').join(', ')}))`;
+      params.push(...allowedLocationIds);
+    }
 
     let sql = `
       SELECT p.*, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.status = 'Active' AND p.business_id = ?
+      WHERE p.status = 'Active' AND p.business_id = ?${locSql}
         AND (
           p.name LIKE ?
           OR p.sku LIKE ?
@@ -204,7 +271,7 @@ async function searchSmartOrderProducts(req, res) {
       ORDER BY p.name ASC
       LIMIT 50
     `;
-    const params = [effectiveBiz, wildcard, wildcard, wildcard, wildcard, wildcard];
+    params.push(wildcard, wildcard, wildcard, wildcard, wildcard);
 
     const [products] = await db.execute(sql, params);
 
@@ -246,11 +313,19 @@ async function getSmartOrderQR(req, res) {
       });
     }
     const businessId = String(bizValidation.businessId).trim();
+    const { locationId } = await resolveSmartOrderLocation(req, businessId);
+    const resolvedLocId = locationId || (await getDefaultLocationForBusiness(businessId, db))?.id || null;
 
-    // Retrieve configured base URL
-    const [settingRows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE setting_key = 'smart_ordering_base_url' LIMIT 1"
-    );
+    // Retrieve configured base URL scoped to business & location
+    const [settingRows] = resolvedLocId
+      ? await db.execute(
+          "SELECT setting_value FROM settings WHERE setting_key = 'smart_ordering_base_url' AND business_id = ? AND location_id = ? LIMIT 1",
+          [businessId, resolvedLocId]
+        )
+      : await db.execute(
+          "SELECT setting_value FROM settings WHERE setting_key = 'smart_ordering_base_url' AND business_id = ? LIMIT 1",
+          [businessId]
+        );
     let baseUrl = 'http://localhost:5173';
     if (settingRows.length > 0 && settingRows[0].setting_value) {
       baseUrl = settingRows[0].setting_value.replace(/\/+$/, '');
@@ -322,8 +397,19 @@ async function getSmartOrderQR(req, res) {
  * Excludes Cancelled/Voided orders and refunded quantities.
  * Strictly filtered by business_id.
  */
-async function getTopSellingProductsLast3Days(businessId, limit = 5) {
+async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId = null, allowedLocationIds = null) {
   const limitNum = Math.max(1, Math.min(20, parseInt(limit, 10) || 5));
+  const locSql = buildOptionalLocationFilterSql('o.location_id', { locationId, allowedLocationIds });
+  const prodLocParams = [];
+  let prodLocSql = '';
+  if (locationId) {
+    prodLocSql = ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
+    prodLocParams.push(Number(locationId));
+  } else if (Array.isArray(allowedLocationIds) && allowedLocationIds.length > 0) {
+    prodLocSql = ` AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id IN (${allowedLocationIds.map(() => '?').join(', ')}))`;
+    prodLocParams.push(...allowedLocationIds);
+  }
+
   const sql = `
     SELECT 
       p.id, 
@@ -344,11 +430,11 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5) {
     INNER JOIN orders o ON oi.order_id = o.id
     INNER JOIN products p ON oi.product_id = p.id AND p.business_id = o.business_id
     LEFT JOIN categories c ON p.category_id = c.id
-    WHERE o.business_id = ?
+    WHERE o.business_id = ?${locSql.clause}
       AND o.order_status NOT IN ('Cancelled', 'Voided')
       AND (o.payment_status IS NULL OR o.payment_status != 'Cancelled')
       AND o.created_at >= DATE_SUB(NOW(), INTERVAL 3 DAY)
-      AND p.status = 'Active'
+      AND p.status = 'Active'${prodLocSql}
     GROUP BY 
       p.id, 
       p.name, 
@@ -368,7 +454,7 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5) {
     LIMIT ${limitNum}
   `;
 
-  const [products] = await db.execute(sql, [businessId]);
+  const [products] = await db.execute(sql, [businessId, ...locSql.params, ...prodLocParams]);
 
   await hydrateSmartOrderProducts(products, businessId, { normalizeTopSelling: true });
 
@@ -401,12 +487,19 @@ async function getSmartOrderRecommendedProducts(req, res) {
       });
     }
     const businessId = String(bizValidation.businessId).trim();
+    const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, businessId);
+    const settingLocId = locationId || (await getDefaultLocationForBusiness(businessId, db))?.id || null;
 
     // Check setting: smart_order_recommended_products_enabled (default OFF)
-    const [settingRows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
-      [businessId]
-    );
+    const [settingRows] = settingLocId
+      ? await db.execute(
+          "SELECT setting_value FROM settings WHERE business_id = ? AND location_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+          [businessId, settingLocId]
+        )
+      : await db.execute(
+          "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+          [businessId]
+        );
 
     const isEnabled = settingRows.length > 0 && (
       settingRows[0].setting_value === '1' ||
@@ -419,6 +512,7 @@ async function getSmartOrderRecommendedProducts(req, res) {
       return res.status(200).json({
         success: true,
         business_id: businessId,
+        location_id: settingLocId,
         enabled: false,
         message: 'Recommended products is disabled.',
         products: [],
@@ -426,11 +520,12 @@ async function getSmartOrderRecommendedProducts(req, res) {
     }
 
     // If enabled, calculate top 5 best-selling products from the last 3 days
-    const products = await getTopSellingProductsLast3Days(businessId, 5);
+    const products = await getTopSellingProductsLast3Days(businessId, 5, locationId, allowedLocationIds);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: settingLocId,
       enabled: true,
       count: products.length,
       products,
@@ -458,11 +553,18 @@ async function getSmartOrderRecommendedConfig(req, res) {
       });
     }
     const businessId = String(rawBiz).trim();
+    const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, businessId);
+    const settingLocId = locationId || (await getDefaultLocationForBusiness(businessId, db))?.id || null;
 
-    const [settingRows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
-      [businessId]
-    );
+    const [settingRows] = settingLocId
+      ? await db.execute(
+          "SELECT setting_value FROM settings WHERE business_id = ? AND location_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+          [businessId, settingLocId]
+        )
+      : await db.execute(
+          "SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'smart_order_recommended_products_enabled' LIMIT 1",
+          [businessId]
+        );
 
     const isEnabled = settingRows.length > 0 && (
       settingRows[0].setting_value === '1' ||
@@ -471,11 +573,12 @@ async function getSmartOrderRecommendedConfig(req, res) {
     );
 
     // Fetch live top 5 products from last 3 days for Admin Panel preview
-    const topProducts = await getTopSellingProductsLast3Days(businessId, 5);
+    const topProducts = await getTopSellingProductsLast3Days(businessId, 5, locationId, allowedLocationIds);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: settingLocId,
       enabled: isEnabled,
       products: topProducts,
     });
@@ -503,6 +606,14 @@ async function saveSmartOrderRecommendedConfig(req, res) {
       });
     }
     const businessId = String(rawBiz).trim();
+    const locCheck = await resolveWriteLocationIds(req, { multi: false, requireActive: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const targetLocationId = locCheck.locationIds[0];
 
     const isEnabled = Boolean(
       req.body.enabled === true ||
@@ -515,13 +626,13 @@ async function saveSmartOrderRecommendedConfig(req, res) {
     const settingVal = isEnabled ? '1' : '0';
 
     await db.execute(
-      `INSERT INTO settings (business_id, setting_key, setting_value)
-       VALUES (?, 'smart_order_recommended_products_enabled', ?)
+      `INSERT INTO settings (business_id, location_id, setting_key, setting_value)
+       VALUES (?, ?, 'smart_order_recommended_products_enabled', ?)
        ON DUPLICATE KEY UPDATE setting_value = ?`,
-      [businessId, settingVal, settingVal]
+      [businessId, targetLocationId, settingVal, settingVal]
     );
 
-    const topProducts = await getTopSellingProductsLast3Days(businessId, 5);
+    const topProducts = await getTopSellingProductsLast3Days(businessId, 5, targetLocationId, null);
 
     return res.status(200).json({
       success: true,
@@ -529,6 +640,7 @@ async function saveSmartOrderRecommendedConfig(req, res) {
         ? 'Recommended Products enabled successfully.'
         : 'Recommended Products disabled successfully.',
       business_id: businessId,
+      location_id: targetLocationId,
       enabled: isEnabled,
       products: topProducts,
     });
@@ -566,19 +678,32 @@ async function getSmartOrderCartConfig(req, res) {
       });
     }
     const businessId = String(bizValidation.businessId).trim();
+    const { locationId } = await resolveSmartOrderLocation(req, businessId);
+    const resolvedLocId = locationId || (await getDefaultLocationForBusiness(businessId, db))?.id || null;
+
+    const settingSql = resolvedLocId
+      ? "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value') AND business_id = ? AND location_id = ?"
+      : "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value') AND business_id = ?";
+    const settingParams = resolvedLocId ? [businessId, resolvedLocId] : [businessId];
+
+    const pmSql = resolvedLocId
+      ? `SELECT pm.id, pm.name, pm.code, pm.is_enabled, pm.available_in, pm.display_order
+           FROM payment_methods pm
+          WHERE (pm.is_enabled = 1 OR pm.is_enabled = '1' OR pm.is_enabled = true)
+            AND (LOWER(pm.available_in) IN ('smart ordering', 'smart_ordering', 'both') OR pm.available_in IS NULL)
+            AND pm.business_id = ?
+            AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?)
+                 OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))
+          ORDER BY pm.display_order ASC, pm.id ASC`
+      : "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) AND business_id = ? ORDER BY display_order ASC, id ASC";
+    const pmParams = resolvedLocId ? [businessId, resolvedLocId] : [businessId];
 
     const [
       [settingRows],
       [paymentMethodRows],
     ] = await Promise.all([
-      db.execute(
-        "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value') AND business_id = ?",
-        [businessId]
-      ),
-      db.execute(
-        "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) AND business_id = ? ORDER BY display_order ASC, id ASC",
-        [businessId]
-      ),
+      db.execute(settingSql, settingParams),
+      db.execute(pmSql, pmParams),
     ]);
 
     const settingsObj = {};
@@ -589,7 +714,7 @@ async function getSmartOrderCartConfig(req, res) {
     const parsedTax = parseFloat(settingsObj.tax_percentage);
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
-    const bizTaxCfg = await getBusinessTaxConfig(db, businessId);
+    const bizTaxCfg = await getBusinessTaxConfig(db, businessId, { locationId: resolvedLocId });
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
     const roundOffVal = parseFloat(settingsObj.round_off_value) || 0.05;
@@ -597,11 +722,12 @@ async function getSmartOrderCartConfig(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: resolvedLocId,
       tax_percentage: bizTaxCfg.fallbackTaxPercentage,
       active_tax_group_id: bizTaxCfg.activeTaxGroupId,
       active_tax_group: bizTaxCfg.activeTaxGroup,
-      taxes: await fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
-      tax_groups: await fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
+      taxes: await fetchTaxesForBusiness(db, businessId, { activeOnly: true, locationId: resolvedLocId }),
+      tax_groups: await fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true, locationId: resolvedLocId }),
       round_off_enabled: roundOffEnabled,
       round_off_type: roundOffType,
       round_off_value: roundOffVal,
@@ -683,6 +809,7 @@ async function validateSmartOrderQr(req, res) {
       is_dynamic: true,
       token: tokenRow.token,
       business_id: tokenRow.business_id,
+      location_id: table.location_id || tokenRow.location_id || null,
       table_id: table.id,
       table_name: table.table_name,
       floor_name: table.floor_name,

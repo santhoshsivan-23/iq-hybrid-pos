@@ -1,4 +1,9 @@
 const db = require('../config/db');
+const {
+  buildLocationFilterSql,
+  resolveWriteLocationIds,
+  validateLocationIdsForBusiness,
+} = require('../utils/locationValidator');
 
 // POST /api/floors - Add Floor
 async function addFloor(req, res) {
@@ -12,24 +17,33 @@ async function addFloor(req, res) {
       });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const targetLocationId = locCheck.locationIds[0];
+
     const trimmedName = String(name).trim();
 
-    // Check duplicate within this business
+    // Check duplicate within this business location
     const [existing] = await db.execute(
-      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND business_id = ?',
-      [trimmedName, businessId]
+      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND business_id = ? AND location_id = ?',
+      [trimmedName, businessId, targetLocationId]
     );
 
     if (existing.length > 0) {
       return res.status(409).json({
         success: false,
-        message: 'Floor name already exists.',
+        message: 'Floor name already exists for this location.',
       });
     }
 
     const [result] = await db.execute(
-      'INSERT INTO floors (name, business_id) VALUES (?, ?)',
-      [trimmedName, businessId]
+      'INSERT INTO floors (name, business_id, location_id) VALUES (?, ?, ?)',
+      [trimmedName, businessId, targetLocationId]
     );
 
     const [newFloor] = await db.execute(
@@ -55,14 +69,15 @@ async function addFloor(req, res) {
 async function getFloors(req, res) {
   try {
     const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
+    const locFilter = buildLocationFilterSql('f.location_id', req);
     const [floors] = await db.execute(
       `SELECT f.*, COUNT(t.id) AS table_count 
        FROM floors f 
-       LEFT JOIN tables t ON f.id = t.floor_id AND t.business_id = f.business_id
-       WHERE f.business_id = ?
+       LEFT JOIN tables t ON f.id = t.floor_id AND t.business_id = f.business_id AND t.location_id = f.location_id
+       WHERE f.business_id = ? AND ${locFilter.clause}
        GROUP BY f.id 
        ORDER BY f.id ASC`,
-      [businessId]
+      [businessId, ...locFilter.params]
     );
 
     return res.status(200).json({
@@ -94,10 +109,11 @@ async function updateFloor(req, res) {
     }
 
     const trimmedName = String(name).trim();
+    const locFilter = buildLocationFilterSql('location_id', req);
 
     const [existing] = await db.execute(
-      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT id, location_id FROM floors WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
     if (existing.length === 0) {
       return res.status(404).json({
@@ -105,23 +121,42 @@ async function updateFloor(req, res) {
         message: 'Floor not found.',
       });
     }
+    const floorLocId = existing[0].location_id;
+
+    let targetLocationId = floorLocId;
+    if (req.body?.location_id !== undefined && req.body?.location_id !== null && String(req.body.location_id).trim() !== '') {
+      const locCheck = await validateLocationIdsForBusiness(businessId, req.body.location_id, {
+        requireActive: true,
+        user: req.user,
+      });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      targetLocationId = locCheck.locationIds[0];
+    }
 
     const [duplicate] = await db.execute(
-      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ?',
-      [trimmedName, id, businessId]
+      'SELECT id FROM floors WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ? AND location_id = ?',
+      [trimmedName, id, businessId, targetLocationId]
     );
 
     if (duplicate.length > 0) {
       return res.status(409).json({
         success: false,
-        message: 'Floor name already exists.',
+        message: 'Floor name already exists for this location.',
       });
     }
 
     await db.execute(
-      'UPDATE floors SET name = ? WHERE id = ? AND business_id = ?',
-      [trimmedName, id, businessId]
+      'UPDATE floors SET name = ?, location_id = ? WHERE id = ? AND business_id = ?',
+      [trimmedName, targetLocationId, id, businessId]
     );
+    if (floorLocId && Number(floorLocId) !== Number(targetLocationId)) {
+      await db.execute(
+        'UPDATE tables SET location_id = ? WHERE floor_id = ? AND business_id = ?',
+        [targetLocationId, id, businessId]
+      );
+    }
 
     const [updated] = await db.execute(
       'SELECT * FROM floors WHERE id = ? AND business_id = ?',
@@ -147,10 +182,11 @@ async function deleteFloor(req, res) {
   try {
     const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
     const { id } = req.params;
+    const locFilter = buildLocationFilterSql('location_id', req);
 
     const [existing] = await db.execute(
-      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT id FROM floors WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
     if (existing.length === 0) {
       return res.status(404).json({
@@ -191,10 +227,12 @@ async function saveFloorPlanLayout(req, res) {
       return res.status(400).json({ success: false, message: 'tables must be an array.' });
     }
 
-    // Check floor exists for this business
+    const locFilter = buildLocationFilterSql('location_id', req);
+
+    // Check floor exists for this business & authorized location
     const [floorRows] = await db.execute(
-      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
-      [floorId, businessId]
+      `SELECT id, location_id FROM floors WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [floorId, businessId, ...locFilter.params]
     );
     if (floorRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Floor not found.' });
@@ -260,25 +298,26 @@ async function saveFloorPlanLayout(req, res) {
 async function getFloorTableStatuses(req, res) {
   try {
     const businessId = req.businessId || req.query.business_id || req.headers['x-business-id'];
+    const flrLocFilter = buildLocationFilterSql('location_id', req);
 
     const [[floors], [tables], [activeOrders]] = await Promise.all([
       db.execute(
-        'SELECT id, name FROM floors WHERE business_id = ? ORDER BY id ASC',
-        [businessId]
+        `SELECT id, name, location_id FROM floors WHERE business_id = ? AND ${flrLocFilter.clause} ORDER BY id ASC`,
+        [businessId, ...flrLocFilter.params]
       ),
       db.execute(
-        'SELECT id, floor_id, table_name, status, pax FROM tables WHERE business_id = ? ORDER BY id ASC',
-        [businessId]
+        `SELECT id, floor_id, location_id, table_name, status, pax FROM tables WHERE business_id = ? AND ${flrLocFilter.clause} ORDER BY id ASC`,
+        [businessId, ...flrLocFilter.params]
       ),
       db.execute(
         `SELECT id, table_id, order_number
          FROM transactions
-         WHERE business_id = ?
+         WHERE business_id = ? AND ${flrLocFilter.clause}
            AND order_type = 'DineIn'
            AND order_status IN ('Pending', 'KitchenIn')
            AND table_id IS NOT NULL
          ORDER BY id DESC`,
-        [businessId]
+        [businessId, ...flrLocFilter.params]
       ),
     ]);
 
@@ -309,6 +348,7 @@ async function getFloorTableStatuses(req, res) {
       tablesByFloor.get(fid).push({
         id: tid,
         floor_id: fid,
+        location_id: t.location_id != null ? Number(t.location_id) : null,
         table_name: t.table_name,
         status: normalizedStatus,
         pax: parseInt(t.pax || 0, 10),
@@ -323,6 +363,7 @@ async function getFloorTableStatuses(req, res) {
       const floorTables = tablesByFloor.get(floorId) || [];
       return {
         id: floorId,
+        location_id: f.location_id != null ? Number(f.location_id) : null,
         name: f.name,
         table_count: floorTables.length,
         tables: floorTables,

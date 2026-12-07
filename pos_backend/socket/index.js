@@ -52,6 +52,15 @@ function businessRoom(businessId) {
 }
 
 /**
+ * Room name for a specific business location's staff terminals.
+ */
+function locationRoom(businessId, locationId) {
+  const cleanBiz = normalizeId(businessId);
+  const cleanLoc = normalizeId(locationId);
+  return cleanBiz && cleanLoc ? `location:${cleanBiz}:${cleanLoc}` : '';
+}
+
+/**
  * Room name for a single table's customer-facing clients (Smart Ordering).
  * Scoped by businessId AND tableId so patrons or businesses never cross paths.
  */
@@ -92,10 +101,20 @@ function readToken(socket) {
  * given business in the settings table. Never falls back to another tenant's
  * setting row.
  */
-async function isDeliveryModuleEnabled(businessId = null) {
+async function isDeliveryModuleEnabled(businessId = null, locationId = null) {
   try {
     const biz = normalizeId(businessId);
     if (!biz) return false;
+    const locNum = Number(locationId);
+    if (Number.isFinite(locNum) && locNum > 0) {
+      const [locRows] = await db.execute(
+        'SELECT setting_value FROM settings WHERE business_id = ? AND location_id = ? AND setting_key = ? LIMIT 1',
+        [biz, locNum, ENABLE_DELIVERY_MODULE_KEY]
+      );
+      if (locRows.length > 0) {
+        return parseBooleanSetting(locRows[0].setting_value, false);
+      }
+    }
     const [bizRows] = await db.execute(
       'SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = ? LIMIT 1',
       [biz, ENABLE_DELIVERY_MODULE_KEY]
@@ -105,6 +124,68 @@ async function isDeliveryModuleEnabled(businessId = null) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolve default or staff-authorized location ID for a socket handshake.
+ */
+async function resolveSocketLocationId(businessId, user = null, explicitLocId = null) {
+  const cleanBiz = normalizeId(businessId);
+  if (!cleanBiz) return null;
+
+  const isStaff = Boolean(user && String(user.role || '').trim() === 'Staff');
+  let allowedIds = null;
+
+  if (isStaff && user?.id != null) {
+    const [ulRows] = await db.execute(
+      `SELECT ul.location_id
+         FROM user_locations ul
+         INNER JOIN locations l ON l.id = ul.location_id
+        WHERE ul.user_id = ? AND l.business_id = ? AND l.status = 'Active'
+        ORDER BY l.is_default DESC, l.id ASC`,
+      [user.id, cleanBiz]
+    );
+    allowedIds = ulRows.map((r) => Number(r.location_id));
+    if (allowedIds.length === 0) {
+      return { valid: false, reason: 'No active locations assigned to this staff account.' };
+    }
+  }
+
+  const parsedExplicit = parseInt(explicitLocId, 10);
+  if (Number.isFinite(parsedExplicit) && parsedExplicit > 0) {
+    const [locRows] = await db.execute(
+      'SELECT id FROM locations WHERE id = ? AND business_id = ? LIMIT 1',
+      [parsedExplicit, cleanBiz]
+    );
+    if (!locRows || locRows.length === 0) {
+      return { valid: false, reason: 'Location does not belong to the authenticated business.' };
+    }
+    if (allowedIds && !allowedIds.includes(parsedExplicit)) {
+      return { valid: false, reason: 'User is not authorized for the requested location.' };
+    }
+    return { valid: true, locationId: parsedExplicit, allowedIds };
+  }
+
+  if (allowedIds && allowedIds.length > 0) {
+    return { valid: true, locationId: allowedIds[0], allowedIds };
+  }
+
+  const [defRows] = await db.execute(
+    `SELECT id FROM locations WHERE business_id = ?
+      ORDER BY is_default DESC, CASE WHEN status = 'Active' THEN 0 ELSE 1 END, id ASC LIMIT 1`,
+    [cleanBiz]
+  );
+  let defId = defRows[0]?.id ? Number(defRows[0].id) : null;
+  if (!defId) {
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const createdDef = await getDefaultLocationForBusiness(cleanBiz, db);
+    defId = createdDef?.id ? Number(createdDef.id) : null;
+  }
+  return {
+    valid: true,
+    locationId: defId,
+    allowedIds,
+  };
 }
 
 /**
@@ -150,10 +231,10 @@ async function validateActiveBusiness(businessId) {
  */
 async function validateTerminalBusiness(terminalId, expectedBusinessId) {
   const cleanTerminalId = normalizeId(terminalId);
-  if (!cleanTerminalId) return { valid: true };
+  if (!cleanTerminalId) return { valid: true, locationId: null };
 
   const [termRows] = await db.execute(
-    'SELECT id, business_id FROM terminals WHERE id = ? LIMIT 1',
+    'SELECT id, business_id, location_id FROM terminals WHERE id = ? LIMIT 1',
     [cleanTerminalId]
   );
 
@@ -165,9 +246,16 @@ async function validateTerminalBusiness(terminalId, expectedBusinessId) {
         reason: 'Terminal does not belong to the authenticated business.',
       };
     }
+    return {
+      valid: true,
+      locationId:
+        termRows[0].location_id != null && Number(termRows[0].location_id) > 0
+          ? Number(termRows[0].location_id)
+          : null,
+    };
   }
 
-  return { valid: true };
+  return { valid: true, locationId: null };
 }
 
 // ── Server initialisation ─────────────────────────────────────────────────────
@@ -210,7 +298,7 @@ function init(httpServer) {
         // Resolve the authoritative business directly from the tables table
         // so a patron cannot join another tenant's table room.
         const [tableRows] = await db.execute(
-          'SELECT id, business_id FROM tables WHERE id = ? LIMIT 1',
+          'SELECT id, business_id, location_id FROM tables WHERE id = ? LIMIT 1',
           [cleanTableId]
         );
         if (!tableRows || tableRows.length === 0) {
@@ -218,6 +306,7 @@ function init(httpServer) {
         }
 
         const resolvedBiz = normalizeId(tableRows[0].business_id);
+        const resolvedLocId = tableRows[0].location_id != null ? Number(tableRows[0].location_id) : null;
         if (!resolvedBiz) {
           return next(new Error('Table is not bound to a valid business.'));
         }
@@ -233,8 +322,8 @@ function init(httpServer) {
           return next(new Error(bizCheck.reason));
         }
 
-        // Gate on the Delivery Module setting for this specific business.
-        const enabled = await isDeliveryModuleEnabled(bizCheck.businessId);
+        // Gate on the Delivery Module setting for this specific business/location.
+        const enabled = await isDeliveryModuleEnabled(bizCheck.businessId, resolvedLocId);
         if (!enabled) {
           return next(new Error('Smart Ordering & Delivery module is disabled.'));
         }
@@ -242,6 +331,7 @@ function init(httpServer) {
         socket.data.clientType = 'table';
         socket.data.tableId = String(tableRows[0].id);
         socket.data.businessId = bizCheck.businessId;
+        socket.data.locationId = resolvedLocId;
         return next();
       } catch (err) {
         return next(new Error('Failed to validate table connection.'));
@@ -309,8 +399,26 @@ function init(httpServer) {
         return next(new Error(terminalCheck.reason));
       }
 
+      const claimedLocId =
+        terminalCheck.locationId ??
+        handshakeTerminal.location_id ??
+        auth.location_id ??
+        socket.handshake.query?.location_id ??
+        socket.handshake.headers?.['x-location-id'] ??
+        null;
+      const locCheck = await resolveSocketLocationId(
+        bizCheck.businessId,
+        { id: payload.id, role: payload.role },
+        claimedLocId
+      );
+      if (!locCheck.valid) {
+        return next(new Error(locCheck.reason));
+      }
+
       socket.data.clientType = 'staff';
       socket.data.businessId = bizCheck.businessId;
+      socket.data.locationId = locCheck.locationId;
+      socket.data.allowedLocationIds = locCheck.allowedIds;
       socket.data.user = {
         id: payload.id,
         business_id: bizCheck.businessId,
@@ -338,6 +446,7 @@ function init(httpServer) {
       socket.emit('connection.ready', {
         table_id: tid,
         business_id: bizId,
+        location_id: socket.data.locationId ?? null,
       });
 
       socket.on('disconnect', (reason) => {
@@ -349,10 +458,14 @@ function init(httpServer) {
       return;
     }
 
-    // Staff terminal connection — strictly isolated to its own business room.
+    // Staff terminal connection — isolated to its own business and location room.
     const user = socket.data.user;
     const bizId = user.business_id;
+    const initLocId = socket.data.locationId;
     socket.join(businessRoom(bizId));
+    if (initLocId) {
+      socket.join(locationRoom(bizId, initLocId));
+    }
 
     // The terminal identity is informational for display; authorization binds
     // only to user.business_id and DB-verified terminal ownership.
@@ -362,22 +475,26 @@ function init(httpServer) {
       name: handshakeTerminal.name ?? null,
       type: handshakeTerminal.type ?? null,
       business_id: bizId,
+      location_id: initLocId ?? null,
     };
 
     console.log(
       `🔌 ${user.username} connected` +
         (socket.data.terminal.name ? ` on ${socket.data.terminal.name}` : '') +
-        ` (business ${bizId})`
+        ` (business ${bizId}` +
+        (initLocId ? `, location ${initLocId}` : '') +
+        `)`
     );
 
     socket.emit('connection.ready', {
       user: { id: user.id, username: user.username, role: user.role },
       business_id: bizId,
+      location_id: initLocId ?? null,
       terminal: socket.data.terminal,
     });
 
     // Lets a terminal update its identity after selection while validating it
-    // does not cross into another business.
+    // does not cross into another business or unauthorized location.
     socket.on('terminal.register', async (payload = {}) => {
       try {
         const claimedBiz = normalizeId(payload?.business_id);
@@ -394,11 +511,27 @@ function init(httpServer) {
           return;
         }
 
+        const targetLocInput = terminalCheck.locationId ?? payload?.location_id ?? socket.data.locationId;
+        const locCheck = await resolveSocketLocationId(bizId, user, targetLocInput);
+        if (!locCheck.valid) {
+          socket.emit('terminal.error', { error: locCheck.reason });
+          return;
+        }
+
+        if (socket.data.locationId && Number(socket.data.locationId) !== Number(locCheck.locationId)) {
+          socket.leave(locationRoom(bizId, socket.data.locationId));
+        }
+        socket.data.locationId = locCheck.locationId;
+        if (locCheck.locationId) {
+          socket.join(locationRoom(bizId, locCheck.locationId));
+        }
+
         socket.data.terminal = {
           id: payload.id ?? null,
           name: payload.name ?? null,
           type: payload.type ?? null,
           business_id: bizId,
+          location_id: locCheck.locationId ?? null,
         };
         socket.emit('terminal.registered', socket.data.terminal);
       } catch {
@@ -443,8 +576,29 @@ function prepareScopedPayload(payload, targetBizId, event) {
   return { ok: true, payload };
 }
 
+function emitToLocation(businessId, locationId, event, payload) {
+  if (!io) return false;
+  const biz = normalizeId(businessId);
+  const loc = parseInt(locationId, 10);
+  if (!biz || !Number.isFinite(loc) || loc <= 0) {
+    return emitToBusiness(businessId, event, payload);
+  }
+
+  const scoped = prepareScopedPayload(payload, biz, event);
+  if (!scoped.ok) return false;
+
+  const finalPayload =
+    scoped.payload && typeof scoped.payload === 'object' && !Array.isArray(scoped.payload) && !scoped.payload.location_id
+      ? { ...scoped.payload, location_id: loc }
+      : scoped.payload;
+
+  io.to(locationRoom(biz, loc)).emit(event, finalPayload);
+  return true;
+}
+
 /**
- * Broadcast to one business's isolated staff room.
+ * Broadcast to one business's isolated staff room (or strictly to specific
+ * location room(s) when `payload.location_id` / `payload.location_ids` is present).
  * Never broadcasts globally: missing/empty businessId or mismatched payload
  * business_id is rejected and returns false.
  */
@@ -458,6 +612,27 @@ function emitToBusiness(businessId, event, payload) {
 
   const scoped = prepareScopedPayload(payload, biz, event);
   if (!scoped.ok) return false;
+
+  const p = scoped.payload;
+  if (p && typeof p === 'object' && !Array.isArray(p)) {
+    const rawIds = Array.isArray(p.location_ids)
+      ? p.location_ids.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+    const uniqueIds = [...new Set(rawIds)];
+    if (uniqueIds.length > 0) {
+      let target = io;
+      for (const lid of uniqueIds) {
+        target = target.to(locationRoom(biz, lid));
+      }
+      target.emit(event, p);
+      return true;
+    }
+    const singleLoc = parseInt(p.location_id, 10);
+    if (Number.isFinite(singleLoc) && singleLoc > 0) {
+      io.to(locationRoom(biz, singleLoc)).emit(event, p);
+      return true;
+    }
+  }
 
   io.to(businessRoom(biz)).emit(event, scoped.payload);
   return true;
@@ -501,12 +676,16 @@ function emitToTable(tableId, event, payload, businessId = null) {
   return true;
 }
 
-/** Connected staff terminals for a business — backs the "who is online" view. */
-function connectedTerminals(businessId) {
+/** Connected staff terminals for a business (optionally scoped to a location). */
+function connectedTerminals(businessId, locationId = null) {
   const biz = normalizeId(businessId);
   if (!io || !biz) return [];
 
-  const room = io.sockets.adapter.rooms.get(businessRoom(biz));
+  const targetRoom =
+    locationId !== null && locationId !== undefined && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+      ? locationRoom(biz, Number(locationId))
+      : businessRoom(biz);
+  const room = io.sockets.adapter.rooms.get(targetRoom);
   if (!room) return [];
 
   return [...room]
@@ -517,6 +696,7 @@ function connectedTerminals(businessId) {
       return {
         socket_id: socketId,
         user: socket.data.user ? socket.data.user.username : null,
+        location_id: socket.data.locationId ?? null,
         terminal: socket.data.terminal,
       };
     })
@@ -524,14 +704,21 @@ function connectedTerminals(businessId) {
 }
 
 /** Disconnects active customer table sockets while preserving staff (POS/KDS/ODS) connections. */
-function disconnectTableSockets(businessId = null) {
+function disconnectTableSockets(businessId = null, locationId = null) {
   if (!io) return 0;
   const biz = normalizeId(businessId);
+  const targetLoc =
+    locationId !== null && locationId !== undefined && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+      ? Number(locationId)
+      : null;
   let disconnected = 0;
   for (const socket of io.sockets.sockets.values()) {
     if (socket.data?.clientType !== 'table') continue;
     const sockBiz = normalizeId(socket.data?.businessId);
     if (biz && sockBiz !== biz) {
+      continue;
+    }
+    if (targetLoc && Number(socket.data?.locationId) !== targetLoc) {
       continue;
     }
     socket.disconnect(true);
@@ -543,10 +730,12 @@ function disconnectTableSockets(businessId = null) {
 module.exports = {
   init,
   emitToBusiness,
+  emitToLocation,
   emitToTable,
   connectedTerminals,
   disconnectTableSockets,
   businessRoom,
+  locationRoom,
   tableRoom,
 };
 

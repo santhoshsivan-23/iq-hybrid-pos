@@ -6,10 +6,25 @@ const {
   buildDynamicTableQrUrl,
 } = require('../services/dynamicQrService');
 const { getBusinessQrOrderType } = require('../utils/qrOrderTypeHelper');
+const {
+  extractRawLocationId,
+  isAllLocationsToken,
+  buildLocationFilterSql,
+  validateLocationIdsForBusiness,
+} = require('../utils/locationValidator');
 
 /** Get configured base URL for Smart Ordering */
-async function getBaseSmartOrderingUrl(businessId) {
+async function getBaseSmartOrderingUrl(businessId, locationId = null) {
   try {
+    if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+      const [locRows] = await db.execute(
+        'SELECT setting_value FROM settings WHERE setting_key = ? AND business_id = ? AND location_id = ? LIMIT 1',
+        ['smart_ordering_base_url', businessId, Number(locationId)]
+      );
+      if (locRows.length > 0 && locRows[0].setting_value) {
+        return locRows[0].setting_value.replace(/\/+$/, '');
+      }
+    }
     const [rows] = await db.execute(
       'SELECT setting_value FROM settings WHERE setting_key = ? AND business_id = ? LIMIT 1',
       ['smart_ordering_base_url', businessId]
@@ -31,7 +46,12 @@ function buildTableQrUrl(baseUrl, tableId, businessId) {
 // POST /api/tables - Add Table
 async function addTable(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    let businessId =
+      req.businessId ||
+      req.user?.business_id ||
+      req.query?.business_id ||
+      req.body?.business_id ||
+      req.headers?.['x-business-id'];
     const {
       floor_id,
       table_name,
@@ -49,6 +69,13 @@ async function addTable(req, res) {
         success: false,
         message: 'Valid floor_id is required.',
       });
+    }
+
+    if (!businessId) {
+      const [flBiz] = await db.execute('SELECT business_id FROM floors WHERE id = ? LIMIT 1', [parseInt(floor_id, 10)]);
+      if (flBiz.length > 0 && flBiz[0].business_id) {
+        businessId = String(flBiz[0].business_id).trim();
+      }
     }
 
     if (!table_name || String(table_name).trim() === '') {
@@ -94,9 +121,9 @@ async function addTable(req, res) {
       ? parseFloat(position_y)
       : 0.0;
 
-    // Verify floor exists for this business
+    // Verify floor exists for this business & resolve authorized location
     const [floor] = await db.execute(
-      'SELECT id FROM floors WHERE id = ? AND business_id = ?',
+      'SELECT id, location_id FROM floors WHERE id = ? AND business_id = ?',
       [fid, businessId]
     );
     if (floor.length === 0) {
@@ -105,11 +132,42 @@ async function addTable(req, res) {
         message: 'Floor not found for this business.',
       });
     }
+    const rawExplicitLoc = extractRawLocationId(req);
+    if (isAllLocationsToken(rawExplicitLoc)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a specific location before creating a table.',
+      });
+    }
+    const targetLocationId = floor[0].location_id != null
+      ? Number(floor[0].location_id)
+      : (req.locationId || null);
+    if (rawExplicitLoc !== null && rawExplicitLoc !== undefined && String(rawExplicitLoc).trim() !== '') {
+      const explicitParsed = parseInt(rawExplicitLoc, 10);
+      if (targetLocationId && Number.isFinite(explicitParsed) && explicitParsed !== targetLocationId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Selected floor belongs to a different business location.',
+        });
+      }
+    }
+    if (targetLocationId) {
+      const locCheck = await validateLocationIdsForBusiness(businessId, targetLocationId, {
+        requireActive: true,
+        user: req.user,
+      });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+    }
 
     const [result] = await db.execute(
-      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax, business_id) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight, paxCount, businessId]
+      `INSERT INTO tables (floor_id, table_name, status, shape, position_x, position_y, width, height, pax, business_id, location_id) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [fid, name, tableStatus, tableShape, posX, posY, tWidth, tHeight, paxCount, businessId, targetLocationId]
     );
 
     const [newTable] = await db.execute(
@@ -120,7 +178,7 @@ async function addTable(req, res) {
       [result.insertId, businessId]
     );
 
-    const baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const baseUrl = await getBaseSmartOrderingUrl(businessId, targetLocationId);
     const qrTargetUrl = buildTableQrUrl(baseUrl, result.insertId, businessId);
     let qrDataUrl = null;
     try {
@@ -153,11 +211,28 @@ async function addTable(req, res) {
   }
 }
 
+function resolveTableBusinessId(req) {
+  return (
+    req?.businessId ||
+    req?.user?.business_id ||
+    req?.query?.business_id ||
+    req?.body?.business_id ||
+    req?.headers?.['x-business-id'] ||
+    ''
+  );
+}
+
 // GET /api/tables - Get Tables (Filter by business_id and optional floor_id)
 async function getTables(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
-    const { floor_id } = req.query;
+    let businessId = resolveTableBusinessId(req);
+    const floor_id = req?.query?.floor_id;
+    if (!businessId && floor_id && !isNaN(parseInt(floor_id, 10))) {
+      const [flBiz] = await db.execute('SELECT business_id FROM floors WHERE id = ? LIMIT 1', [parseInt(floor_id, 10)]);
+      if (flBiz[0]?.business_id) businessId = String(flBiz[0].business_id).trim();
+    }
+
+    const locFilter = buildLocationFilterSql('t.location_id', req);
 
     let sql = `
       SELECT t.*, f.name AS floor_name,
@@ -166,9 +241,9 @@ async function getTables(req, res) {
              (SELECT o.order_number FROM transactions o WHERE o.table_id = t.id AND o.business_id = t.business_id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
       FROM tables t 
       JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
-      WHERE t.business_id = ?
+      WHERE t.business_id = ? AND ${locFilter.clause}
     `;
-    const params = [businessId];
+    const params = [businessId, ...locFilter.params];
 
     if (floor_id && !isNaN(parseInt(floor_id, 10))) {
       sql += ' AND t.floor_id = ?';
@@ -177,10 +252,11 @@ async function getTables(req, res) {
 
     sql += ' ORDER BY t.id ASC';
 
+    const locForSettings = req.locationScope === 'single' ? req.locationId : null;
     const [tables] = await db.execute(sql, params);
     const [baseUrl, qrOrderType] = await Promise.all([
-      getBaseSmartOrderingUrl(businessId),
-      getBusinessQrOrderType(businessId),
+      getBaseSmartOrderingUrl(businessId, locForSettings),
+      getBusinessQrOrderType(businessId, locForSettings),
     ]);
 
     const formatted = tables.map((t) => ({
@@ -210,12 +286,19 @@ async function getTables(req, res) {
 // GET /api/tables/:id - Single Table Info
 async function getTableById(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    let businessId = resolveTableBusinessId(req);
     const { id } = req.params;
     const tableId = parseInt(id, 10);
     if (isNaN(tableId)) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
+    if (!businessId) {
+      const [tbRow] = await db.execute('SELECT business_id FROM tables WHERE id = ? LIMIT 1', [tableId]);
+      if (tbRow[0]?.business_id) businessId = String(tbRow[0].business_id).trim();
+    }
+
+    const enforceLoc = Boolean(req.user || extractRawLocationId(req) !== null);
+    const locFilter = enforceLoc ? buildLocationFilterSql('t.location_id', req) : { clause: '1=1', params: [] };
 
     const [rows] = await db.execute(
       `SELECT t.*, f.name AS floor_name,
@@ -224,8 +307,8 @@ async function getTableById(req, res) {
               (SELECT o.order_number FROM transactions o WHERE o.table_id = t.id AND o.business_id = t.business_id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
        FROM tables t 
        JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
-       WHERE t.id = ? AND t.business_id = ? LIMIT 1`,
-      [tableId, businessId]
+       WHERE t.id = ? AND t.business_id = ? AND ${locFilter.clause} LIMIT 1`,
+      [tableId, businessId, ...locFilter.params]
     );
 
     if (rows.length === 0) {
@@ -236,7 +319,7 @@ async function getTableById(req, res) {
     }
 
     const table = rows[0];
-    const baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const baseUrl = await getBaseSmartOrderingUrl(businessId, table.location_id || null);
     const qrTargetUrl = buildTableQrUrl(baseUrl, tableId, businessId);
 
     return res.status(200).json({
@@ -261,19 +344,22 @@ async function getTableById(req, res) {
 // GET /api/tables/:id/qr - Generate & Return QR code image data
 async function getTableQR(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    const businessId = resolveTableBusinessId(req);
     const { id } = req.params;
     const tableId = parseInt(id, 10);
     if (isNaN(tableId)) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
 
+    const enforceLoc = Boolean(req.user || extractRawLocationId(req) !== null);
+    const locFilter = enforceLoc ? buildLocationFilterSql('t.location_id', req) : { clause: '1=1', params: [] };
+
     const [rows] = await db.execute(
       `SELECT t.*, f.name AS floor_name 
        FROM tables t 
        JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
-       WHERE t.id = ? AND t.business_id = ? LIMIT 1`,
-      [tableId, businessId]
+       WHERE t.id = ? AND t.business_id = ? AND ${locFilter.clause} LIMIT 1`,
+      [tableId, businessId, ...locFilter.params]
     );
 
     if (rows.length === 0) {
@@ -284,7 +370,7 @@ async function getTableQR(req, res) {
     }
 
     const table = rows[0];
-    const baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const baseUrl = await getBaseSmartOrderingUrl(businessId, table.location_id || null);
     const qrTargetUrl = buildTableQrUrl(baseUrl, table.id, businessId);
 
     const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
@@ -321,13 +407,7 @@ async function getTableQR(req, res) {
 // POST /api/tables/:id/dynamic-qr - Generate single-session Dynamic QR token & URL for Dine-In Cart
 async function createDynamicTableQR(req, res) {
   try {
-    const businessId = String(
-      req.businessId ||
-      req.query.business_id ||
-      req.body?.business_id ||
-      req.headers['x-business-id'] ||
-      ''
-    ).trim();
+    const businessId = String(resolveTableBusinessId(req)).trim();
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -338,12 +418,15 @@ async function createDynamicTableQR(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid table ID.' });
     }
 
+    const enforceLoc = Boolean(req.user || extractRawLocationId(req) !== null);
+    const locFilter = enforceLoc ? buildLocationFilterSql('t.location_id', req) : { clause: '1=1', params: [] };
+
     const [rows] = await db.execute(
       `SELECT t.*, f.name AS floor_name
        FROM tables t
        JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
-       WHERE t.id = ? AND t.business_id = ? LIMIT 1`,
-      [tableId, businessId]
+       WHERE t.id = ? AND t.business_id = ? AND ${locFilter.clause} LIMIT 1`,
+      [tableId, businessId, ...locFilter.params]
     );
 
     if (rows.length === 0) {
@@ -359,10 +442,11 @@ async function createDynamicTableQR(req, res) {
     const tokenRecord = await createDynamicQrToken({
       businessId,
       tableId: table.id,
+      locationId: table.location_id || null,
       orderId: Number.isFinite(requestedOrderId) ? requestedOrderId : null,
     });
 
-    let baseUrl = await getBaseSmartOrderingUrl(businessId);
+    let baseUrl = await getBaseSmartOrderingUrl(businessId, table.location_id || null);
     const bodyBaseUrl = typeof req.body?.base_url === 'string' ? req.body.base_url.trim().replace(/\/+$/, '') : '';
     if ((!baseUrl || baseUrl === 'http://localhost:5173') && /^https?:\/\//i.test(bodyBaseUrl)) {
       baseUrl = bodyBaseUrl;
@@ -407,9 +491,14 @@ async function createDynamicTableQR(req, res) {
 // PUT /api/tables/:id - Edit Table details
 async function updateTable(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    let businessId = resolveTableBusinessId(req);
     const { id } = req.params;
     const { floor_id, table_name, shape, width, height, position_x, position_y, pax } = req.body;
+
+    if (!businessId) {
+      const [tbRow] = await db.execute('SELECT business_id FROM tables WHERE id = ? LIMIT 1', [id]);
+      if (tbRow[0]?.business_id) businessId = String(tbRow[0].business_id).trim();
+    }
 
     if (!table_name || String(table_name).trim() === '') {
       return res.status(400).json({
@@ -420,9 +509,10 @@ async function updateTable(req, res) {
 
     const name = String(table_name).trim();
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [existing] = await db.execute(
-      'SELECT id FROM tables WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT id, location_id FROM tables WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
     if (existing.length === 0) {
       return res.status(404).json({
@@ -430,6 +520,7 @@ async function updateTable(req, res) {
         message: 'Table not found for this business.',
       });
     }
+    let nextTableLocationId = existing[0].location_id != null ? Number(existing[0].location_id) : null;
 
     const updateFields = ['table_name = ?'];
     const updateParams = [name];
@@ -455,7 +546,7 @@ async function updateTable(req, res) {
         });
       }
       const [floor] = await db.execute(
-        'SELECT id FROM floors WHERE id = ? AND business_id = ?',
+        'SELECT id, location_id FROM floors WHERE id = ? AND business_id = ?',
         [fid, businessId]
       );
       if (floor.length === 0) {
@@ -464,6 +555,14 @@ async function updateTable(req, res) {
           message: 'Floor not found for this business.',
         });
       }
+      const floorLocId = floor[0].location_id != null ? Number(floor[0].location_id) : null;
+      if (floorLocId && nextTableLocationId && floorLocId !== nextTableLocationId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Selected floor belongs to a different business location.',
+        });
+      }
+      if (!nextTableLocationId && floorLocId) nextTableLocationId = floorLocId;
       updateFields.push('floor_id = ?');
       updateParams.push(fid);
     }
@@ -505,7 +604,7 @@ async function updateTable(req, res) {
       [id, businessId]
     );
 
-    const baseUrl = await getBaseSmartOrderingUrl(businessId);
+    const baseUrl = await getBaseSmartOrderingUrl(businessId, updated[0]?.location_id || null);
     const qrTargetUrl = buildTableQrUrl(baseUrl, id, businessId);
 
     return res.status(200).json({
@@ -530,7 +629,7 @@ async function updateTable(req, res) {
 // PUT /api/tables/:id/status - Toggle/Set Table Status ('Available' | 'Reserved')
 async function updateTableStatus(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    const businessId = resolveTableBusinessId(req);
     const { id } = req.params;
     const { status } = req.body;
 
@@ -541,9 +640,10 @@ async function updateTableStatus(req, res) {
       });
     }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [existing] = await db.execute(
-      'SELECT id FROM tables WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT id FROM tables WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
     if (existing.length === 0) {
       return res.status(404).json({
@@ -590,12 +690,17 @@ async function updateTableStatus(req, res) {
 // DELETE /api/tables/:id - Delete Table
 async function deleteTable(req, res) {
   try {
-    const businessId = req.businessId || req.query.business_id || req.body?.business_id || req.headers['x-business-id'];
+    let businessId = resolveTableBusinessId(req);
     const { id } = req.params;
+    if (!businessId) {
+      const [tbRow] = await db.execute('SELECT business_id FROM tables WHERE id = ? LIMIT 1', [id]);
+      if (tbRow[0]?.business_id) businessId = String(tbRow[0].business_id).trim();
+    }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [existing] = await db.execute(
-      'SELECT id FROM tables WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT id FROM tables WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
     if (existing.length === 0) {
       return res.status(404).json({
@@ -604,6 +709,7 @@ async function deleteTable(req, res) {
       });
     }
 
+    await db.execute('DELETE FROM dynamic_qr_tokens WHERE table_id = ? AND business_id = ?', [id, businessId]);
     await db.execute('DELETE FROM tables WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({

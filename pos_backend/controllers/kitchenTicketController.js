@@ -14,6 +14,7 @@ const db = require('../config/db');
 const { emitToBusiness, emitToTable } = require('../socket');
 const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
 const { findOrderAcrossTables } = require('../utils/orderTransactionsHelper');
+const { buildLocationFilterSql, getDefaultLocationForBusiness } = require('../utils/locationValidator');
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -174,6 +175,7 @@ async function fetchOrderTicketMeta(orderId) {
     const ord = found && (found.row || found.order);
     if (!ord) return {};
     return {
+      location_id: ord.location_id ? safeInt(ord.location_id) : null,
       grand_total: Number(ord.grand_total) || 0,
       subtotal: Number(ord.subtotal) || 0,
       terminal_name: ord.terminal_name || null,
@@ -199,6 +201,7 @@ async function createTicketForOrder({
   orderNumber,
   orderType,
   businessId,
+  locationId = null,
   tableId = null,
   tableName = null,
   customerName = null,
@@ -206,6 +209,12 @@ async function createTicketForOrder({
   newlyVoidItems = [],
 }) {
   try {
+    const orderMeta = await fetchOrderTicketMeta(orderId);
+    let resolvedLocationId = safeInt(locationId) || orderMeta.location_id || null;
+    if (!resolvedLocationId && businessId) {
+      const defLoc = await getDefaultLocationForBusiness(businessId, db);
+      resolvedLocationId = defLoc ? defLoc.id : null;
+    }
     // Always use the complete accumulated item list for the order so the
     // Kitchen In Mode screen displays all dishes ordered across all rounds.
     let fullItems = items || [];
@@ -258,6 +267,7 @@ async function createTicketForOrder({
           order_number: orderNumber,
           order_type: orderType,
           business_id: businessId,
+          location_id: resolvedLocationId,
           table_id: tableId,
           table_name: tableName,
           customer_name: customerName,
@@ -296,6 +306,7 @@ async function createTicketForOrder({
         await db.execute(
           `UPDATE kitchen_tickets
               SET kitchen_ticket_status = 'KitchenIn',
+                  location_id = COALESCE(?, location_id),
                   items = ?,
                   void_items = ?,
                   order_number = ?,
@@ -306,6 +317,7 @@ async function createTicketForOrder({
                   updated_at = NOW()
             WHERE id = ?`,
           [
+            resolvedLocationId,
             itemsJson,
             voidItemsJson,
             safeStr(orderNumber),
@@ -320,6 +332,7 @@ async function createTicketForOrder({
         await db.execute(
           `UPDATE kitchen_tickets
               SET kitchen_ticket_status = 'KitchenIn',
+                  location_id = COALESCE(?, location_id),
                   items = ?,
                   order_number = ?,
                   order_type = ?,
@@ -329,6 +342,7 @@ async function createTicketForOrder({
                   updated_at = NOW()
             WHERE id = ?`,
           [
+            resolvedLocationId,
             itemsJson,
             safeStr(orderNumber),
             orderType,
@@ -348,15 +362,16 @@ async function createTicketForOrder({
       if (hasVoidCol) {
         const [result] = await db.execute(
           `INSERT INTO kitchen_tickets
-             (order_id, order_number, order_type, business_id,
+             (order_id, order_number, order_type, business_id, location_id,
               table_id, table_name, customer_name,
               kitchen_ticket_status, items, void_items)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?, ?)`,
           [
             orderId,
             safeStr(orderNumber),
             orderType,
             safeStr(businessId),
+            resolvedLocationId,
             tableId ? safeInt(tableId) : null,
             tableName ? safeStr(tableName) : null,
             customerName ? safeStr(customerName) : null,
@@ -368,15 +383,16 @@ async function createTicketForOrder({
       } else {
         const [result] = await db.execute(
           `INSERT INTO kitchen_tickets
-             (order_id, order_number, order_type, business_id,
+             (order_id, order_number, order_type, business_id, location_id,
               table_id, table_name, customer_name,
               kitchen_ticket_status, items)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
           [
             orderId,
             safeStr(orderNumber),
             orderType,
             safeStr(businessId),
+            resolvedLocationId,
             tableId ? safeInt(tableId) : null,
             tableName ? safeStr(tableName) : null,
             customerName ? safeStr(customerName) : null,
@@ -391,7 +407,6 @@ async function createTicketForOrder({
       'SELECT created_at, updated_at FROM kitchen_tickets WHERE id = ?',
       [ticketId]
     );
-    const orderMeta = await fetchOrderTicketMeta(orderId);
     const createdAtIso = toIsoTimestamp(ktTimes?.created_at || existing[0]?.created_at) || new Date().toISOString();
     const updatedAtIso = toIsoTimestamp(ktTimes?.updated_at) || new Date().toISOString();
 
@@ -401,6 +416,7 @@ async function createTicketForOrder({
       order_number: orderNumber,
       order_type: orderType,
       business_id: businessId,
+      location_id: resolvedLocationId,
       table_id: tableId,
       table_name: tableName,
       customer_name: customerName,
@@ -437,7 +453,7 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
   try {
     if (!orderId) return;
     const [ktRows] = await db.execute(
-      `SELECT id, order_id, order_number, order_type, business_id,
+      `SELECT id, order_id, order_number, order_type, business_id, location_id,
               table_id, table_name, customer_name, kitchen_ticket_status
          FROM kitchen_tickets
         WHERE order_id = ? AND kitchen_ticket_status <> 'Closed'`,
@@ -452,6 +468,7 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
 
     for (const kt of ktRows) {
       const biz = kt.business_id || businessId || orderFallback.business_id || null;
+      const locId = kt.location_id ?? orderFallback.location_id ?? null;
       const tId = kt.table_id ?? orderFallback.table_id ?? null;
       const closedPayload = {
         ticket_id: kt.id,
@@ -459,6 +476,7 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
         order_number: kt.order_number || orderFallback.order_number || '',
         order_type: kt.order_type || orderFallback.order_type || 'QuickSale',
         business_id: biz,
+        location_id: locId,
         table_id: tId,
         table_name: kt.table_name ?? orderFallback.table_name ?? null,
         customer_name: kt.customer_name ?? orderFallback.customer_name ?? null,
@@ -497,12 +515,17 @@ async function getKitchenTickets(req, res) {
     const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
     const VALID_TYPES = ['DineIn', 'QuickSale'];
 
+    const ktLocFilter = buildLocationFilterSql('kt.location_id', req);
+    const ordLocFilter = buildLocationFilterSql('location_id', req);
+    const txLocFilter = buildLocationFilterSql('t.location_id', req);
+
     const where = [
       'kt.business_id = ?',
+      ktLocFilter.clause,
       'kt.kitchen_ticket_status <> \'Closed\'',
       'o.order_status NOT IN (\'Cancelled\', \'Canceled\')',
     ];
-    const params = [businessId];
+    const params = [businessId, ...ktLocFilter.params];
 
     if (status && VALID_TICKET_STATUSES.includes(status)) {
       where.push('kt.kitchen_ticket_status = ?');
@@ -519,7 +542,13 @@ async function getKitchenTickets(req, res) {
     // Fetch tickets joined with order grand_total for the card footer
     const hasVoidCol = await hasVoidItemsColumn();
     const voidSelect = hasVoidCol ? 'kt.void_items AS ticket_void_items,' : '';
-    const queryParams = [businessId, businessId, ...params];
+    const queryParams = [
+      businessId,
+      ...ordLocFilter.params,
+      businessId,
+      ...txLocFilter.params,
+      ...params,
+    ];
     const [tickets] = await db.execute(
       `SELECT
          kt.id                    AS ticket_id,
@@ -527,6 +556,7 @@ async function getKitchenTickets(req, res) {
          COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
          kt.business_id,
+         kt.location_id,
          COALESCE(kt.table_id, o.table_id)                                  AS table_id,
          COALESCE(NULLIF(kt.table_name, ''), o.table_name)                  AS table_name,
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name,
@@ -545,12 +575,12 @@ async function getKitchenTickets(req, res) {
          SELECT id, order_number, order_type, table_id, table_name, customer_id,
                 grand_total, subtotal, terminal_name, order_source, order_status
            FROM orders
-          WHERE business_id = ?
+          WHERE business_id = ? AND ${ordLocFilter.clause}
          UNION ALL
          SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id,
                 t.grand_total, t.subtotal, t.terminal_name, t.order_source, t.order_status
            FROM transactions t
-          WHERE t.business_id = ?
+          WHERE t.business_id = ? AND ${txLocFilter.clause}
             AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
@@ -622,11 +652,13 @@ async function markTicketReady(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
     }
 
+    const ktLocFilter = buildLocationFilterSql('kt.location_id', req);
     const [rows] = await db.execute(
       `SELECT
          kt.id,
          kt.order_id,
          kt.business_id,
+         kt.location_id,
          kt.kitchen_ticket_status,
          COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
@@ -642,8 +674,8 @@ async function markTicketReady(req, res) {
            FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
-       WHERE kt.id = ? AND kt.business_id = ?`,
-      [businessId, businessId, ticketId, businessId]
+       WHERE kt.id = ? AND kt.business_id = ? AND ${ktLocFilter.clause}`,
+      [businessId, businessId, ticketId, businessId, ...ktLocFilter.params]
     );
 
     if (rows.length === 0) {
@@ -667,6 +699,7 @@ async function markTicketReady(req, res) {
       order_number: ticket.order_number,
       order_type: ticket.order_type,
       business_id: ticket.business_id,
+      location_id: ticket.location_id ?? null,
       table_id: ticket.table_id,
       table_name: ticket.table_name,
       customer_name: ticket.customer_name,
@@ -711,11 +744,13 @@ async function closeTicket(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid ticket id.' });
     }
 
+    const ktLocFilter = buildLocationFilterSql('kt.location_id', req);
     const [rows] = await db.execute(
       `SELECT
          kt.id,
          kt.order_id,
          kt.business_id,
+         kt.location_id,
          kt.kitchen_ticket_status,
          COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
@@ -731,8 +766,8 @@ async function closeTicket(req, res) {
            FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
-       WHERE kt.id = ? AND kt.business_id = ?`,
-      [businessId, businessId, ticketId, businessId]
+       WHERE kt.id = ? AND kt.business_id = ? AND ${ktLocFilter.clause}`,
+      [businessId, businessId, ticketId, businessId, ...ktLocFilter.params]
     );
 
     if (rows.length === 0) {
@@ -762,6 +797,7 @@ async function closeTicket(req, res) {
       order_number: ticket.order_number,
       order_type: ticket.order_type,
       business_id: ticket.business_id,
+      location_id: ticket.location_id ?? null,
       table_id: ticket.table_id,
       table_name: ticket.table_name,
       customer_name: ticket.customer_name,

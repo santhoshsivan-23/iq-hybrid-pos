@@ -1,9 +1,17 @@
 const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
+const {
+  extractRawLocationId,
+  isAllLocationsToken,
+  buildLocationFilterSql,
+  buildOptionalLocationFilterSql,
+  validateLocationIdsForBusiness,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
 
 const round2 = (num) => Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
 
-// In-memory cache for fast, zero-query shift checks: Map<businessId, { shiftId: number, status: 'Open', updatedAt: number }>
+// In-memory cache for fast, zero-query shift checks: Map<`${businessId}:${locationId}`, { shiftId: number, status: 'Open', updatedAt: number }>
 const activeShiftCache = new Map();
 
 function resolveBusinessId(req) {
@@ -11,24 +19,102 @@ function resolveBusinessId(req) {
   return b ? String(b).trim() : null;
 }
 
-function getActiveShiftFromCache(businessId) {
-  if (!businessId) return null;
+function buildShiftCacheKey(businessId, locationId = null) {
   const key = String(businessId).trim();
-  const entry = activeShiftCache.get(key);
+  const locNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : 'default';
+  return `${key}:${locNum}`;
+}
+
+function getActiveShiftFromCache(businessId, locationId = null) {
+  if (!businessId) return null;
+  const entry = activeShiftCache.get(buildShiftCacheKey(businessId, locationId));
   if (entry && entry.status === 'Open' && entry.shiftId > 0) {
     return entry.shiftId;
   }
   return null;
 }
 
-function setActiveShiftInCache(businessId, shiftId) {
+function setActiveShiftInCache(businessId, shiftId, locationId = null) {
   if (!businessId) return;
-  const key = String(businessId).trim();
+  const cacheKey = buildShiftCacheKey(businessId, locationId);
   if (shiftId && Number(shiftId) > 0) {
-    activeShiftCache.set(key, { shiftId: Number(shiftId), status: 'Open', updatedAt: Date.now() });
+    activeShiftCache.set(cacheKey, { shiftId: Number(shiftId), status: 'Open', updatedAt: Date.now() });
   } else {
-    activeShiftCache.delete(key);
+    activeShiftCache.delete(cacheKey);
   }
+}
+
+async function resolveShiftWriteLocation(req, businessId, runner, { terminalRow = null, shiftRow = null, requireActive = false } = {}) {
+  const rawExplicit = extractRawLocationId(req);
+  if (isAllLocationsToken(rawExplicit)) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: 'Please select a specific location before performing cash shift operations.',
+    };
+  }
+
+  let explicitLocId = null;
+  if (rawExplicit !== null && rawExplicit !== undefined && String(rawExplicit).trim() !== '') {
+    const check = await validateLocationIdsForBusiness(businessId, rawExplicit, {
+      runner,
+      requireActive,
+      user: req.user,
+    });
+    if (!check.valid) return check;
+    explicitLocId = check.locationIds[0];
+  }
+
+  if (terminalRow?.location_id && explicitLocId && Number(terminalRow.location_id) !== explicitLocId) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: 'Selected terminal belongs to a different business location.',
+    };
+  }
+
+  if (shiftRow?.location_id && explicitLocId && Number(shiftRow.location_id) !== explicitLocId) {
+    return {
+      valid: false,
+      statusCode: 403,
+      message: 'Cash shift belongs to a different business location.',
+    };
+  }
+
+  if (terminalRow?.location_id && shiftRow?.location_id && Number(terminalRow.location_id) !== Number(shiftRow.location_id)) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: 'Terminal and cash shift belong to different business locations.',
+    };
+  }
+
+  let resolvedLocId = shiftRow?.location_id || terminalRow?.location_id || explicitLocId || req.locationId || null;
+  if (!resolvedLocId) {
+    const defaultLoc = await getDefaultLocationForBusiness(businessId, runner);
+    resolvedLocId = defaultLoc ? defaultLoc.id : null;
+  }
+  if (!resolvedLocId) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: 'No business location configured for this cash shift.',
+    };
+  }
+
+  const finalCheck = await validateLocationIdsForBusiness(businessId, resolvedLocId, {
+    runner,
+    requireActive,
+    user: req.user,
+  });
+  if (!finalCheck.valid) return finalCheck;
+
+  return {
+    valid: true,
+    locationId: finalCheck.locationIds[0],
+  };
 }
 
 /**
@@ -41,13 +127,19 @@ function buildShiftScope(shift, options = {}) {
   const businessId = String(shift.business_id || '').trim();
   const openedAt = shift.opened_at;
   const isClosed = shift.status === 'Closed' && shift.closed_at != null;
+  const hasLoc = shift.location_id !== undefined && shift.location_id !== null && Number.isFinite(Number(shift.location_id));
+  const locSql = hasLoc ? ' AND location_id = ?' : '';
 
   const baseClause = isClosed
-    ? '(cash_shift_id = ? OR (cash_shift_id IS NULL AND business_id = ? AND created_at >= ? AND created_at <= ?))'
-    : '(cash_shift_id = ? OR (cash_shift_id IS NULL AND business_id = ? AND created_at >= ?))';
-  const baseParams = isClosed
-    ? [shiftId, businessId, openedAt, shift.closed_at]
-    : [shiftId, businessId, openedAt];
+    ? `(cash_shift_id = ? OR (cash_shift_id IS NULL AND business_id = ?${locSql} AND created_at >= ? AND created_at <= ?))`
+    : `(cash_shift_id = ? OR (cash_shift_id IS NULL AND business_id = ?${locSql} AND created_at >= ?))`;
+  const baseParams = hasLoc
+    ? (isClosed
+      ? [shiftId, businessId, Number(shift.location_id), openedAt, shift.closed_at]
+      : [shiftId, businessId, Number(shift.location_id), openedAt])
+    : (isClosed
+      ? [shiftId, businessId, openedAt, shift.closed_at]
+      : [shiftId, businessId, openedAt]);
 
   if (options.terminalId != null) {
     return {
@@ -427,7 +519,7 @@ async function computeShiftMetrics(runner, shift, options = {}) {
   );
 
   const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
-  const shiftRoSettings = await getBusinessRoundOffSettings(runner, shift.business_id || null);
+  const shiftRoSettings = await getBusinessRoundOffSettings(runner, shift.business_id || null, shift.location_id || null);
   const zReportRevenue = computeZReportRevenueFromOrders(revenueRows, {
     roundOffSettings: shiftRoSettings,
   });
@@ -973,7 +1065,7 @@ async function enrichShiftRow(runner, shift, options = {}) {
   return formatEnrichedShiftRow(shift, m, options.selectedTerminal || null);
 }
 
-async function resolveReportTerminal(businessId, rawTerminalId) {
+async function resolveReportTerminal(businessId, rawTerminalId, req = null) {
   if (rawTerminalId === undefined || rawTerminalId === null || String(rawTerminalId).trim() === '') {
     return null;
   }
@@ -983,12 +1075,13 @@ async function resolveReportTerminal(businessId, rawTerminalId) {
     err.status = 400;
     throw err;
   }
+  const locFilter = req ? buildLocationFilterSql('location_id', req) : { clause: '1=1', params: [] };
   const [rows] = await db.execute(
-    `SELECT id, business_id, terminal_name, terminal_code, terminal_type, status, print_receipt
+    `SELECT id, business_id, location_id, terminal_name, terminal_code, terminal_type, status, print_receipt
        FROM terminals
-      WHERE id = ? AND business_id = ?
+      WHERE id = ? AND business_id = ? AND ${locFilter.clause}
       LIMIT 1`,
-    [termId, businessId]
+    [termId, businessId, ...locFilter.params]
   );
   if (rows.length === 0) {
     const err = new Error('Terminal not found.');
@@ -1051,27 +1144,29 @@ async function getCashFloatStatus(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    // 1. Find the Primary Terminal for this business
+    const locFilter = buildLocationFilterSql('location_id', req);
+
+    // 1. Find the Primary Terminal for this business & location
     const [primaryRows] = await db.execute(
-      `SELECT id, terminal_name, terminal_code, terminal_type, status 
+      `SELECT id, location_id, terminal_name, terminal_code, terminal_type, status 
          FROM terminals 
-        WHERE business_id = ? AND terminal_type = 'Primary' AND status = 'Active' 
+        WHERE business_id = ? AND ${locFilter.clause} AND terminal_type = 'Primary' AND status = 'Active' 
         LIMIT 1`,
-      [businessId]
+      [businessId, ...locFilter.params]
     );
     const primaryTerminal = primaryRows[0] || null;
 
     // 2. Check for an active open shift
     const [activeRows] = await db.execute(
-      `SELECT id, shift_number, business_id, terminal_id, terminal_name, terminal_type,
+      `SELECT id, shift_number, business_id, location_id, terminal_id, terminal_name, terminal_type,
               opened_by_user_id, opened_by_username, status, opened_at, closed_at,
               opening_float, total_cash_in, total_cash_out, total_cash_sales,
               total_cash_refunds, total_card_sales, total_upi_sales, total_other_sales,
               expected_cash, actual_cash, discrepancy
          FROM cash_shifts 
-        WHERE business_id = ? AND status = 'Open' 
+        WHERE business_id = ? AND ${locFilter.clause} AND status = 'Open' 
         ORDER BY id DESC LIMIT 1`,
-      [businessId]
+      [businessId, ...locFilter.params]
     );
 
     const activeShift = activeRows[0] ? await enrichShiftRow(db, activeRows[0]) : null;
@@ -1109,11 +1204,12 @@ async function getCurrentShift(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [shiftRows] = await db.execute(
       `SELECT * FROM cash_shifts 
-        WHERE business_id = ? AND status = 'Open' 
+        WHERE business_id = ? AND ${locFilter.clause} AND status = 'Open' 
         ORDER BY id DESC LIMIT 1`,
-      [businessId]
+      [businessId, ...locFilter.params]
     );
 
     if (shiftRows.length === 0) {
@@ -1219,8 +1315,9 @@ async function openShift(req, res) {
   }
 
   let terminal;
+  let targetLocationId;
   try {
-    // 1. Verify that terminal is Primary
+    // 1. Verify that terminal is Primary and resolve authorized location
     const [termRows] = await db.execute(
       'SELECT * FROM terminals WHERE id = ? AND business_id = ?',
       [terminal_id, businessId]
@@ -1235,6 +1332,14 @@ async function openShift(req, res) {
         message: 'Only the Primary Terminal can open a Cash Register.',
       });
     }
+    const locCheck = await resolveShiftWriteLocation(req, businessId, db, {
+      terminalRow: terminal,
+      requireActive: true,
+    });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode).json({ success: false, message: locCheck.message });
+    }
+    targetLocationId = locCheck.locationId;
   } catch (lookupErr) {
     console.error('openShift terminal lookup error:', lookupErr);
     return res.status(500).json({
@@ -1256,12 +1361,12 @@ async function openShift(req, res) {
   try {
     await connection.beginTransaction();
 
-    // 2. Lock & check if an active shift is already open for this business
+    // 2. Lock & check if an active shift is already open for this business location
     const [existing] = await connection.execute(
       `SELECT id, shift_number FROM cash_shifts 
-        WHERE business_id = ? AND status = 'Open' 
+        WHERE business_id = ? AND location_id = ? AND status = 'Open' 
         FOR UPDATE`,
-      [businessId]
+      [businessId, targetLocationId]
     );
 
     if (existing.length > 0) {
@@ -1269,7 +1374,7 @@ async function openShift(req, res) {
       connection.release();
       return res.status(409).json({
         success: false,
-        message: `A Cash Register shift is already open (Shift #${existing[0].shift_number}).`,
+        message: `A Cash Register shift is already open for this location (Shift #${existing[0].shift_number}).`,
         shift_id: existing[0].id,
       });
     }
@@ -1303,12 +1408,12 @@ async function openShift(req, res) {
     // 4. Insert cash_shifts row
     const [insertRes] = await connection.execute(
       `INSERT INTO cash_shifts (
-         shift_number, business_id, terminal_id, terminal_name, terminal_type,
+         shift_number, business_id, location_id, terminal_id, terminal_name, terminal_type,
          opened_by_user_id, opened_by_username, status, opened_at,
          opening_float, expected_cash, opening_notes, denominations_json
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Open', NOW(), ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open', NOW(), ?, ?, ?, ?)`,
       [
-        shiftNumber, businessId, terminal.id, terminal.terminal_name, terminal.terminal_type,
+        shiftNumber, businessId, targetLocationId, terminal.id, terminal.terminal_name, terminal.terminal_type,
         userId, username, openingFloatNum, openingFloatNum,
         opening_notes || null, denomsJson,
       ]
@@ -1318,21 +1423,22 @@ async function openShift(req, res) {
     // 5. Insert Opening Float into cash_float_transactions audit ledger
     await connection.execute(
       `INSERT INTO cash_float_transactions (
-         shift_id, business_id, terminal_id, transaction_type,
+         shift_id, business_id, location_id, terminal_id, transaction_type,
          amount, reason, notes, user_id, username
-       ) VALUES (?, ?, ?, 'Opening Float', ?, 'Initial Opening Float', ?, ?, ?)`,
-      [shiftId, businessId, terminal.id, openingFloatNum, opening_notes || null, userId, username]
+       ) VALUES (?, ?, ?, ?, 'Opening Float', ?, 'Initial Opening Float', ?, ?, ?)`,
+      [shiftId, businessId, targetLocationId, terminal.id, openingFloatNum, opening_notes || null, userId, username]
     );
 
     await connection.commit();
     connection.release();
 
-    setActiveShiftInCache(businessId, shiftId);
+    setActiveShiftInCache(businessId, shiftId, targetLocationId);
 
     // 6. Socket broadcast
     try {
       emitToBusiness(businessId, 'cash_float:opened', {
         business_id: businessId,
+        location_id: targetLocationId,
         shift_id: shiftId,
         shift_number: shiftNumber,
         terminal_id: terminal.id,
@@ -1349,6 +1455,7 @@ async function openShift(req, res) {
       message: 'Cash Register opened successfully.',
       shift_id: shiftId,
       shift_number: shiftNumber,
+      location_id: targetLocationId,
       opening_float: openingFloatNum,
     });
   } catch (error) {
@@ -1414,20 +1521,48 @@ async function addTransaction(req, res) {
   try {
     await connection.beginTransaction();
 
+    let terminalRow = null;
+    if (terminal_id) {
+      const [termRows] = await connection.execute(
+        'SELECT * FROM terminals WHERE id = ? AND business_id = ?',
+        [terminal_id, businessId]
+      );
+      if (termRows.length === 0) {
+        await connection.rollback();
+        connection.release();
+        return res.status(404).json({ success: false, message: 'Terminal not found.' });
+      }
+      terminalRow = termRows[0];
+    }
+
     // 1. Fetch shift with lock
     let targetShiftId = shift_id;
     let lockedShift;
+    let targetLocationId = null;
     if (!targetShiftId) {
+      const initialLocCheck = await resolveShiftWriteLocation(req, businessId, connection, {
+        terminalRow,
+        requireActive: false,
+      });
+      if (!initialLocCheck.valid) {
+        await connection.rollback();
+        connection.release();
+        return res.status(initialLocCheck.statusCode).json({
+          success: false,
+          message: initialLocCheck.message,
+        });
+      }
+      targetLocationId = initialLocCheck.locationId;
       const [openShifts] = await connection.execute(
-        `SELECT * FROM cash_shifts WHERE business_id = ? AND status = 'Open' FOR UPDATE`,
-        [businessId]
+        `SELECT * FROM cash_shifts WHERE business_id = ? AND location_id = ? AND status = 'Open' FOR UPDATE`,
+        [businessId, targetLocationId]
       );
       if (openShifts.length === 0) {
         await connection.rollback();
         connection.release();
         return res.status(400).json({
           success: false,
-          message: 'No active Cash Register shift is open.',
+          message: 'No active Cash Register shift is open for this location.',
         });
       }
       lockedShift = openShifts[0];
@@ -1446,6 +1581,20 @@ async function addTransaction(req, res) {
         });
       }
       lockedShift = shiftRows[0];
+      const shiftLocCheck = await resolveShiftWriteLocation(req, businessId, connection, {
+        terminalRow,
+        shiftRow: lockedShift,
+        requireActive: false,
+      });
+      if (!shiftLocCheck.valid) {
+        await connection.rollback();
+        connection.release();
+        return res.status(shiftLocCheck.statusCode).json({
+          success: false,
+          message: shiftLocCheck.message,
+        });
+      }
+      targetLocationId = shiftLocCheck.locationId;
     }
 
     // 1b. Compute live shift balance & enforce available drawer balance for Cash Out / Safe Drop
@@ -1464,16 +1613,16 @@ async function addTransaction(req, res) {
       }
     }
 
-    const termId = terminal_id || 1;
+    const termId = terminal_id || lockedShift.terminal_id || 1;
 
     // 2. Insert into cash_float_transactions
     const [txRes] = await connection.execute(
       `INSERT INTO cash_float_transactions (
-         shift_id, business_id, terminal_id, transaction_type,
+         shift_id, business_id, location_id, terminal_id, transaction_type,
          amount, reason, notes, user_id, username
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        targetShiftId, businessId, termId, transaction_type,
+        targetShiftId, businessId, targetLocationId, termId, transaction_type,
         amtNum, reason || 'No Sale Drawer Open', notes || null, userId, username,
       ]
     );
@@ -1521,6 +1670,7 @@ async function addTransaction(req, res) {
     try {
       emitToBusiness(businessId, 'cash_float:transaction', {
         business_id: businessId,
+        location_id: targetLocationId,
         shift_id: targetShiftId,
         transaction_type,
         amount: amtNum,
@@ -1554,14 +1704,15 @@ async function addTransaction(req, res) {
  * Count uncompleted ('Pending' and 'KitchenIn') orders for a business, grouped
  * separately by Dine-In ('DineIn'), Takeaway / Quick Sale ('QuickSale'), and Smart Ordering.
  */
-async function queryUncompletedOrdersSummary(runner, businessId) {
+async function queryUncompletedOrdersSummary(runner, businessId, locationId = null, allowedLocationIds = null) {
+  const locSql = buildOptionalLocationFilterSql('location_id', { locationId, allowedLocationIds });
   const [rows] = await runner.execute(
     `SELECT order_type, order_status, order_source, terminal_name, terminal_type, COUNT(*) AS cnt
        FROM transactions
-      WHERE business_id = ?
+      WHERE business_id = ?${locSql.clause}
         AND order_status IN ('Pending', 'KitchenIn')
       GROUP BY order_type, order_status, order_source, terminal_name, terminal_type`,
-    [businessId]
+    [businessId, ...locSql.params]
   );
 
   let dineInPending = 0;
@@ -1658,7 +1809,9 @@ async function getUncompletedOrders(req, res) {
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
-    const summary = await queryUncompletedOrdersSummary(db, businessId);
+    const locationId = req.locationScope === 'all' ? null : (req.locationId || null);
+    const allowedLocationIds = req.locationScope === 'all' ? (req.locationIds || []) : null;
+    const summary = await queryUncompletedOrdersSummary(db, businessId, locationId, allowedLocationIds);
     return res.status(200).json({
       success: true,
       has_uncompleted_orders: summary.total > 0,
@@ -1719,9 +1872,10 @@ async function closeShift(req, res) {
     await connection.beginTransaction();
 
     // Verify calling terminal is Primary (only Primary terminal owns physical cash drawer)
+    let terminalRow = null;
     if (terminal_id) {
       const [termRows] = await connection.execute(
-        `SELECT id, terminal_name, terminal_type FROM terminals WHERE id = ? AND business_id = ?`,
+        `SELECT id, location_id, terminal_name, terminal_type FROM terminals WHERE id = ? AND business_id = ?`,
         [terminal_id, businessId]
       );
       if (termRows.length === 0 || termRows[0].terminal_type !== 'Primary') {
@@ -1732,22 +1886,37 @@ async function closeShift(req, res) {
           message: 'Close Sale can only be performed from the Primary Terminal, which owns the physical cash drawer.',
         });
       }
+      terminalRow = termRows[0];
     }
 
     // 1. Find and lock the target shift
     let targetShiftId = shift_id;
     let shift;
+    let targetLocationId = null;
     if (!targetShiftId) {
+      const initialLocCheck = await resolveShiftWriteLocation(req, businessId, connection, {
+        terminalRow,
+        requireActive: false,
+      });
+      if (!initialLocCheck.valid) {
+        await connection.rollback();
+        connection.release();
+        return res.status(initialLocCheck.statusCode).json({
+          success: false,
+          message: initialLocCheck.message,
+        });
+      }
+      targetLocationId = initialLocCheck.locationId;
       const [openShifts] = await connection.execute(
-        `SELECT * FROM cash_shifts WHERE business_id = ? AND status = 'Open' FOR UPDATE`,
-        [businessId]
+        `SELECT * FROM cash_shifts WHERE business_id = ? AND location_id = ? AND status = 'Open' FOR UPDATE`,
+        [businessId, targetLocationId]
       );
       if (openShifts.length === 0) {
         await connection.rollback();
         connection.release();
         return res.status(400).json({
           success: false,
-          message: 'No active Cash Register shift is open to close.',
+          message: 'No active Cash Register shift is open to close for this location.',
         });
       }
       shift = openShifts[0];
@@ -1766,10 +1935,24 @@ async function closeShift(req, res) {
         });
       }
       shift = shiftRows[0];
+      const shiftLocCheck = await resolveShiftWriteLocation(req, businessId, connection, {
+        terminalRow,
+        shiftRow: shift,
+        requireActive: false,
+      });
+      if (!shiftLocCheck.valid) {
+        await connection.rollback();
+        connection.release();
+        return res.status(shiftLocCheck.statusCode).json({
+          success: false,
+          message: shiftLocCheck.message,
+        });
+      }
+      targetLocationId = shiftLocCheck.locationId;
     }
 
-    // 1b. Block closing shift if any KitchenIn or Pending orders exist (Dine-In or Takeaway / QuickSale)
-    const uncompletedSummary = await queryUncompletedOrdersSummary(connection, businessId);
+    // 1b. Block closing shift if any KitchenIn or Pending orders exist for this shift's location
+    const uncompletedSummary = await queryUncompletedOrdersSummary(connection, businessId, targetLocationId);
     if (uncompletedSummary.total > 0) {
       await connection.rollback();
       connection.release();
@@ -1844,40 +2027,43 @@ async function closeShift(req, res) {
     // 4. Insert Closing Count into audit ledger
     await connection.execute(
       `INSERT INTO cash_float_transactions (
-         shift_id, business_id, terminal_id, transaction_type,
+         shift_id, business_id, location_id, terminal_id, transaction_type,
          amount, reason, notes, user_id, username
-       ) VALUES (?, ?, ?, 'Closing Count', ?, 'Shift Closing Physical Cash Count', ?, ?, ?)`,
-      [targetShiftId, businessId, shift.terminal_id, actualCashNum, resolvedClosingNotes, userId, username]
+       ) VALUES (?, ?, ?, ?, 'Closing Count', ?, 'Shift Closing Physical Cash Count', ?, ?, ?)`,
+      [targetShiftId, businessId, targetLocationId, shift.terminal_id, actualCashNum, resolvedClosingNotes, userId, username]
     );
 
-    // 5. Backfill any unlinked orders/refunds during this shift window
+    // 5. Backfill any unlinked orders/refunds during this shift window for the same location
     await connection.execute(
       `UPDATE orders 
           SET cash_shift_id = ? 
         WHERE business_id = ? 
+          AND location_id = ?
           AND cash_shift_id IS NULL 
           AND created_at >= ? AND created_at <= ?`,
-      [targetShiftId, businessId, openedAt, closedAt]
+      [targetShiftId, businessId, targetLocationId, openedAt, closedAt]
     );
 
     await connection.execute(
       `UPDATE order_refunds 
           SET cash_shift_id = ? 
         WHERE business_id = ? 
+          AND location_id = ?
           AND cash_shift_id IS NULL 
           AND created_at >= ? AND created_at <= ?`,
-      [targetShiftId, businessId, openedAt, closedAt]
+      [targetShiftId, businessId, targetLocationId, openedAt, closedAt]
     );
 
     await connection.commit();
     connection.release();
 
-    setActiveShiftInCache(businessId, null);
+    setActiveShiftInCache(businessId, null, targetLocationId);
 
     // 6. Broadcast shift closed via socket
     try {
       emitToBusiness(businessId, 'cash_float:closed', {
         business_id: businessId,
+        location_id: targetLocationId,
         shift_id: targetShiftId,
         shift_number: shift.shift_number,
         closed_by: username,
@@ -1939,8 +2125,9 @@ async function getShiftsHistory(req, res) {
     }
     const { startDate, endDate, status, terminalId, page = 1, limit = 20, include_active = 'true' } = req.query;
 
-    let sql = 'SELECT * FROM cash_shifts WHERE business_id = ?';
-    const params = [businessId];
+    const locFilter = buildLocationFilterSql('location_id', req);
+    let sql = `SELECT * FROM cash_shifts WHERE business_id = ? AND ${locFilter.clause}`;
+    const params = [businessId, ...locFilter.params];
 
     const shouldIncludeActive = String(include_active) !== 'false' && (!status || status === 'All' || status === 'Open');
 
@@ -2025,11 +2212,12 @@ async function getShiftDetails(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const { id } = req.params;
-    const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId);
+    const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId, req);
+    const locFilter = buildLocationFilterSql('location_id', req);
 
     const [shiftRows] = await db.execute(
-      'SELECT * FROM cash_shifts WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT * FROM cash_shifts WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
 
     if (shiftRows.length === 0) {
@@ -2164,11 +2352,12 @@ async function getShiftSummary(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const { id } = req.params;
-    const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId);
+    const selectedTerminal = await resolveReportTerminal(businessId, req.query.terminalId, req);
+    const locFilter = buildLocationFilterSql('location_id', req);
 
     const [shiftRows] = await db.execute(
-      'SELECT * FROM cash_shifts WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT * FROM cash_shifts WHERE id = ? AND business_id = ? AND ${locFilter.clause}`,
+      [id, businessId, ...locFilter.params]
     );
 
     if (shiftRows.length === 0) {
@@ -2285,12 +2474,13 @@ async function getDailyConsolidated(req, res) {
       });
     }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [rawShifts] = await db.execute(
       `SELECT * FROM cash_shifts 
-        WHERE business_id = ? 
+        WHERE business_id = ? AND ${locFilter.clause}
           AND (((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?)) OR status = 'Open')
         ORDER BY (CASE WHEN status = 'Open' THEN 0 ELSE 1 END), id ASC`,
-      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
+      [businessId, ...locFilter.params, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
     );
 
     const shifts = await Promise.all(rawShifts.map((s) => enrichShiftRow(db, s)));
@@ -2420,24 +2610,25 @@ async function getTerminalShiftReport(req, res) {
       });
     }
 
-    const selectedTerminal = await resolveReportTerminal(businessId, terminalId);
+    const selectedTerminal = await resolveReportTerminal(businessId, terminalId, req);
+    const locFilter = buildLocationFilterSql('location_id', req);
 
-    // Fetch all terminals for this business (Primary first, then Subterminals)
+    // Fetch all terminals for this business & authorized location(s) (Primary first, then Subterminals)
     const [allTerminalRows] = await db.execute(
-      `SELECT id, business_id, terminal_name, terminal_code, terminal_type, status, print_receipt
+      `SELECT id, business_id, location_id, terminal_name, terminal_code, terminal_type, status, print_receipt
          FROM terminals
-        WHERE business_id = ?
+        WHERE business_id = ? AND ${locFilter.clause}
         ORDER BY (terminal_type = 'Primary') DESC, (status = 'Active') DESC, terminal_name ASC, id ASC`,
-      [businessId]
+      [businessId, ...locFilter.params]
     );
 
-    // Fetch shifts opened or active in the requested date range
+    // Fetch shifts opened or active in the requested date range & authorized location(s)
     const [rawShifts] = await db.execute(
       `SELECT * FROM cash_shifts
-        WHERE business_id = ?
+        WHERE business_id = ? AND ${locFilter.clause}
           AND (((opened_at >= ? AND opened_at <= ?) OR (closed_at >= ? AND closed_at <= ?)) OR status = 'Open')
         ORDER BY (CASE WHEN status = 'Open' THEN 0 ELSE 1 END), id DESC`,
-      [businessId, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
+      [businessId, ...locFilter.params, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`, `${targetStart} 00:00:00`, `${targetEnd} 23:59:59`]
     );
 
     // Build report card for every terminal
@@ -2477,6 +2668,9 @@ async function getTerminalShiftReport(req, res) {
       const shiftZRevenues = [];
 
       for (const rawShift of rawShifts) {
+        if (term.location_id && rawShift.location_id && Number(term.location_id) !== Number(rawShift.location_id)) {
+          continue;
+        }
         const m = await computeShiftMetrics(db, rawShift, { terminalId: term.id });
         const enriched = formatEnrichedShiftRow(rawShift, m, term);
         const hasActivity =
@@ -2539,6 +2733,7 @@ async function getTerminalShiftReport(req, res) {
 
       terminalReports.push({
         terminal_id: term.id,
+        location_id: term.location_id,
         terminal_name: term.terminal_name,
         terminal_code: term.terminal_code,
         terminal_type: term.terminal_type,
@@ -2607,6 +2802,9 @@ async function getTerminalShiftReport(req, res) {
       const seenRefundIds = new Set();
 
       for (const rawShift of rawShifts) {
+        if (selectedTerminal.location_id && rawShift.location_id && Number(selectedTerminal.location_id) !== Number(rawShift.location_id)) {
+          continue;
+        }
         const [txRows] = await db.execute(
           `SELECT * FROM cash_float_transactions
             WHERE shift_id = ? AND terminal_id = ?

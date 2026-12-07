@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { buildOptionalLocationFilterSql } = require('../utils/locationValidator');
 
 // ── Helpers ───────────────────────────────────────────────────
 
@@ -54,7 +55,9 @@ const COMPLETED = 'Completed';
  * Order counts additionally exclude cancelled orders but keep open ones,
  * so "Total Orders" reflects everything taken in that day.
  */
-async function fetchTotals(startDateTime, endDateTime, businessId) {
+async function fetchTotals(startDateTime, endDateTime, businessId, locReq = {}) {
+  const ordLoc = buildOptionalLocationFilterSql('location_id', locReq);
+  const txLoc = buildOptionalLocationFilterSql('t.location_id', locReq);
   const [rows] = await db.execute(
     `SELECT
        COUNT(*)                                                                  AS total_orders,
@@ -84,7 +87,7 @@ async function fetchTotals(startDateTime, endDateTime, businessId) {
               refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
               grand_total, refunded_tax_amount, total_refunded_amount
          FROM orders
-        WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+        WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause}
           AND order_status NOT IN ('Pending', 'KitchenIn')
        UNION ALL
        SELECT 'transactions' AS source_table, t.id, t.order_status, t.subtotal, t.discount_amount,
@@ -92,11 +95,25 @@ async function fetchTotals(startDateTime, endDateTime, businessId) {
               t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
               t.grand_total, t.refunded_tax_amount, t.total_refunded_amount
          FROM transactions t
-        WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+        WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?${txLoc.clause}
           AND t.order_status IN ('Pending', 'KitchenIn')
           AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
      ) combined_dashboard`,
-    [COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+    [
+      COMPLETED,
+      COMPLETED,
+      COMPLETED,
+      COMPLETED,
+      COMPLETED,
+      businessId,
+      startDateTime,
+      endDateTime,
+      ...ordLoc.params,
+      businessId,
+      startDateTime,
+      endDateTime,
+      ...txLoc.params,
+    ]
   );
 
   const row = rows[0] || {};
@@ -119,7 +136,8 @@ async function fetchTotals(startDateTime, endDateTime, businessId) {
 }
 
 /** Best-selling product (by units) in a window, with its image for the UI. */
-async function fetchTopProduct(startDateTime, endDateTime, businessId) {
+async function fetchTopProduct(startDateTime, endDateTime, businessId, locReq = {}) {
+  const oLoc = buildOptionalLocationFilterSql('o.location_id', locReq);
   const [rows] = await db.execute(
     `SELECT
        oi.product_name,
@@ -129,13 +147,13 @@ async function fetchTopProduct(startDateTime, endDateTime, businessId) {
      FROM order_items oi
      JOIN orders o        ON o.id = oi.order_id
      LEFT JOIN products p ON p.id = oi.product_id
-     WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+     WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
        AND o.order_status = ?
      GROUP BY oi.product_name
      HAVING quantity > 0
      ORDER BY quantity DESC, revenue DESC
      LIMIT 1`,
-    [businessId, startDateTime, endDateTime, COMPLETED]
+    [businessId, startDateTime, endDateTime, ...oLoc.params, COMPLETED]
   );
 
   if (rows.length === 0) return null;
@@ -155,7 +173,7 @@ async function fetchTopProduct(startDateTime, endDateTime, businessId) {
 // with the previous day's equivalents that drive the trend badges.
 async function getSummary(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id || req.headers?.['x-business-id'];
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -168,9 +186,9 @@ async function getSummary(req, res) {
     const prevDayStr = formatDate(prevDay);
 
     const [current, previous, topProduct] = await Promise.all([
-      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
-      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`, businessId),
-      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId),
+      fetchTotals(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId, req),
+      fetchTotals(`${prevDayStr} 00:00:00`, `${prevDayStr} 23:59:59`, businessId, req),
+      fetchTopProduct(`${dayStr} 00:00:00`, `${dayStr} 23:59:59`, businessId, req),
     ]);
 
     // Share of gross sales given away as discount, and the blended tax rate
@@ -185,6 +203,7 @@ async function getSummary(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: req.locationId ?? null,
       date: dayStr,
       summary: {
         ...current,
@@ -220,7 +239,7 @@ async function getSummary(req, res) {
 // weekly → one point per week (Mon–Sun) for the last `points` weeks.
 async function getSalesTrend(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id || req.headers?.['x-business-id'];
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -266,6 +285,7 @@ async function getSalesTrend(req, res) {
     const rangeStart = `${formatDate(buckets[0].start)} 00:00:00`;
     const rangeEnd = `${formatDate(buckets[buckets.length - 1].end)} 23:59:59`;
 
+    const ordLoc = buildOptionalLocationFilterSql('location_id', req);
     const [rows] = await db.execute(
       `SELECT
          DATE(created_at)          AS order_date,
@@ -273,10 +293,10 @@ async function getSalesTrend(req, res) {
          COALESCE(SUM(GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0))), 0) AS revenue,
          COALESCE(SUM(GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0))), 0) AS sales
        FROM orders
-       WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+       WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause}
          AND order_status = ?
        GROUP BY DATE(created_at)`,
-      [businessId, rangeStart, rangeEnd, COMPLETED]
+      [businessId, rangeStart, rangeEnd, ...ordLoc.params, COMPLETED]
     );
 
     const byDate = {};
@@ -345,7 +365,7 @@ async function getSalesTrend(req, res) {
 // period so the list can show a growth badge.
 async function getTopProducts(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id || req.headers?.['x-business-id'];
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -369,6 +389,7 @@ async function getTopProducts(req, res) {
     const startDateTime = `${formatDate(start)} 00:00:00`;
     const endDateTime = `${formatDate(today)} 23:59:59`;
 
+    const oLoc = buildOptionalLocationFilterSql('o.location_id', req);
     const [rows] = await db.execute(
       `SELECT
          oi.product_name,
@@ -378,13 +399,13 @@ async function getTopProducts(req, res) {
        FROM order_items oi
        JOIN orders o        ON o.id = oi.order_id
        LEFT JOIN products p ON p.id = oi.product_id
-       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
          AND o.order_status = ?
        GROUP BY oi.product_name
        HAVING quantity > 0
        ORDER BY quantity DESC, revenue DESC
        LIMIT ${limit}`,
-      [businessId, startDateTime, endDateTime, COMPLETED]
+      [businessId, startDateTime, endDateTime, ...oLoc.params, COMPLETED]
     );
 
     // Previous-period revenue for the same products, for the growth badge.
@@ -394,10 +415,10 @@ async function getTopProducts(req, res) {
          COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
          AND o.order_status = ?
        GROUP BY oi.product_name`,
-      [businessId, `${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, COMPLETED]
+      [businessId, `${formatDate(prevStart)} 00:00:00`, `${formatDate(prevEnd)} 23:59:59`, ...oLoc.params, COMPLETED]
     );
 
     const prevByName = {};
@@ -437,7 +458,7 @@ async function getTopProducts(req, res) {
 // Server-side pagination: only the requested slice leaves the database.
 async function getRecentOrders(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id || req.headers?.['x-business-id'];
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -446,8 +467,13 @@ async function getRecentOrders(req, res) {
     const limit = Math.min(100, Math.max(1, int(req.query.limit) || 10));
     const offset = (page - 1) * limit;
 
+    const locCond = buildOptionalLocationFilterSql('o.location_id', req);
     const where = ['o.business_id = ?'];
     const params = [businessId];
+    if (locCond.clause) {
+      where.push(locCond.clause.replace(/^\s*AND\s+/i, ''));
+      params.push(...locCond.params);
+    }
 
     const status = req.query.status;
     if (status && ['Pending', 'KitchenIn', 'Completed', 'Cancelled', 'Canceled'].includes(status)) {
@@ -461,13 +487,13 @@ async function getRecentOrders(req, res) {
       SELECT * FROM orders WHERE business_id = ?
       UNION ALL
       SELECT t.* FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
-    ) o LEFT JOIN customers c ON o.customer_id = c.id`;
+    ) o LEFT JOIN customers c ON o.customer_id = c.id LEFT JOIN locations l ON l.id = o.location_id`;
     let recentFromParams = [businessId, businessId];
     if (status === 'Pending' || status === 'KitchenIn') {
-      recentFrom = 'FROM transactions o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFrom = 'FROM transactions o LEFT JOIN customers c ON o.customer_id = c.id LEFT JOIN locations l ON l.id = o.location_id';
       recentFromParams = [];
     } else if (status === 'Completed' || status === 'Cancelled' || status === 'Canceled') {
-      recentFrom = 'FROM orders o LEFT JOIN customers c ON o.customer_id = c.id';
+      recentFrom = 'FROM orders o LEFT JOIN customers c ON o.customer_id = c.id LEFT JOIN locations l ON l.id = o.location_id';
       recentFromParams = [];
     }
 
@@ -479,7 +505,8 @@ async function getRecentOrders(req, res) {
 
     const [rows] = await db.execute(
       `SELECT
-         o.id, o.order_number, c.name AS customer_name, o.table_name, o.order_type,
+         o.id, o.order_number, o.location_id, l.name AS location_name,
+         c.name AS customer_name, o.table_name, o.order_type,
          o.grand_total, o.payment_method, o.payment_status, o.order_status, o.created_at
        ${recentFrom}
        ${whereSql}
@@ -491,6 +518,8 @@ async function getRecentOrders(req, res) {
     const orders = rows.map((row) => ({
       id: row.id,
       order_number: row.order_number,
+      location_id: row.location_id != null ? Number(row.location_id) : null,
+      location_name: row.location_name || null,
       // Dine-in orders identify the guest by table when no name was taken.
       customer_name: row.customer_name
         || (row.order_type === 'DineIn' && row.table_name ? row.table_name : 'Walk-in Customer'),
@@ -541,7 +570,7 @@ const CATEGORY_CHART_COLORS = [
 
 async function getCategorySales(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id || req.headers?.['x-business-id'];
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
@@ -551,6 +580,7 @@ async function getCategorySales(req, res) {
     const startDateTime = `${dayStr} 00:00:00`;
     const endDateTime = `${dayStr} 23:59:59`;
 
+    const oLoc = buildOptionalLocationFilterSql('o.location_id', req);
     const [rows] = await db.execute(
       `SELECT
          COALESCE(c.id, 0) AS category_id,
@@ -562,13 +592,13 @@ async function getCategorySales(req, res) {
        JOIN orders o ON o.id = oi.order_id
        LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
        LEFT JOIN categories c ON p.category_id = c.id
-       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+       WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
          AND (o.order_status = 'Completed' OR o.payment_status = 'Paid')
          AND o.order_status NOT IN ('Cancelled', 'Canceled')
        GROUP BY COALESCE(c.id, 0), COALESCE(c.name, 'General')
        HAVING sales_amount > 0
        ORDER BY sales_amount DESC`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, ...oLoc.params]
     );
 
     const totalSales = rows.reduce((sum, r) => sum + num(r.sales_amount), 0);
@@ -590,6 +620,7 @@ async function getCategorySales(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: req.locationId ?? null,
       date: dayStr,
       total_sales: round2(totalSales),
       categories,

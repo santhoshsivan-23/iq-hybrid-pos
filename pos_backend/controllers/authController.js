@@ -6,6 +6,7 @@ const registry = require('../services/customerRegistry');
 const licenseService = require('../services/licenseService');
 const { FirestoreError } = require('../services/firestoreService');
 const { toDateString, daysRemaining } = require('../utils/license');
+const { getAuthorizedLocationsForUser, getDefaultLocationForBusiness } = require('../utils/locationValidator');
 require('dotenv').config();
 
 /**
@@ -36,11 +37,40 @@ async function generateUniqueBusinessId() {
   }
 }
 
+/** Resolve user's default location & authorized location list for auth responses. */
+async function resolveUserLocationContext(user) {
+  try {
+    const allowed = await getAuthorizedLocationsForUser(user.business_id, user, db, {
+      includeInactive: user.role !== 'Staff',
+    });
+    const activeAllowed = allowed.filter((l) => l.status === 'Active');
+    const def = activeAllowed.find((l) => l.is_default) || activeAllowed[0] || (await getDefaultLocationForBusiness(user.business_id, db));
+    const defaultId = def ? Number(def.id) : null;
+    return {
+      location_id: defaultId,
+      allowed_locations: allowed.map((l) => ({
+        id: Number(l.id),
+        name: l.name,
+        location_code: l.location_code,
+        is_default: Boolean(l.is_default),
+        status: l.status,
+      })),
+    };
+  } catch (_) {
+    return {
+      location_id: null,
+      allowed_locations: [],
+    };
+  }
+}
+
 /** The shape of `user` every successful auth response returns. */
-function publicUser(user, expirationDate, companyNameOverride) {
+function publicUser(user, expirationDate, companyNameOverride, locationContext = {}) {
   return {
     id: user.id,
     business_id: user.business_id,
+    location_id: locationContext.location_id ?? null,
+    allowed_locations: Array.isArray(locationContext.allowed_locations) ? locationContext.allowed_locations : [],
     customer_id: user.customer_id || null,
     company_name: companyNameOverride || user.company_name,
     owner_name: user.owner_name || null,
@@ -68,11 +98,12 @@ function passwordFingerprint(passwordHash) {
     .slice(0, 24);
 }
 
-function signSession(user) {
+function signSession(user, locationId = null) {
   return jwt.sign(
     {
       id: user.id,
       business_id: user.business_id,
+      location_id: locationId ?? null,
       username: user.username,
       role: user.role,
       pwd_fp: passwordFingerprint(user.password),
@@ -312,17 +343,51 @@ async function provisionFromRegistration(record) {
       ]
     );
 
+    let defaultLocId = 0;
+    try {
+      const [existingLoc] = await db.execute(
+        'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+        [businessId]
+      );
+      if (existingLoc.length > 0) {
+        defaultLocId = existingLoc[0].id;
+      } else {
+        const [locRes] = await db.execute(
+          `INSERT INTO locations (business_id, location_code, name, email, phone, is_default, status)
+           VALUES (?, 'MAIN', 'Main Location', ?, ?, 1, 'Active')`,
+          [businessId, (record.email || '').toLowerCase() || null, record.phone || null]
+        );
+        defaultLocId = locRes.insertId;
+      }
+      if (defaultLocId > 0) {
+        await db.execute('UPDATE businesses SET default_location_id = ? WHERE business_id = ?', [
+          defaultLocId,
+          businessId,
+        ]);
+        await db.execute(
+          'INSERT IGNORE INTO user_locations (business_id, user_id, location_id) VALUES (?, ?, ?)',
+          [businessId, result.insertId, defaultLocId]
+        );
+      }
+    } catch (locErr) {
+      console.warn('Provision default location warning:', locErr.message);
+    }
+
     await db.execute(
-      `INSERT IGNORE INTO pos_modules (business_id, module_quick_sale) VALUES (?, 1)`,
-      [businessId]
+      `INSERT IGNORE INTO pos_modules (business_id, location_id, module_quick_sale) VALUES (?, ?, 1)`,
+      [businessId, defaultLocId]
     );
 
-    // Default QR Order Type to Dynamic QR (0) for the new business
+    // Default QR Order Type to Dynamic QR (0) for the new business default location
     await db.execute(
-      `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
-       VALUES (?, 'qr_order_type', '0', 0)`,
-      [businessId]
+      `INSERT IGNORE INTO settings (business_id, location_id, setting_key, setting_value, order_type)
+       VALUES (?, ?, 'qr_order_type', '0', 0)`,
+      [businessId, defaultLocId]
     );
+    if (defaultLocId > 0) {
+      const { seedDefaultSettingsForLocation } = require('../config/ensureSchema');
+      await seedDefaultSettingsForLocation(businessId, defaultLocId, db);
+    }
   } catch (bizErr) {
     console.warn('Provision into businesses table warning:', bizErr.message);
   }
@@ -416,11 +481,13 @@ async function loginExistingUser(res, user, password) {
     }
   } catch (_) {}
 
+  const locCtx = await resolveUserLocationContext(user);
+
   return res.status(200).json({
     success: true,
     message: 'Login successful.',
-    token: signSession(user),
-    user: publicUser(user, license.expirationDate, businessCompanyName),
+    token: signSession(user, locCtx.location_id),
+    user: publicUser(user, license.expirationDate, businessCompanyName, locCtx),
   });
 }
 
@@ -531,11 +598,13 @@ async function login(req, res) {
     const license = await licenseService.evaluate(user.business_id);
     if (!license.valid) return expiredResponse(res, user, license);
 
+    const locCtx = await resolveUserLocationContext(user);
+
     return res.status(200).json({
       success: true,
       message: 'Login successful.',
-      token: signSession(user),
-      user: publicUser(user, license.expirationDate),
+      token: signSession(user, locCtx.location_id),
+      user: publicUser(user, license.expirationDate, null, locCtx),
     });
   } catch (error) {
     if (error instanceof FirestoreError) {
@@ -822,11 +891,13 @@ async function validateSession(req, res) {
       }
     } catch (_) {}
 
+    const locCtx = await resolveUserLocationContext(user);
+
     return res.status(200).json({
       success: true,
       message: 'Session validated.',
-      token: signSession(user),
-      user: publicUser(user, license.expirationDate, businessCompanyName),
+      token: signSession(user, locCtx.location_id),
+      user: publicUser(user, license.expirationDate, businessCompanyName, locCtx),
     });
   } catch (error) {
     console.error('validateSession error:', error);

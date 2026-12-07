@@ -6,6 +6,7 @@
   var user = Portal.initPage('business-settings');
   if (!user) return;
 
+  var Api = Portal.Api;
   var escapeHtml = Portal.escapeHtml;
   var toast = Portal.toast;
   var openModal = Portal.openModal;
@@ -42,16 +43,6 @@
     if (!businessId) return path;
     var sep = path.indexOf('?') !== -1 ? '&' : '?';
     return path + sep + 'business_id=' + encodeURIComponent(businessId);
-  }
-
-  function authHeaders() {
-    var token = Portal.Session.token();
-    var h = { 'Content-Type': 'application/json' };
-    if (token) h.Authorization = 'Bearer ' + token;
-    if (businessId) {
-      h['X-Business-Id'] = String(businessId);
-    }
-    return h;
   }
 
   // ══════════════════════════════════════════════════════════
@@ -165,12 +156,7 @@
     }
 
     function fetchTaxSettings() {
-      var url = withBizQuery(API_SETTINGS + '/tax');
-      return fetch(url, {
-        method: 'GET',
-        headers: authHeaders(),
-      })
-        .then(function (res) { return res.json(); })
+      return Api.get(withBizQuery(API_SETTINGS + '/tax'))
         .then(function (data) {
           if (data && data.success) {
             loadTaxSettings(data);
@@ -196,47 +182,35 @@
       btnSaveTax.textContent = 'Saving…';
 
       Promise.all([
-        fetch(withBizQuery(API_SETTINGS), {
-          method: 'POST',
-          headers: authHeaders(),
-          body: JSON.stringify({
-            business_id: businessId,
-            setting_key: 'tax_percentage',
-            setting_value: val.toFixed(2),
-          }),
-        }).then(function (res) { return res.json(); }),
-        fetch(withBizQuery(API_SETTINGS), {
-          method: 'POST',
-          headers: authHeaders(),
-          body: JSON.stringify({
-            business_id: businessId,
-            setting_key: 'active_tax_group_id',
-            setting_value: nextActiveGroupId !== null ? String(nextActiveGroupId) : '',
-          }),
-        }).then(function (res) { return res.json(); }),
+        Api.post(withBizQuery(API_SETTINGS), {
+          business_id: businessId,
+          setting_key: 'tax_percentage',
+          setting_value: val.toFixed(2),
+        }),
+        Api.post(withBizQuery(API_SETTINGS), {
+          business_id: businessId,
+          setting_key: 'active_tax_group_id',
+          setting_value: nextActiveGroupId !== null ? String(nextActiveGroupId) : '',
+        }),
       ])
         .then(function (results) {
           var taxRes = results[0] || {};
           var groupRes = results[1] || {};
           btnSaveTax.disabled = false;
           btnSaveTax.textContent = 'Save Tax Configuration';
-          if (taxRes.success && groupRes.success) {
-            toast('Tax configuration saved successfully.', 'success');
-            if (taxRes.value !== undefined) {
-              loadTaxSettings(taxRes.value);
-            }
-            activeTaxGroupId = groupRes.active_tax_group_id ? Number(groupRes.active_tax_group_id) : null;
-            renderTaxGroupsTable();
-            renderActiveTaxGroupSelect();
-          } else {
-            toast(groupRes.message || taxRes.message || 'Failed to save tax configuration.', 'error');
+          toast('Tax configuration saved successfully.', 'success');
+          if (taxRes.value !== undefined) {
+            loadTaxSettings(taxRes.value);
           }
+          activeTaxGroupId = groupRes.active_tax_group_id ? Number(groupRes.active_tax_group_id) : null;
+          renderTaxGroupsTable();
+          renderActiveTaxGroupSelect();
         })
         .catch(function (err) {
           console.error(err);
           btnSaveTax.disabled = false;
           btnSaveTax.textContent = 'Save Tax Configuration';
-          toast('Network error saving tax configuration.', 'error');
+          toast(err.message || 'Failed to save tax configuration.', 'error');
         });
     });
 
@@ -286,29 +260,25 @@
     }
 
     function fetchMultiTaxData() {
-      return fetch(withBizQuery(API_TAXES), {
-        method: 'GET',
-        headers: authHeaders(),
-      })
-        .then(function (res) { return res.json(); })
+      return Api.get(withBizQuery(API_TAXES))
         .then(function (data) {
-          if (data && data.success) {
-            taxesList = Array.isArray(data.taxes) ? data.taxes : [];
-            taxGroupsList = Array.isArray(data.tax_groups) ? data.tax_groups : [];
-            activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
-            renderTaxesTable();
-            renderTaxGroupsTable();
-            renderActiveTaxGroupSelect();
-          } else {
-            if (taxesTbody) taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Failed to load taxes.</td></tr>';
-            if (taxGroupsTbody) taxGroupsTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Failed to load tax groups.</td></tr>';
-          }
+          taxesList = Array.isArray(data.taxes) ? data.taxes : [];
+          taxGroupsList = Array.isArray(data.tax_groups) ? data.tax_groups : [];
+          activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+          renderTaxesTable();
+          renderTaxGroupsTable();
+          renderActiveTaxGroupSelect();
         })
         .catch(function (err) {
           console.error('fetchMultiTaxData error:', err);
-          if (taxesTbody) taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">Network error loading taxes.</td></tr>';
+          if (taxesTbody) taxesTbody.innerHTML = '<tr><td colspan="4" class="table-empty">' + escapeHtml(err.message || 'Failed to load taxes.') + '</td></tr>';
+          if (taxGroupsTbody) taxGroupsTbody.innerHTML = '<tr><td colspan="4" class="table-empty">' + escapeHtml(err.message || 'Failed to load tax groups.') + '</td></tr>';
         });
     }
+
+    var taxItemLocPicker = null;
+    var taxGroupLocPicker = null;
+    var paymentLocPicker = null;
 
     function renderTaxesTable() {
       if (!taxesTbody) return;
@@ -320,9 +290,12 @@
         var isActive = (t.status || 'Active') === 'Active';
         var badgeCls = isActive ? 'channel-both' : '';
         var badgeStyle = isActive ? '' : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1;';
+        var locMeta = (t.locations || t.location_ids)
+          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(t, 2) + '</div>'
+          : '';
         return (
           '<tr data-tax-id="' + t.id + '">' +
-            '<td><strong>' + escapeHtml(t.name) + '</strong></td>' +
+            '<td><strong>' + escapeHtml(t.name) + '</strong>' + locMeta + '</td>' +
             '<td><strong>' + fmtPct(t.percentage) + '%</strong></td>' +
             '<td><span class="channel-badge ' + badgeCls + '" style="' + badgeStyle + '">' + escapeHtml(t.status || 'Active') + '</span></td>' +
             '<td style="text-align: right; white-space: nowrap;">' +
@@ -354,6 +327,9 @@
         var activePill = isCurrentActive
           ? ' <span class="badge-default" style="background:#dcfce7;color:#15803d;border-color:#86efac;">Active for Carts</span>'
           : '';
+        var locMeta = (g.locations || g.location_ids)
+          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(g, 2) + '</div>'
+          : '';
         var activateBtn = (!isCurrentActive && (g.status || 'Active') === 'Active')
           ? '<button type="button" class="btn btn-primary btn-sm" data-group-act="activate" data-id="' + g.id + '">Set Active</button> '
           : '';
@@ -361,6 +337,7 @@
           '<tr data-group-id="' + g.id + '">' +
             '<td><strong>' + escapeHtml(g.name) + '</strong>' + activePill + inactiveTag +
               (g.description ? '<div style="font-size:11.5px;color:var(--text-med);margin-top:2px;">' + escapeHtml(g.description) + '</div>' : '') +
+              locMeta +
             '</td>' +
             '<td><div style="display:flex;flex-wrap:wrap;align-items:center;">' + pills + '</div></td>' +
             '<td><strong>' + fmtPct(g.total_percentage) + '%</strong></td>' +
@@ -389,6 +366,12 @@
         taxItemPct.value = '';
         taxItemStatus.value = 'Active';
       }
+      taxItemLocPicker = Portal.LocationPicker.mount('tax-item-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(taxObj),
+        selectedIds: taxObj ? (taxObj.location_ids || (taxObj.location_id ? [taxObj.location_id] : [])) : undefined,
+        label: 'Apply Tax in Locations',
+      });
       openModal('tax-item-modal');
       setTimeout(function () { if (taxItemName) taxItemName.focus(); }, 60);
     }
@@ -445,6 +428,12 @@
         taxGroupStatus.value = 'Active';
         renderGroupTaxCheckboxes([]);
       }
+      taxGroupLocPicker = Portal.LocationPicker.mount('tax-group-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(groupObj),
+        selectedIds: groupObj ? (groupObj.location_ids || (groupObj.location_id ? [groupObj.location_id] : [])) : undefined,
+        label: 'Apply Tax Group in Locations',
+      });
       openModal('tax-group-modal');
       setTimeout(function () { if (taxGroupName) taxGroupName.focus(); }, 60);
     }
@@ -482,42 +471,40 @@
         showTaxErr(taxItemErr, 'Percentage must be a valid number between 0 and 100.');
         return;
       }
+      var locErr = taxItemLocPicker ? taxItemLocPicker.validate() : null;
+      if (locErr) {
+        showTaxErr(taxItemErr, locErr);
+        return;
+      }
 
       btnSaveTaxItem.disabled = true;
       btnSaveTaxItem.textContent = 'Saving…';
 
       var url = id ? withBizQuery(API_TAXES + '/' + id) : withBizQuery(API_TAXES);
-      fetch(url, {
-        method: id ? 'PUT' : 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-          name: name,
-          percentage: pct,
-          status: status,
-        }),
-      })
-        .then(function (res) { return res.json(); })
+      var payload = {
+        business_id: businessId,
+        name: name,
+        percentage: pct,
+        status: status,
+        location_ids: taxItemLocPicker ? taxItemLocPicker.getSelectedIds() : undefined,
+      };
+      (id ? Api.put(url, payload) : Api.post(url, payload))
         .then(function (data) {
           btnSaveTaxItem.disabled = false;
           btnSaveTaxItem.textContent = 'Save Tax';
-          if (data && data.success) {
-            closeModal('tax-item-modal');
-            toast(id ? 'Tax updated successfully.' : 'Tax added successfully.', 'success');
-            if (Array.isArray(data.taxes)) taxesList = data.taxes;
-            if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
-            renderTaxesTable();
-            renderTaxGroupsTable();
-            renderActiveTaxGroupSelect();
-          } else {
-            showTaxErr(taxItemErr, (data && data.message) || 'Failed to save tax.');
-          }
+          closeModal('tax-item-modal');
+          toast(id ? 'Tax updated successfully.' : 'Tax added successfully.', 'success');
+          if (Array.isArray(data.taxes)) taxesList = data.taxes;
+          if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+          renderTaxesTable();
+          renderTaxGroupsTable();
+          renderActiveTaxGroupSelect();
         })
         .catch(function (err) {
           console.error(err);
           btnSaveTaxItem.disabled = false;
           btnSaveTaxItem.textContent = 'Save Tax';
-          showTaxErr(taxItemErr, 'Network error saving tax.');
+          showTaxErr(taxItemErr, err.message || 'Failed to save tax.');
         });
     });
 
@@ -541,44 +528,42 @@
         showTaxErr(taxGroupErr, 'Please select at least one tax for this group.');
         return;
       }
+      var gLocErr = taxGroupLocPicker ? taxGroupLocPicker.validate() : null;
+      if (gLocErr) {
+        showTaxErr(taxGroupErr, gLocErr);
+        return;
+      }
 
       btnSaveTaxGroup.disabled = true;
       btnSaveTaxGroup.textContent = 'Saving…';
 
       var url = id ? withBizQuery(API_TAX_GROUPS + '/' + id) : withBizQuery(API_TAX_GROUPS);
-      fetch(url, {
-        method: id ? 'PUT' : 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-          name: name,
-          description: description || null,
-          tax_ids: selectedTaxIds,
-          status: status,
-        }),
-      })
-        .then(function (res) { return res.json(); })
+      var payload = {
+        business_id: businessId,
+        name: name,
+        description: description || null,
+        tax_ids: selectedTaxIds,
+        status: status,
+        location_ids: taxGroupLocPicker ? taxGroupLocPicker.getSelectedIds() : undefined,
+      };
+      (id ? Api.put(url, payload) : Api.post(url, payload))
         .then(function (data) {
           btnSaveTaxGroup.disabled = false;
           btnSaveTaxGroup.textContent = 'Save Tax Group';
-          if (data && data.success) {
-            closeModal('tax-group-modal');
-            toast(id ? 'Tax group updated successfully.' : 'Tax group created successfully.', 'success');
-            if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
-            if (data.active_tax_group_id !== undefined) {
-              activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
-            }
-            renderTaxGroupsTable();
-            renderActiveTaxGroupSelect();
-          } else {
-            showTaxErr(taxGroupErr, (data && data.message) || 'Failed to save tax group.');
+          closeModal('tax-group-modal');
+          toast(id ? 'Tax group updated successfully.' : 'Tax group created successfully.', 'success');
+          if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+          if (data.active_tax_group_id !== undefined) {
+            activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
           }
+          renderTaxGroupsTable();
+          renderActiveTaxGroupSelect();
         })
         .catch(function (err) {
           console.error(err);
           btnSaveTaxGroup.disabled = false;
           btnSaveTaxGroup.textContent = 'Save Tax Group';
-          showTaxErr(taxGroupErr, 'Network error saving tax group.');
+          showTaxErr(taxGroupErr, err.message || 'Failed to save tax group.');
         });
     });
 
@@ -601,27 +586,19 @@
             danger: true,
           }).then(function (ok) {
             if (!ok) return;
-            fetch(withBizQuery(API_TAXES + '/' + id), {
-              method: 'DELETE',
-              headers: authHeaders(),
-            })
-              .then(function (res) { return res.json(); })
+            Api.del(withBizQuery(API_TAXES + '/' + id))
               .then(function (data) {
-                if (data && data.success) {
-                  toast('Tax deleted.', 'success');
-                  if (Array.isArray(data.taxes)) taxesList = data.taxes;
-                  if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
-                  if (data.active_tax_group_id !== undefined) {
-                    activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
-                  }
-                  renderTaxesTable();
-                  renderTaxGroupsTable();
-                  renderActiveTaxGroupSelect();
-                } else {
-                  toast((data && data.message) || 'Failed to delete tax.', 'error');
+                toast('Tax deleted.', 'success');
+                if (Array.isArray(data.taxes)) taxesList = data.taxes;
+                if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+                if (data.active_tax_group_id !== undefined) {
+                  activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
                 }
+                renderTaxesTable();
+                renderTaxGroupsTable();
+                renderActiveTaxGroupSelect();
               })
-              .catch(function () { toast('Network error deleting tax.', 'error'); });
+              .catch(function (err) { toast(err.message || 'Failed to delete tax.', 'error'); });
           });
         }
       });
@@ -637,24 +614,15 @@
         if (!groupObj) return;
 
         if (act === 'activate') {
-          fetch(withBizQuery(API_TAX_ACTIVE_GROUP), {
-            method: 'PUT',
-            headers: authHeaders(),
-            body: JSON.stringify({ business_id: businessId, tax_group_id: id }),
-          })
-            .then(function (res) { return res.json(); })
+          Api.put(withBizQuery(API_TAX_ACTIVE_GROUP), { business_id: businessId, tax_group_id: id })
             .then(function (data) {
-              if (data && data.success) {
-                activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
-                if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
-                renderTaxGroupsTable();
-                renderActiveTaxGroupSelect();
-                toast(data.message || 'Active Tax Group updated.', 'success');
-              } else {
-                toast((data && data.message) || 'Failed to activate tax group.', 'error');
-              }
+              activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+              if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+              renderTaxGroupsTable();
+              renderActiveTaxGroupSelect();
+              toast(data.message || 'Active Tax Group updated.', 'success');
             })
-            .catch(function () { toast('Network error activating tax group.', 'error'); });
+            .catch(function (err) { toast(err.message || 'Failed to activate tax group.', 'error'); });
         } else if (act === 'edit') {
           openTaxGroupModal(groupObj);
         } else if (act === 'delete') {
@@ -665,25 +633,17 @@
             danger: true,
           }).then(function (ok) {
             if (!ok) return;
-            fetch(withBizQuery(API_TAX_GROUPS + '/' + id), {
-              method: 'DELETE',
-              headers: authHeaders(),
-            })
-              .then(function (res) { return res.json(); })
+            Api.del(withBizQuery(API_TAX_GROUPS + '/' + id))
               .then(function (data) {
-                if (data && data.success) {
-                  toast('Tax group deleted.', 'success');
-                  if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
-                  if (data.active_tax_group_id !== undefined) {
-                    activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
-                  }
-                  renderTaxGroupsTable();
-                  renderActiveTaxGroupSelect();
-                } else {
-                  toast((data && data.message) || 'Failed to delete tax group.', 'error');
+                toast('Tax group deleted.', 'success');
+                if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+                if (data.active_tax_group_id !== undefined) {
+                  activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
                 }
+                renderTaxGroupsTable();
+                renderActiveTaxGroupSelect();
               })
-              .catch(function () { toast('Network error deleting tax group.', 'error'); });
+              .catch(function (err) { toast(err.message || 'Failed to delete tax group.', 'error'); });
           });
         }
       });
@@ -740,12 +700,7 @@
 
     function loadPaymentMethods() {
       paymentsTbody.innerHTML = '<tr><td colspan="7" class="table-empty">Loading payment types…</td></tr>';
-      var url = withBizQuery(API_PAYMENTS);
-      return fetch(url, {
-        method: 'GET',
-        headers: authHeaders(),
-      })
-        .then(function (res) { return res.json(); })
+      return Api.get(withBizQuery(API_PAYMENTS))
         .then(function (data) {
           if (data.success && Array.isArray(data.payment_methods)) {
             paymentMethods = data.payment_methods;
@@ -753,12 +708,13 @@
             updatePaymentStats();
           } else {
             paymentsTbody.innerHTML = '<tr><td colspan="7" class="table-empty">' +
-              escapeHtml(data.message || 'Failed to load payment types.') + '</td></tr>';
+              escapeHtml((data && data.message) || 'Failed to load payment types.') + '</td></tr>';
           }
         })
         .catch(function (err) {
           console.error(err);
-          paymentsTbody.innerHTML = '<tr><td colspan="7" class="table-empty">Network error loading payment types.</td></tr>';
+          paymentsTbody.innerHTML = '<tr><td colspan="7" class="table-empty">' +
+            escapeHtml(err.message || 'Network error loading payment types.') + '</td></tr>';
         });
     }
 
@@ -800,10 +756,14 @@
       paymentsTbody.innerHTML = paymentMethods.map(function (m) {
         var isEnabled = Number(m.is_enabled) === 1;
         var permanent = isPermanentCash(m);
+        var locMeta = (m.locations || m.location_ids)
+          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(m, 2) + '</div>'
+          : '';
         return '<tr>' +
           '<td><span class="cell-strong" style="color:var(--text-med);">' + m.display_order + '</span></td>' +
           '<td><span class="cell-strong">' + escapeHtml(m.name) + '</span>' +
           (permanent ? '<span class="badge-permanent">Permanent</span>' : '') +
+          locMeta +
           '</td>' +
           '<td><span class="badge-code">' + escapeHtml(m.code) + '</span></td>' +
           '<td>' + renderChannelBadge(m.available_in) + '</td>' +
@@ -854,6 +814,11 @@
       cashNote.style.display = 'none';
       setSelectedAvailableIn('Both');
       showPaymentError('');
+      paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
+        mode: 'multi',
+        includeInactive: false,
+        label: 'Enabled in Locations',
+      });
       openModal('payment-modal');
       fieldName.focus();
     }
@@ -875,6 +840,12 @@
       cashNote.style.display = permanent ? 'block' : 'none';
 
       showPaymentError('');
+      paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
+        mode: 'multi',
+        includeInactive: true,
+        selectedIds: m.location_ids || (m.location_id ? [m.location_id] : []),
+        label: 'Enabled in Locations',
+      });
       openModal('payment-modal');
     }
 
@@ -896,6 +867,11 @@
         fieldCode.focus();
         return;
       }
+      var payLocErr = paymentLocPicker ? paymentLocPicker.validate() : null;
+      if (payLocErr) {
+        showPaymentError(payLocErr);
+        return;
+      }
 
       btnSavePayment.disabled = true;
       btnSavePayment.textContent = 'Saving…';
@@ -903,67 +879,47 @@
 
       var isEdit = Boolean(id);
       var url = withBizQuery(isEdit ? (API_PAYMENTS + '/' + id) : API_PAYMENTS);
-      var method = isEdit ? 'PUT' : 'POST';
+      var payload = {
+        business_id: businessId,
+        name: name,
+        code: code,
+        display_order: isNaN(displayOrder) ? 1 : displayOrder,
+        is_enabled: isEnabled,
+        available_in: availableIn,
+        location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
+      };
 
-      fetch(url, {
-        method: method,
-        headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-          name: name,
-          code: code,
-          display_order: isNaN(displayOrder) ? 1 : displayOrder,
-          is_enabled: isEnabled,
-          available_in: availableIn,
-        }),
-      })
-        .then(function (res) { return res.json().then(function (data) { return { status: res.status, data: data }; }); })
-        .then(function (res) {
+      (isEdit ? Api.put(url, payload) : Api.post(url, payload))
+        .then(function () {
           btnSavePayment.disabled = false;
           btnSavePayment.textContent = 'Save Payment Type';
-
-          if (res.data.success) {
-            closeModal('payment-modal');
-            toast(isEdit ? 'Payment type updated.' : 'Payment type added.', 'success');
-            loadPaymentMethods();
-          } else {
-            showPaymentError(res.data.message || 'Could not save payment type.');
-          }
+          closeModal('payment-modal');
+          toast(isEdit ? 'Payment type updated.' : 'Payment type added.', 'success');
+          loadPaymentMethods();
         })
         .catch(function (err) {
           console.error(err);
           btnSavePayment.disabled = false;
           btnSavePayment.textContent = 'Save Payment Type';
-          showPaymentError('Network error saving payment type.');
+          showPaymentError(err.message || 'Could not save payment type.');
         });
     }
 
     function togglePayment(id, enable) {
-        var url = withBizQuery(API_PAYMENTS + '/' + id + '/toggle');
-        fetch(url, {
-          method: 'PUT',
-          headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-          is_enabled: enable,
-        }),
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (data.success) {
-          toast(data.message || 'Payment status updated.', 'success');
-          loadPaymentMethods();
-        } else {
-          toast(data.message || 'Failed to update status.', 'error');
-          loadPaymentMethods();
-        }
+      Api.put(withBizQuery(API_PAYMENTS + '/' + id + '/toggle'), {
+        business_id: businessId,
+        is_enabled: enable,
       })
-      .catch(function (err) {
-        console.error(err);
-        toast('Network error updating status.', 'error');
-        loadPaymentMethods();
-      });
-  }
+        .then(function (data) {
+          toast((data && data.message) || 'Payment status updated.', 'success');
+          loadPaymentMethods();
+        })
+        .catch(function (err) {
+          console.error(err);
+          toast(err.message || 'Failed to update status.', 'error');
+          loadPaymentMethods();
+        });
+    }
 
   function deletePayment(m) {
     if (isPermanentCash(m)) {
@@ -979,29 +935,17 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-        var url = withBizQuery(API_PAYMENTS + '/' + m.id);
-        fetch(url, {
-          method: 'DELETE',
-          headers: authHeaders(),
-        body: JSON.stringify({
-          business_id: businessId,
-        }),
-      })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (data.success) {
+      Api.del(withBizQuery(API_PAYMENTS + '/' + m.id))
+        .then(function () {
           toast('Payment type deleted.', 'success');
           loadPaymentMethods();
-        } else {
-          toast(data.message || 'Failed to delete payment type.', 'error');
-        }
-      })
-      .catch(function (err) {
-        console.error(err);
-        toast('Network error deleting payment type.', 'error');
-      });
-  });
-}
+        })
+        .catch(function (err) {
+          console.error(err);
+          toast(err.message || 'Failed to delete payment type.', 'error');
+        });
+    });
+  }
 
   // Payments event listeners
   btnAddPayment.addEventListener('click', openPaymentAddModal);
@@ -1167,34 +1111,25 @@ btnSaveRoundoff.addEventListener('click', function () {
   btnSaveRoundoff.disabled = true;
   btnSaveRoundoff.textContent = 'Saving…';
 
-    fetch(withBizQuery(API_SETTINGS), {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify({
+    Api.post(withBizQuery(API_SETTINGS), {
       business_id: businessId,
       settings: {
         round_off_enabled: currentRoundoff.enabled ? 'true' : 'false',
         round_off_type: currentRoundoff.type,
         round_off_value: currentRoundoff.value,
       },
-    }),
-  })
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
-      btnSaveRoundoff.disabled = false;
-      btnSaveRoundoff.textContent = 'Save Round-Off Configuration';
-      if (data.success) {
-        toast('Round-off configuration saved successfully.', 'success');
-      } else {
-        toast(data.message || 'Failed to save round-off configuration.', 'error');
-      }
     })
-    .catch(function (err) {
-      console.error(err);
-      btnSaveRoundoff.disabled = false;
-      btnSaveRoundoff.textContent = 'Save Round-Off Configuration';
-      toast('Network error saving round-off configuration.', 'error');
-    });
+      .then(function () {
+        btnSaveRoundoff.disabled = false;
+        btnSaveRoundoff.textContent = 'Save Round-Off Configuration';
+        toast('Round-off configuration saved successfully.', 'success');
+      })
+      .catch(function (err) {
+        console.error(err);
+        btnSaveRoundoff.disabled = false;
+        btnSaveRoundoff.textContent = 'Save Round-Off Configuration';
+        toast(err.message || 'Failed to save round-off configuration.', 'error');
+      });
 });
 
 // ══════════════════════════════════════════════════════════
@@ -1284,34 +1219,25 @@ if (btnSavePoints) {
     btnSavePoints.disabled = true;
     btnSavePoints.textContent = 'Saving…';
 
-    fetch(withBizQuery(API_SETTINGS), {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        business_id: businessId,
-        settings: {
-          points_value: String(ptsVal),
-          points_min_order_amount: minAmt.toFixed(2),
-          points_redeem_amount: redeemAmt.toFixed(2),
-        },
-      }),
+    Api.post(withBizQuery(API_SETTINGS), {
+      business_id: businessId,
+      settings: {
+        points_value: String(ptsVal),
+        points_min_order_amount: minAmt.toFixed(2),
+        points_redeem_amount: redeemAmt.toFixed(2),
+      },
     })
-      .then(function (res) { return res.json(); })
       .then(function (data) {
         btnSavePoints.disabled = false;
         btnSavePoints.textContent = 'Save Points Settings';
-        if (data.success) {
-          loadPointsSettings(data.settings, data);
-          toast('Customer Points settings saved successfully.', 'success');
-        } else {
-          showPointsError(data.message || 'Failed to save Customer Points settings.');
-        }
+        loadPointsSettings(data.settings, data);
+        toast('Customer Points settings saved successfully.', 'success');
       })
       .catch(function (err) {
         console.error(err);
         btnSavePoints.disabled = false;
         btnSavePoints.textContent = 'Save Points Settings';
-        showPointsError('Network error saving Customer Points settings.');
+        showPointsError(err.message || 'Failed to save Customer Points settings.');
       });
   });
 }
@@ -1376,11 +1302,7 @@ function syncCommissionTabUI() {
 }
 
 function fetchCommissionConfig() {
-  return fetch(withBizQuery(API_COMMISSION_CONFIG), {
-    method: 'GET',
-    headers: authHeaders(),
-  })
-    .then(function (res) { return res.json(); })
+  return Api.get(withBizQuery(API_COMMISSION_CONFIG))
     .then(function (data) {
       if (data && data.success && data.config) {
         var c = data.config;
@@ -1437,28 +1359,19 @@ if (btnSaveCommission) {
     btnSaveCommission.disabled = true;
     btnSaveCommission.textContent = 'Saving…';
 
-    fetch(withBizQuery(API_COMMISSION_CONFIG), {
-      method: 'PUT',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
+    Api.put(withBizQuery(API_COMMISSION_CONFIG), payload)
+      .then(function () {
         btnSaveCommission.disabled = false;
         btnSaveCommission.textContent = 'Save Commission Configuration';
-        if (data && data.success) {
-          fetchCommissionConfig();
-          toast(enabled ? 'Commission configuration saved successfully.' : 'Business sales commission turned OFF.', 'success');
-        } else {
-          fetchCommissionConfig();
-          showCommError((data && data.message) || 'Failed to save Commission Configuration.');
-        }
+        fetchCommissionConfig();
+        toast(enabled ? 'Commission configuration saved successfully.' : 'Business sales commission turned OFF.', 'success');
       })
       .catch(function (err) {
         console.error(err);
         btnSaveCommission.disabled = false;
         btnSaveCommission.textContent = 'Save Commission Configuration';
-        showCommError('Network error saving Commission Configuration.');
+        fetchCommissionConfig();
+        showCommError(err.message || 'Failed to save Commission Configuration.');
       });
   });
 }
@@ -1467,12 +1380,7 @@ if (btnSaveCommission) {
 // INITIAL DATA FETCH
 // ══════════════════════════════════════════════════════════
 function initAllSettings() {
-  var url = withBizQuery(API_SETTINGS);
-  fetch(url, {
-    method: 'GET',
-    headers: authHeaders(),
-  })
-    .then(function (res) { return res.json(); })
+  Api.get(withBizQuery(API_SETTINGS))
     .then(function (data) {
       if (data.success && data.settings) {
         loadTaxSettings(data.settings);
@@ -1493,6 +1401,10 @@ function initAllSettings() {
 }
 
 initAllSettings();
+
+window.addEventListener('portal:location-change', function () {
+  initAllSettings();
+});
 
 }) ();
 

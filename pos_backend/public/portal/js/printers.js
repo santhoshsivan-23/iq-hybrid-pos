@@ -23,6 +23,8 @@
     printers: [],
     printerGroups: [],
     selectedGroupIds: new Set(),
+    locationPicker: null,
+    selectedLocationId: null,
     groupSearch: '',
     search: '',
     connFilter: '',
@@ -246,6 +248,7 @@
           '<div class="cell-sub">ID: #' + printer.id + '</div>' +
           headerPreview +
         '</td>' +
+        '<td>' + Portal.renderLocationBadges(printer, 1) + '</td>' +
         '<td>' +
           formatConnBadge(printer.connection_type) +
           ipText +
@@ -316,6 +319,7 @@
           '<thead>' +
             '<tr>' +
               '<th>Printer Name</th>' +
+              '<th>Location</th>' +
               '<th>Connection &amp; IP</th>' +
               '<th>Paper</th>' +
               '<th>Routing Roles</th>' +
@@ -357,17 +361,63 @@
     groupTagsEl.innerHTML = pills.join('');
   }
 
+  function groupMatchesSelectedLocation(group, locId) {
+    if (!locId) return true;
+    var numLoc = Number(locId);
+    if (Array.isArray(group.location_ids) && group.location_ids.length > 0) {
+      return group.location_ids.some(function (id) { return Number(id) === numLoc; });
+    }
+    if (group.location_id != null) {
+      return Number(group.location_id) === numLoc;
+    }
+    return true;
+  }
+
+  function onPrinterLocationChange(locId) {
+    state.selectedLocationId = locId ? Number(locId) : null;
+    if (state.selectedLocationId) {
+      var validGroupIds = new Set(
+        state.printerGroups
+          .filter(function (g) { return groupMatchesSelectedLocation(g, state.selectedLocationId); })
+          .map(function (g) { return g.id; })
+      );
+      Array.from(state.selectedGroupIds).forEach(function (gid) {
+        if (!validGroupIds.has(gid)) state.selectedGroupIds.delete(gid);
+      });
+    }
+    renderGroupPicker();
+  }
+
+  function mountLocationPicker(selectedId) {
+    state.selectedLocationId = selectedId ? Number(selectedId) : null;
+    state.locationPicker = Portal.LocationPicker.mount('printer-location-picker', {
+      mode: 'single',
+      selectedId: selectedId || Portal.Location.resolveForWrite(),
+      label: 'Business Location *',
+      hint: 'Assign this printer to one physical branch/location. Available Printer Groups update for the selected location.',
+      onChange: function (locId) {
+        onPrinterLocationChange(locId);
+      },
+    });
+    if (state.locationPicker && !state.selectedLocationId) {
+      state.selectedLocationId = state.locationPicker.getSelectedId();
+    }
+  }
+
   function renderGroupPicker() {
     if (!groupListEl) return;
     var q = state.groupSearch.trim().toLowerCase();
-    var filteredGroups = state.printerGroups.filter(function (g) {
+    var locGroups = state.printerGroups.filter(function (g) {
+      return groupMatchesSelectedLocation(g, state.selectedLocationId);
+    });
+    var filteredGroups = locGroups.filter(function (g) {
       return !q ||
         (g.name && g.name.toLowerCase().indexOf(q) !== -1) ||
         (g.assignment_type && g.assignment_type.toLowerCase().indexOf(q) !== -1);
     });
 
-    if (state.printerGroups.length === 0) {
-      groupListEl.innerHTML = '<div style="padding:12px; text-align:center; font-size:12.5px; color:var(--text-light);">No printer groups configured. Prints all items by default.</div>';
+    if (locGroups.length === 0) {
+      groupListEl.innerHTML = '<div style="padding:12px; text-align:center; font-size:12.5px; color:var(--text-light);">No printer groups configured for this location. Prints all items by default.</div>';
       renderGroupTags();
       return;
     }
@@ -403,7 +453,7 @@
     var bizId = encodeURIComponent(user.business_id);
     return Promise.all([
       Api.get('/api/printers?business_id=' + bizId),
-      Api.get('/api/printer-groups?business_id=' + bizId),
+      Api.get('/api/printer-groups?business_id=' + bizId, { locationId: 'all' }),
     ])
       .then(function (results) {
         state.printers = results[0].printers || [];
@@ -442,6 +492,8 @@
     form.reset();
 
     // Defaults
+    var defaultLocId = Portal.Location.resolveForWrite();
+    mountLocationPicker(defaultLocId);
     document.getElementById('connection_type').value = 'lan';
     document.getElementById('paper_size').value = 'mm80';
     document.getElementById('port').value = '9100';
@@ -477,6 +529,7 @@
     modalTitle.textContent = 'Edit Printer: ' + printer.printer_name;
     submitBtn.textContent = 'Update Printer';
 
+    mountLocationPicker(printer.location_id || Portal.Location.resolveForWrite());
     document.getElementById('printer_name').value = printer.printer_name || '';
     document.getElementById('connection_type').value = printer.connection_type || 'lan';
     document.getElementById('paper_size').value = printer.paper_size || 'mm80';
@@ -529,6 +582,14 @@
       return;
     }
 
+    var locCheck = state.locationPicker
+      ? state.locationPicker.validate()
+      : { valid: true, locationId: Portal.Location.resolveForWrite() };
+    if (!locCheck.valid) {
+      showAlert(locCheck.message);
+      return;
+    }
+
     if ((connType === 'lan' || connType === 'wifi') && !ipAddress) {
       showAlert('IP address is required for LAN/Wi-Fi printers.');
       return;
@@ -536,6 +597,7 @@
 
     var payload = {
       business_id: user.business_id,
+      location_id: locCheck.locationId,
       printer_name: printerName,
       connection_type: connType,
       paper_size: paperSize,
@@ -560,11 +622,12 @@
     submitBtn.disabled = true;
     submitBtn.textContent = 'Saving…';
 
+    var reqOpts = { locationId: locCheck.locationId };
     var promise;
     if (state.editingId) {
-      promise = Api.put('/api/printers/' + state.editingId, payload);
+      promise = Api.put('/api/printers/' + state.editingId, payload, reqOpts);
     } else {
-      promise = Api.post('/api/printers', payload);
+      promise = Api.post('/api/printers', payload, reqOpts);
     }
 
     promise
@@ -592,6 +655,7 @@
 
     Api.put('/api/printers/' + id, {
       business_id: user.business_id,
+      location_id: printer.location_id,
       printer_name: printer.printer_name,
       connection_type: printer.connection_type,
       ip_address: printer.ip_address,
@@ -611,7 +675,7 @@
       addr_line3: printer.addr_line3,
       addr_line4: printer.addr_line4,
       store_logo_path: printer.store_logo_path,
-    })
+    }, printer.location_id ? { locationId: printer.location_id } : undefined)
       .then(function () {
         toast('Printer ' + actionText + ' successfully.');
         return loadData();
@@ -634,7 +698,10 @@
       if (!confirmed) return;
 
       var bizId = encodeURIComponent(user.business_id);
-      Api.del('/api/printers/' + id + '?business_id=' + bizId)
+      Api.del(
+        '/api/printers/' + id + '?business_id=' + bizId,
+        printer.location_id ? { locationId: printer.location_id } : undefined
+      )
         .then(function () {
           toast('Printer deleted successfully.');
           return loadData();
@@ -680,6 +747,7 @@
     groupSelectAllBtn.addEventListener('click', function () {
       var q = state.groupSearch.trim().toLowerCase();
       state.printerGroups.forEach(function (g) {
+        if (!groupMatchesSelectedLocation(g, state.selectedLocationId)) return;
         if (!q ||
           (g.name && g.name.toLowerCase().indexOf(q) !== -1) ||
           (g.assignment_type && g.assignment_type.toLowerCase().indexOf(q) !== -1)) {
@@ -747,6 +815,8 @@
     });
   }
 
+  window.addEventListener('portal:location-change', loadData);
+
   // Initial load
-  loadData();
+  Portal.Location.ready().then(loadData);
 })();

@@ -1,5 +1,35 @@
 const db = require('../config/db');
 const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
+const {
+  buildJunctionLocationFilterSql,
+  resolveWriteLocationIds,
+  hydrateLocationsMap,
+  syncEntityLocations,
+} = require('../utils/locationValidator');
+
+async function authorizePaymentMethodAccess(pmId, req) {
+  if (!req || !req.locationScope) return true;
+  const [rows] = await db.execute(
+    'SELECT location_id FROM payment_method_locations WHERE payment_method_id = ?',
+    [pmId]
+  );
+  if (rows.length === 0) return true;
+  const pmLocs = rows.map((r) => Number(r.location_id));
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) && pmLocs.some((id) => req.locationIds.includes(id));
+  }
+  return pmLocs.includes(Number(req.locationId));
+}
+
+function attachLocationsToPaymentMethod(row, locs = []) {
+  if (!row) return row;
+  return {
+    ...row,
+    location_id: locs[0]?.id || null,
+    location_ids: locs.map((l) => l.id),
+    locations: locs,
+  };
+}
 
 const VALID_CHANNELS = ['POS', 'Smart Ordering', 'Both'];
 
@@ -49,11 +79,12 @@ async function getPaymentMethods(req, res) {
       });
     }
 
-    const conditions = ['business_id = ?'];
-    const params = [businessId];
+    const locFilter = buildJunctionLocationFilterSql('payment_method_locations', 'payment_method_id', 'pm', req);
+    const conditions = ['pm.business_id = ?', locFilter.clause];
+    const params = [businessId, ...locFilter.params];
 
     if (enabled_only === 'true' || enabled_only === '1') {
-      conditions.push('is_enabled = 1');
+      conditions.push('pm.is_enabled = 1');
     }
 
     if (channel !== undefined && String(channel).trim() !== '') {
@@ -65,23 +96,25 @@ async function getPaymentMethods(req, res) {
         });
       }
       if (normalized === 'POS') {
-        conditions.push("available_in IN ('POS', 'Both')");
+        conditions.push("pm.available_in IN ('POS', 'Both')");
       } else if (normalized === 'Smart Ordering') {
-        conditions.push("available_in IN ('Smart Ordering', 'Both')");
+        conditions.push("pm.available_in IN ('Smart Ordering', 'Both')");
       } else {
-        conditions.push("available_in = 'Both'");
+        conditions.push("pm.available_in = 'Both'");
       }
     }
 
-    let sql = 'SELECT * FROM payment_methods WHERE ' + conditions.join(' AND ');
-    sql += ' ORDER BY display_order ASC, id ASC';
+    let sql = 'SELECT pm.* FROM payment_methods pm WHERE ' + conditions.join(' AND ');
+    sql += ' ORDER BY pm.display_order ASC, pm.id ASC';
 
     const [rows] = await db.execute(sql, params);
+    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', rows.map((r) => r.id), db);
+    const hydrated = rows.map((r) => attachLocationsToPaymentMethod(r, locMap.get(Number(r.id)) || []));
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
-      payment_methods: rows,
+      payment_methods: hydrated,
     });
   } catch (error) {
     console.error('getPaymentMethods error:', error);
@@ -146,6 +179,15 @@ async function addPaymentMethod(req, res) {
       });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
+
     const [existing] = await db.execute(
       'SELECT id FROM payment_methods WHERE business_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) LIMIT 1',
       [businessId, trimmedName, cleanCode]
@@ -162,16 +204,18 @@ async function addPaymentMethod(req, res) {
       'INSERT INTO payment_methods (business_id, name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, ?, 0)',
       [businessId, trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
     );
+    await syncEntityLocations(db, 'payment_method_locations', 'payment_method_id', businessId, result.insertId, writeLocationIds);
 
     const [newRow] = await db.execute(
       'SELECT * FROM payment_methods WHERE id = ? AND business_id = ?',
       [result.insertId, businessId]
     );
+    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [result.insertId], db);
 
     return res.status(201).json({
       success: true,
       message: 'Payment method created successfully.',
-      payment_method: newRow[0],
+      payment_method: attachLocationsToPaymentMethod(newRow[0], locMap.get(Number(result.insertId)) || []),
     });
   } catch (error) {
     console.error('addPaymentMethod error:', error);
@@ -202,6 +246,21 @@ async function updatePaymentMethod(req, res) {
     const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
+    }
+    if (!(await authorizePaymentMethodAccess(id, req))) {
+      return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
+    }
+
+    let nextLocationIds = null;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
     }
 
     const current = existing[0];
@@ -277,13 +336,17 @@ async function updatePaymentMethod(req, res) {
         businessId,
       ]
     );
+    if (nextLocationIds) {
+      await syncEntityLocations(db, 'payment_method_locations', 'payment_method_id', businessId, id, nextLocationIds);
+    }
 
     const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [Number(id)], db);
 
     return res.status(200).json({
       success: true,
       message: 'Payment method updated successfully.',
-      payment_method: updatedRow[0],
+      payment_method: attachLocationsToPaymentMethod(updatedRow[0], locMap.get(Number(id)) || []),
     });
   } catch (error) {
     console.error('updatePaymentMethod error:', error);
@@ -315,6 +378,9 @@ async function togglePaymentMethod(req, res) {
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
     }
+    if (!(await authorizePaymentMethodAccess(id, req))) {
+      return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
+    }
 
     let nextState;
     if (is_enabled !== undefined) {
@@ -325,11 +391,12 @@ async function togglePaymentMethod(req, res) {
 
     await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ? AND business_id = ?', [nextState, id, businessId]);
     const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [Number(id)], db);
 
     return res.status(200).json({
       success: true,
       message: `Payment method ${nextState === 1 ? 'enabled' : 'disabled'} successfully.`,
-      payment_method: updatedRow[0],
+      payment_method: attachLocationsToPaymentMethod(updatedRow[0], locMap.get(Number(id)) || []),
     });
   } catch (error) {
     console.error('togglePaymentMethod error:', error);
@@ -360,6 +427,9 @@ async function deletePaymentMethod(req, res) {
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Payment method not found.' });
     }
+    if (!(await authorizePaymentMethodAccess(id, req))) {
+      return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
+    }
 
     if (isPermanentCashRow(existing[0])) {
       return res.status(403).json({
@@ -368,6 +438,7 @@ async function deletePaymentMethod(req, res) {
       });
     }
 
+    await db.execute('DELETE FROM payment_method_locations WHERE payment_method_id = ?', [id]);
     await db.execute('DELETE FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
 
     return res.status(200).json({

@@ -18,6 +18,7 @@ const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { buildOptionalLocationFilterSql } = require('../utils/locationValidator');
 
 // ── Resolve the reports output directory ────────────────────────────
 
@@ -60,9 +61,12 @@ async function updateProgress(jobId, progress, status) {
 
 // ── Run the aggregation queries ─────────────────────────────────────
 
-async function fetchReportData(startDate, endDate, businessId) {
+async function fetchReportData(startDate, endDate, businessId, locOpts = {}) {
   const startDateTime = `${startDate} 00:00:00`;
   const endDateTime = `${endDate} 23:59:59`;
+  const ordLoc = buildOptionalLocationFilterSql('location_id', locOpts);
+  const txLoc = buildOptionalLocationFilterSql('t.location_id', locOpts);
+  const oLoc = buildOptionalLocationFilterSql('o.location_id', locOpts);
 
   const combinedSource = `
     SELECT
@@ -72,7 +76,7 @@ async function fetchReportData(startDate, endDate, businessId) {
       refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
       grand_total, refunded_tax_amount, total_refunded_amount
     FROM orders
-    WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+    WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause}
       AND order_status NOT IN ('Pending', 'KitchenIn')
     UNION ALL
     SELECT
@@ -82,7 +86,7 @@ async function fetchReportData(startDate, endDate, businessId) {
       t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
       t.grand_total, t.refunded_tax_amount, t.total_refunded_amount
     FROM transactions t
-    WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
+    WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?${txLoc.clause}
       AND t.order_status IN ('Pending', 'KitchenIn')
       AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
   `;
@@ -114,7 +118,7 @@ async function fetchReportData(startDate, endDate, businessId) {
       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as net_sales,
       COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as total_revenue
     FROM (${combinedSource}) report_combined`,
-    [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+    [businessId, startDateTime, endDateTime, ...ordLoc.params, businessId, startDateTime, endDateTime, ...txLoc.params]
   );
 
   // 2–5 run in parallel
@@ -135,7 +139,7 @@ async function fetchReportData(startDate, endDate, businessId) {
                   COUNT(DISTINCT o.id) AS transaction_count,
                   COALESCE(SUM(op.amount), 0) AS total_amount
              FROM (
-               SELECT id FROM orders WHERE business_id = ? AND created_at >= ? AND created_at <= ? AND order_status = 'Completed'
+               SELECT id FROM orders WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause} AND order_status = 'Completed'
              ) o
              JOIN order_payments op ON op.order_id = o.id
             GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
@@ -148,14 +152,14 @@ async function fetchReportData(startDate, endDate, businessId) {
                   COALESCE(SUM(GREATEST(0, o.grand_total - COALESCE(o.total_refunded_amount, 0))), 0) AS total_amount
              FROM orders o
              LEFT JOIN order_payments op ON op.order_id = o.id
-            WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+            WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
               AND o.order_status = 'Completed'
               AND op.id IS NULL
             GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
          ) combined
         GROUP BY pm
         ORDER BY total_amount DESC`,
-      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]),
+      [businessId, startDateTime, endDateTime, ...ordLoc.params, businessId, startDateTime, endDateTime, ...oLoc.params]),
     db.execute(
       `SELECT
         COALESCE(order_type, 'QuickSale') as order_type,
@@ -163,7 +167,7 @@ async function fetchReportData(startDate, endDate, businessId) {
         COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
       FROM (${combinedSource}) ot_combined
       GROUP BY COALESCE(order_type, 'QuickSale')`,
-      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, ...ordLoc.params, businessId, startDateTime, endDateTime, ...txLoc.params]
     ),
     db.execute(
       `SELECT
@@ -172,13 +176,13 @@ async function fetchReportData(startDate, endDate, businessId) {
         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
-      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
         AND o.order_status = 'Completed'
       GROUP BY oi.product_name
       HAVING total_quantity > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, ...oLoc.params]
     ),
     db.execute(
       `SELECT
@@ -189,21 +193,21 @@ async function fetchReportData(startDate, endDate, businessId) {
       JOIN order_items oi ON o.id = oi.order_id
       LEFT JOIN products p ON oi.product_id = p.id
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
         AND o.order_status = 'Completed'
       GROUP BY COALESCE(c.name, 'General')
       HAVING total_sales > 0
       ORDER BY total_sales DESC
       LIMIT 5`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, ...oLoc.params]
     ),
     db.execute(
       `SELECT COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as total_units_sold
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
-      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+      WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
         AND o.order_status = 'Completed'`,
-      [businessId, startDateTime, endDateTime]
+      [businessId, startDateTime, endDateTime, ...oLoc.params]
     ),
   ]);
 
@@ -280,7 +284,7 @@ function drawSectionHeader(doc, title, margin, width) {
   doc.x = margin;
 }
 
-function generatePdf(filePath, data, startDate, endDate) {
+function generatePdf(filePath, data, startDate, endDate, locationName = null) {
   return new Promise((resolve, reject) => {
     const margin = 50;
     const doc = new PDFDocument({ size: 'A4', margin });
@@ -300,7 +304,7 @@ function generatePdf(filePath, data, startDate, endDate) {
       .text('Analytics Report', margin, doc.y, { width: pageWidth, align: 'center' });
     doc.moveDown(0.2);
     doc.fontSize(9.5).fillColor('#6b7280')
-      .text(`Period: ${startDate} to ${endDate}`, margin, doc.y, { width: pageWidth, align: 'center' });
+      .text(`Period: ${startDate} to ${endDate}${locationName ? `  |  Location: ${locationName}` : ''}`, margin, doc.y, { width: pageWidth, align: 'center' });
     doc.text(`Generated: ${generatedAt}`, margin, doc.y, { width: pageWidth, align: 'center' });
     doc.moveDown(0.4);
 
@@ -518,16 +522,19 @@ function generateAnalyticsReportFileName(startDate, endDate, now = new Date()) {
 
 // ── Main worker entry point ─────────────────────────────────────────
 
-async function processReportJob(jobId, startDate, endDate, businessId = null) {
+async function processReportJob(jobId, startDate, endDate, businessId = null, locOpts = {}) {
   if (!businessId) {
-    const [jobRows] = await db.execute('SELECT business_id FROM report_jobs WHERE job_id = ?', [jobId]);
-    if (jobRows.length > 0) businessId = jobRows[0].business_id;
+    const [jobRows] = await db.execute('SELECT business_id, location_id FROM report_jobs WHERE job_id = ?', [jobId]);
+    if (jobRows.length > 0) {
+      businessId = jobRows[0].business_id;
+      if (!locOpts.locationId && jobRows[0].location_id) locOpts.locationId = jobRows[0].location_id;
+    }
   }
   try {
     await updateProgress(jobId, 10, 'PROCESSING');
 
     // 1. Fetch aggregated data
-    const data = await fetchReportData(startDate, endDate, businessId);
+    const data = await fetchReportData(startDate, endDate, businessId, locOpts);
     await updateProgress(jobId, 50, 'PROCESSING');
 
     // 2. Resolve output directory
@@ -536,7 +543,7 @@ async function processReportJob(jobId, startDate, endDate, businessId = null) {
     const filePath = path.join(reportsDir, fileName);
 
     // 3. Generate PDF
-    await generatePdf(filePath, data, startDate, endDate);
+    await generatePdf(filePath, data, startDate, endDate, locOpts.locationName || null);
     await updateProgress(jobId, 90, 'PROCESSING');
 
     // 4. Mark complete

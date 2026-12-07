@@ -31,14 +31,30 @@ const {
 } = require('../utils/customerSettingsHelper');
 const { disconnectTableSockets } = require('../socket');
 const { isCommissionEnabledInDb } = require('../services/commissionService');
+const {
+  resolveWriteLocationIds,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+async function resolveReadLocationId(req, businessId) {
+  if (req.locationScope === 'single' && req.locationId) {
+    return Number(req.locationId);
+  }
+  const defLoc = await getDefaultLocationForBusiness(businessId, db);
+  return defLoc ? Number(defLoc.id) : null;
+}
 
 // GET /api/settings
 async function getSettings(req, res) {
   try {
     const businessId = req.businessId;
+    const locationId = await resolveReadLocationId(req, businessId);
+    if (!locationId) {
+      return res.status(400).json({ success: false, message: 'No business location found.' });
+    }
     const [rows] = await db.execute(
-      'SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ?',
-      [businessId]
+      'SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ? AND location_id = ?',
+      [businessId, locationId]
     );
 
     const settingsObj = {};
@@ -57,11 +73,11 @@ async function getSettings(req, res) {
     const customerCfg = applyCustomerSettingsDefaults(settingsObj);
 
     const [bizTaxCfg, taxes, taxGroups, pointsCfg, salesCommissionEnabled] = await Promise.all([
-      getBusinessTaxConfig(db, businessId),
-      fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
-      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
-      getBusinessPointsConfig(db, businessId),
-      isCommissionEnabledInDb(db, businessId).catch(() => false),
+      getBusinessTaxConfig(db, businessId, { locationId }),
+      fetchTaxesForBusiness(db, businessId, { activeOnly: true, locationId }),
+      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true, locationId }),
+      getBusinessPointsConfig(db, businessId, locationId),
+      isCommissionEnabledInDb(db, businessId, locationId).catch(() => false),
     ]);
 
     settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
@@ -71,6 +87,7 @@ async function getSettings(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: locationId,
       tax_percentage: bizTaxCfg.fallbackTaxPercentage,
       active_tax_group_id: bizTaxCfg.activeTaxGroupId,
       active_tax_group: bizTaxCfg.activeTaxGroup,
@@ -100,31 +117,31 @@ async function getSettings(req, res) {
   }
 }
 
-async function upsertSettingRow(businessId, settingKey, settingValue) {
+async function upsertSettingRow(businessId, locationId, settingKey, settingValue) {
   await db.execute(
-    `INSERT INTO settings (setting_key, setting_value, business_id) 
-     VALUES (?, ?, ?) 
+    `INSERT INTO settings (setting_key, setting_value, business_id, location_id) 
+     VALUES (?, ?, ?, ?) 
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-    [settingKey, settingValue, businessId]
+    [settingKey, settingValue, businessId, locationId]
   );
 }
 
-async function saveStandardSetting(businessId, keyStr, rawVal) {
+async function saveStandardSetting(businessId, locationId, keyStr, rawVal) {
   const defaultBool = CUSTOMER_SETTING_DEFAULTS[keyStr] ?? false;
   const valStr = isCustomerBooleanSettingKey(keyStr)
     ? formatBooleanSetting(rawVal, keyStr === PHONE_ONLY_KEY ? true : defaultBool)
     : String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
 
-  await upsertSettingRow(businessId, keyStr, valStr);
+  await upsertSettingRow(businessId, locationId, keyStr, valStr);
 
   if (keyStr === REGISTER_WITH_PASSWORD_KEY) {
     const isPass = parseBooleanSetting(valStr, false);
-    await upsertSettingRow(businessId, PHONE_ONLY_KEY, isPass ? 'false' : 'true');
+    await upsertSettingRow(businessId, locationId, PHONE_ONLY_KEY, isPass ? 'false' : 'true');
   } else if (keyStr === PHONE_ONLY_KEY) {
     const isPhoneOnly = parseBooleanSetting(valStr, true);
-    await upsertSettingRow(businessId, REGISTER_WITH_PASSWORD_KEY, isPhoneOnly ? 'false' : 'true');
+    await upsertSettingRow(businessId, locationId, REGISTER_WITH_PASSWORD_KEY, isPhoneOnly ? 'false' : 'true');
   } else if (keyStr === ENABLE_DELIVERY_MODULE_KEY && !parseBooleanSetting(valStr, false)) {
-    disconnectTableSockets(businessId);
+    disconnectTableSockets(businessId, locationId);
   }
 
   return valStr;
@@ -134,6 +151,14 @@ async function saveStandardSetting(businessId, keyStr, rawVal) {
 async function updateSetting(req, res) {
   try {
     const businessId = req.businessId;
+    const locCheck = await resolveWriteLocationIds(req, { multi: false, requireActive: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const locationId = locCheck.locationIds[0];
     const {
       setting_key,
       setting_value,
@@ -199,7 +224,7 @@ async function updateSetting(req, res) {
 
       let savedPointsCfg = null;
       if (hasPointsPatch) {
-        savedPointsCfg = await saveBusinessPointsConfig(db, businessId, pointsPatch);
+        savedPointsCfg = await saveBusinessPointsConfig(db, businessId, pointsPatch, locationId);
         mergedSettings[POINTS_VALUE_KEY] = String(savedPointsCfg.points_value);
         mergedSettings[POINTS_MIN_ORDER_AMOUNT_KEY] = savedPointsCfg.points_min_order_amount.toFixed(2);
         mergedSettings[POINTS_REDEEM_AMOUNT_KEY] = savedPointsCfg.points_redeem_amount.toFixed(2);
@@ -207,9 +232,9 @@ async function updateSetting(req, res) {
 
       for (const keyTrimmed of otherKeys) {
         if (keyTrimmed === QR_ORDER_TYPE_KEY) {
-          await saveBusinessQrOrderType(businessId, mergedSettings[keyTrimmed]);
+          await saveBusinessQrOrderType(businessId, mergedSettings[keyTrimmed], locationId);
         } else if (keyTrimmed === ACTIVE_TAX_GROUP_KEY) {
-          await setBusinessActiveTaxGroup(db, businessId, mergedSettings[keyTrimmed]);
+          await setBusinessActiveTaxGroup(db, businessId, mergedSettings[keyTrimmed], locationId);
         } else {
           // If both register_with_password and phone_only are in the batch, skip phone_only
           // here so register_with_password stays authoritative and syncs phone_only deterministically.
@@ -219,7 +244,7 @@ async function updateSetting(req, res) {
           ) {
             continue;
           }
-          const savedVal = await saveStandardSetting(businessId, keyTrimmed, mergedSettings[keyTrimmed]);
+          const savedVal = await saveStandardSetting(businessId, locationId, keyTrimmed, mergedSettings[keyTrimmed]);
           mergedSettings[keyTrimmed] = savedVal;
           if (keyTrimmed === REGISTER_WITH_PASSWORD_KEY) {
             mergedSettings[PHONE_ONLY_KEY] = parseBooleanSetting(savedVal, false) ? 'false' : 'true';
@@ -232,6 +257,7 @@ async function updateSetting(req, res) {
       return res.status(200).json({
         success: true,
         business_id: businessId,
+        location_id: locationId,
         message: 'Settings saved successfully.',
         ...(savedPointsCfg
           ? {
@@ -262,10 +288,11 @@ async function updateSetting(req, res) {
     ) {
       const savedPts = await saveBusinessPointsConfig(db, businessId, {
         [keyStr]: setting_value,
-      });
+      }, locationId);
       return res.status(200).json({
         success: true,
         business_id: businessId,
+        location_id: locationId,
         message: 'Setting saved successfully.',
         key: keyStr,
         value: String(savedPts[keyStr]),
@@ -277,10 +304,11 @@ async function updateSetting(req, res) {
     }
 
     if (keyStr === QR_ORDER_TYPE_KEY) {
-      const savedOt = await saveBusinessQrOrderType(businessId, valStr);
+      const savedOt = await saveBusinessQrOrderType(businessId, valStr, locationId);
       return res.status(200).json({
         success: true,
         business_id: businessId,
+        location_id: locationId,
         message: 'Setting saved successfully.',
         key: keyStr,
         value: String(savedOt),
@@ -289,10 +317,11 @@ async function updateSetting(req, res) {
     }
 
     if (keyStr === ACTIVE_TAX_GROUP_KEY) {
-      const savedGroupId = await setBusinessActiveTaxGroup(db, businessId, valStr);
+      const savedGroupId = await setBusinessActiveTaxGroup(db, businessId, valStr, locationId);
       return res.status(200).json({
         success: true,
         business_id: businessId,
+        location_id: locationId,
         message: 'Setting saved successfully.',
         key: keyStr,
         value: savedGroupId ? String(savedGroupId) : '',
@@ -300,11 +329,12 @@ async function updateSetting(req, res) {
       });
     }
 
-    const savedVal = await saveStandardSetting(businessId, keyStr, setting_value);
+    const savedVal = await saveStandardSetting(businessId, locationId, keyStr, setting_value);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: locationId,
       message: 'Setting saved successfully.',
       key: keyStr,
       value: savedVal,
@@ -329,7 +359,28 @@ async function updateSetting(req, res) {
 // for local POS storage (SharedPreferences).
 async function syncSettings(req, res) {
   try {
-    const businessId = req.businessId;
+    const businessId = req.businessId || req.user?.business_id || req.query?.business_id;
+    const rawTermId = req.query?.terminal_id || req.headers?.['x-terminal-id'];
+    let locationId = await resolveReadLocationId(req, businessId);
+    if (rawTermId && !req.headers?.['x-location-id'] && !req.query?.location_id) {
+      const [tRows] = await db.execute(
+        'SELECT location_id FROM terminals WHERE id = ? AND business_id = ? LIMIT 1',
+        [parseInt(rawTermId, 10) || 0, businessId]
+      );
+      if (tRows.length > 0 && tRows[0].location_id) {
+        locationId = Number(tRows[0].location_id);
+      }
+    }
+    if (!locationId) {
+      return res.status(400).json({ success: false, message: 'No business location found.' });
+    }
+    const [locMetaRows] = await db.execute(
+      'SELECT is_default FROM locations WHERE id = ? AND business_id = ? LIMIT 1',
+      [locationId, businessId]
+    );
+    const isDefaultLoc = Boolean(locMetaRows[0]?.is_default);
+    const floorLocCond = isDefaultLoc ? '(f.location_id = ? OR f.location_id = 0 OR f.location_id IS NULL)' : 'f.location_id = ?';
+    const tableLocCond = isDefaultLoc ? '(t.location_id = ? OR t.location_id = 0 OR t.location_id IS NULL)' : 't.location_id = ?';
     const [
       [settingRows],
       [floors],
@@ -337,15 +388,18 @@ async function syncSettings(req, res) {
       [paymentMethods],
       [lanPrinters],
     ] = await Promise.all([
-      db.execute('SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ?', [businessId]),
+      db.execute(
+        'SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ? AND location_id = ?',
+        [businessId, locationId]
+      ),
       db.execute(
         `SELECT f.*, COUNT(t.id) AS table_count
            FROM floors f
-           LEFT JOIN tables t ON f.id = t.floor_id AND t.business_id = f.business_id
-          WHERE f.business_id = ?
+           LEFT JOIN tables t ON f.id = t.floor_id AND t.business_id = f.business_id AND (${tableLocCond} OR t.location_id = f.location_id)
+          WHERE f.business_id = ? AND ${floorLocCond}
           GROUP BY f.id
           ORDER BY f.id ASC`,
-        [businessId]
+        [locationId, businessId, locationId]
       ),
       db.execute(
         `SELECT t.*, f.name AS floor_name,
@@ -354,17 +408,22 @@ async function syncSettings(req, res) {
                 (SELECT o.order_number FROM transactions o WHERE o.table_id = t.id AND o.business_id = t.business_id AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn') ORDER BY o.id DESC LIMIT 1) AS active_order_number
            FROM tables t
            JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
-          WHERE t.business_id = ?
+          WHERE t.business_id = ? AND ${tableLocCond}
           ORDER BY t.id ASC`,
-        [businessId]
+        [businessId, locationId]
       ),
       db.execute(
-        'SELECT * FROM payment_methods WHERE business_id = ? ORDER BY display_order ASC, id ASC',
-        [businessId]
+        `SELECT pm.*
+           FROM payment_methods pm
+          WHERE pm.business_id = ?
+            AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?)
+                 OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))
+          ORDER BY pm.display_order ASC, pm.id ASC`,
+        [businessId, locationId]
       ),
       db.execute(
-        "SELECT * FROM printers WHERE business_id = ? AND connection_type = 'lan' ORDER BY is_default DESC, printer_name ASC",
-        [businessId]
+        "SELECT * FROM printers WHERE business_id = ? AND location_id = ? AND connection_type = 'lan' ORDER BY is_default DESC, printer_name ASC",
+        [businessId, locationId]
       ),
     ]);
 
@@ -385,11 +444,11 @@ async function syncSettings(req, res) {
     const taxPercentage = Number.isFinite(parsedTax) ? parsedTax : 5.0;
 
     const [taxes, taxGroups, bizTaxCfg, pointsCfg, salesCommissionEnabled] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId, { activeOnly: true }),
-      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true }),
-      getBusinessTaxConfig(db, businessId),
-      getBusinessPointsConfig(db, businessId),
-      isCommissionEnabledInDb(db, businessId).catch(() => false),
+      fetchTaxesForBusiness(db, businessId, { activeOnly: true, locationId }),
+      fetchTaxGroupsForBusiness(db, businessId, { activeOnly: true, locationId }),
+      getBusinessTaxConfig(db, businessId, { locationId }),
+      getBusinessPointsConfig(db, businessId, locationId),
+      isCommissionEnabledInDb(db, businessId, locationId).catch(() => false),
     ]);
 
     settingsObj[POINTS_VALUE_KEY] = String(pointsCfg.points_value);
@@ -421,6 +480,7 @@ async function syncSettings(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: locationId,
       synced_at: new Date().toISOString(),
       settings: settingsObj,
       tax_percentage: bizTaxCfg.fallbackTaxPercentage,
@@ -463,10 +523,12 @@ async function syncSettings(req, res) {
 async function getTaxSettings(req, res) {
   try {
     const businessId = req.businessId;
-    const [rows] = await db.execute(
-      "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' AND business_id = ? LIMIT 1",
-      [businessId]
-    );
+    const locationId = await resolveReadLocationId(req, businessId);
+    const sql = locationId
+      ? "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' AND business_id = ? AND location_id = ? LIMIT 1"
+      : "SELECT setting_value FROM settings WHERE setting_key = 'tax_percentage' AND business_id = ? LIMIT 1";
+    const params = locationId ? [businessId, locationId] : [businessId];
+    const [rows] = await db.execute(sql, params);
 
     const taxPercentage = rows.length > 0 && rows[0].setting_value !== null
       ? parseFloat(rows[0].setting_value) || 5.0
@@ -475,6 +537,7 @@ async function getTaxSettings(req, res) {
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: locationId,
       tax_percentage: taxPercentage,
     });
   } catch (error) {

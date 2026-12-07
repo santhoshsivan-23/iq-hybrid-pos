@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Terminal Management page.
  *
  * The full terminal list is fetched once and kept in memory; searching and the
@@ -19,6 +19,7 @@
 
   var terminals = [];
   var editingId = null;
+  var locationPicker = null;
 
   var tableHost = document.getElementById('table-host');
   var searchInput = document.getElementById('search');
@@ -46,7 +47,7 @@
 
     document.getElementById('stat-total').textContent = terminals.length;
     document.getElementById('stat-active').textContent = active.length;
-    document.getElementById('stat-primary').textContent = primary.length ? '1' : '0';
+    document.getElementById('stat-primary').textContent = primary.length;
     document.getElementById('stat-sub').textContent = terminals.length - primary.length;
   }
 
@@ -60,6 +61,7 @@
           '<div class="cell-sub">Added by ' +
             escapeHtml(terminal.created_by_username || 'unknown') + '</div>' +
         '</td>' +
+        '<td>' + Portal.renderLocationBadges(terminal, 1) + '</td>' +
         '<td><span class="code-chip">' + escapeHtml(terminal.terminal_code) + '</span></td>' +
         '<td>' + typeBadge(terminal.terminal_type) + '</td>' +
         '<td>' + statusBadge(terminal.status) + '</td>' +
@@ -109,7 +111,7 @@
     tableHost.innerHTML =
       '<div class="table-wrap"><table>' +
         '<thead><tr>' +
-          '<th>Terminal</th><th>Code</th><th>Type</th>' +
+          '<th>Terminal</th><th>Location</th><th>Code</th><th>Type</th>' +
           '<th>Status</th><th>Created</th><th class="actions-col">Actions</th>' +
         '</tr></thead>' +
         '<tbody>' + visible.map(renderRow).join('') + '</tbody>' +
@@ -149,19 +151,38 @@
     modalAlert.className = 'alert alert-error show';
   }
 
+  function mountLocationPicker(selectedId) {
+    locationPicker = Portal.LocationPicker.mount('terminal-location-picker', {
+      mode: 'single',
+      selectedId: selectedId || Portal.Location.resolveForWrite(),
+      label: 'Business Location *',
+      hint: 'Assign this terminal to one location. Only 1 Primary terminal is allowed per location.',
+      onChange: function () {
+        updateTypeHint();
+      },
+    });
+  }
+
   /**
-   * Warn before the server has to. A business may hold only one Primary
-   * terminal, so picking Primary while another already exists is a guaranteed
-   * rejection — saying so in the form beats a 409 after the save.
+   * Warn before the server has to. A location may hold only one Primary
+   * terminal, so picking Primary while another already exists in that location
+   * is a guaranteed rejection — saying so in the form beats a 409 after save.
    */
   function updateTypeHint() {
+    var pickedLocId = locationPicker
+      ? locationPicker.getSelectedId()
+      : Portal.Location.resolveForWrite();
     var otherPrimary = terminals.some(function (terminal) {
-      return terminal.terminal_type === 'Primary' && terminal.id !== editingId;
+      return (
+        terminal.terminal_type === 'Primary' &&
+        terminal.id !== editingId &&
+        (!pickedLocId || Number(terminal.location_id) === Number(pickedLocId))
+      );
     });
 
     if (typeSelect.value === 'Primary' && otherPrimary) {
       typeHint.innerHTML =
-        '<span style="color:#b91c1c">A Primary terminal already exists. ' +
+        '<span style="color:#b91c1c">A Primary terminal already exists for this location. ' +
         'Change or remove it before assigning another.</span>';
     } else if (typeSelect.value === 'Primary') {
       typeHint.textContent =
@@ -180,6 +201,7 @@
     document.getElementById('terminal_code').value = '';
     typeSelect.value = 'Sub';
     document.getElementById('terminal_status').value = 'Active';
+    mountLocationPicker(Portal.Location.resolveForWrite());
     updateTypeHint();
     Portal.openModal('terminal-modal');
     document.getElementById('terminal_name').focus();
@@ -193,6 +215,7 @@
     document.getElementById('terminal_code').value = terminal.terminal_code;
     typeSelect.value = terminal.terminal_type;
     document.getElementById('terminal_status').value = terminal.status;
+    mountLocationPicker(terminal.location_id || Portal.Location.resolveForWrite());
     updateTypeHint();
     Portal.openModal('terminal-modal');
     document.getElementById('terminal_name').focus();
@@ -202,7 +225,13 @@
     event.preventDefault();
     clearModalAlert();
 
+    var locCheck = locationPicker
+      ? locationPicker.validate()
+      : { valid: true, locationId: Portal.Location.resolveForWrite() };
+    if (!locCheck.valid) return showModalError(locCheck.message);
+
     var body = {
+      location_id: locCheck.locationId,
       terminal_name: document.getElementById('terminal_name').value.trim(),
       terminal_code: document.getElementById('terminal_code').value.trim(),
       terminal_type: typeSelect.value,
@@ -215,9 +244,10 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
+    var reqOpts = { locationId: locCheck.locationId };
     var call = editingId
-      ? Api.put('/api/terminals/' + editingId, body)
-      : Api.post('/api/terminals', body);
+      ? Api.put('/api/terminals/' + editingId, body, reqOpts)
+      : Api.post('/api/terminals', body, reqOpts);
 
     call
       .then(function (payload) {
@@ -251,7 +281,11 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.patch('/api/terminals/' + terminal.id + '/status', { status: next })
+      Api.patch(
+        '/api/terminals/' + terminal.id + '/status',
+        { status: next },
+        terminal.location_id ? { locationId: terminal.location_id } : undefined
+      )
         .then(function (payload) {
           toast(payload.message);
           return load();
@@ -273,7 +307,10 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.del('/api/terminals/' + terminal.id)
+      Api.del(
+        '/api/terminals/' + terminal.id,
+        terminal.location_id ? { locationId: terminal.location_id } : undefined
+      )
         .then(function (payload) {
           toast(payload.message);
           return load();
@@ -313,6 +350,7 @@
   typeSelect.addEventListener('change', updateTypeHint);
   searchInput.addEventListener('input', renderTable);
   Portal.bindModalDismiss('terminal-modal');
+  window.addEventListener('portal:location-change', load);
 
-  load();
+  Portal.Location.ready().then(load);
 })();

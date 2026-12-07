@@ -5,6 +5,15 @@ const {
   isSalesCommissionModuleEnabled,
   deactivateSalesCommissionConfig,
 } = require('../services/commissionService');
+const {
+  resolveWriteLocationIds,
+  buildLocationFilterSql,
+  buildJunctionLocationFilterSql,
+  hydrateLocationsMap,
+  syncEntityLocations,
+  getEntityLocationIds,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
 
 const round2 = (n) =>
   Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -48,6 +57,55 @@ function parseUniqueIntIds(arr) {
   return out;
 }
 
+async function resolveSingleConfigLocationId(req, businessId) {
+  if (req && req.locationScope === 'single' && req.locationId) {
+    return Number(req.locationId);
+  }
+  const def = await getDefaultLocationForBusiness(businessId, db);
+  return def ? Number(def.id) : null;
+}
+
+async function authorizeCommissionGroup(groupId, businessId, req, runner = db) {
+  const [rows] = await runner.execute(
+    `SELECT id, target_type
+       FROM commission_groups
+      WHERE id = ? AND business_id = ? AND is_deleted = 0
+      FOR UPDATE`,
+    [groupId, businessId]
+  );
+  if (rows.length === 0) {
+    return { found: false, authorized: false, row: null, assignedLocIds: [] };
+  }
+  const row = rows[0];
+  const assignedLocIds = await getEntityLocationIds(
+    runner,
+    'commission_group_locations',
+    'commission_group_id',
+    row.id
+  );
+  if (!req || !req.locationScope) {
+    return { found: true, authorized: true, row, assignedLocIds };
+  }
+  if (assignedLocIds.length === 0) {
+    return { found: true, authorized: req.user?.role !== 'Staff', row, assignedLocIds };
+  }
+  if (req.locationScope === 'all') {
+    const allowed = Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : [];
+    return {
+      found: true,
+      authorized: assignedLocIds.some((lid) => allowed.includes(lid)),
+      row,
+      assignedLocIds,
+    };
+  }
+  return {
+    found: true,
+    authorized: assignedLocIds.includes(Number(req.locationId)),
+    row,
+    assignedLocIds,
+  };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Business-Level Sales Commission Configuration
 // ─────────────────────────────────────────────────────────────────────────────
@@ -55,17 +113,28 @@ function parseUniqueIntIds(arr) {
 async function getConfig(req, res) {
   try {
     const businessId = req.businessId;
-    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId);
-    const [rows] = await db.execute(
-      `SELECT id, business_id, is_commission_enabled, commission_type, minimum_order_amount,
-              fixed_commission_amount, commission_percentage, status, updated_at
-         FROM sales_commission_configs
-        WHERE business_id = ? LIMIT 1`,
-      [businessId]
-    );
+    const targetLocationId = await resolveSingleConfigLocationId(req, businessId);
+    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId, targetLocationId);
+
+    const [rows] = targetLocationId
+      ? await db.execute(
+          `SELECT id, business_id, location_id, is_commission_enabled, commission_type, minimum_order_amount,
+                  fixed_commission_amount, commission_percentage, status, updated_at
+             FROM sales_commission_configs
+            WHERE business_id = ? AND location_id = ? LIMIT 1`,
+          [businessId, targetLocationId]
+        )
+      : await db.execute(
+          `SELECT id, business_id, location_id, is_commission_enabled, commission_type, minimum_order_amount,
+                  fixed_commission_amount, commission_percentage, status, updated_at
+             FROM sales_commission_configs
+            WHERE business_id = ? LIMIT 1`,
+          [businessId]
+        );
 
     const cfg = rows[0] || {
       business_id: businessId,
+      location_id: targetLocationId,
       is_commission_enabled: 0,
       commission_type: 'None',
       minimum_order_amount: 0,
@@ -77,7 +146,7 @@ async function getConfig(req, res) {
 
     let enabled = Number(cfg.is_commission_enabled) === 1;
     if (!moduleEnabled && enabled) {
-      await deactivateSalesCommissionConfig(db, businessId);
+      await deactivateSalesCommissionConfig(db, businessId, targetLocationId);
       enabled = false;
     }
     if (!moduleEnabled) {
@@ -88,6 +157,7 @@ async function getConfig(req, res) {
       success: true,
       config: {
         business_id: businessId,
+        location_id: cfg.location_id != null ? Number(cfg.location_id) : targetLocationId,
         module_enabled: moduleEnabled,
         is_commission_enabled: enabled,
         sales_commission_enabled: enabled,
@@ -108,6 +178,15 @@ async function getConfig(req, res) {
 async function upsertConfig(req, res) {
   try {
     const businessId = req.businessId;
+    const locCheck = await resolveWriteLocationIds(req, { multi: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const targetLocationId = locCheck.locationIds[0];
+
     const body = req.body || {};
     const parsedFlag = parseCommissionEnabledFlag(
       body.is_commission_enabled ?? body.sales_commission_enabled
@@ -117,8 +196,8 @@ async function upsertConfig(req, res) {
       `SELECT is_commission_enabled, commission_type, minimum_order_amount,
               fixed_commission_amount, commission_percentage, status
          FROM sales_commission_configs
-        WHERE business_id = ? LIMIT 1`,
-      [businessId]
+        WHERE business_id = ? AND location_id = ? LIMIT 1`,
+      [businessId, targetLocationId]
     );
     const existing = existingRows[0] || null;
 
@@ -138,9 +217,9 @@ async function upsertConfig(req, res) {
             ? Number(existing.is_commission_enabled) === 1 ? 1 : 0
             : (incomingType !== 'None' && incomingStatus === 'Active' ? 1 : 0));
 
-    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId);
+    const moduleEnabled = await isSalesCommissionModuleEnabled(db, businessId, targetLocationId);
     if (!moduleEnabled && nextEnabled === 1) {
-      await deactivateSalesCommissionConfig(db, businessId);
+      await deactivateSalesCommissionConfig(db, businessId, targetLocationId);
       return res.status(403).json({
         success: false,
         message: 'Sales Commission Module is disabled. Enable it in Super Admin / Business Details before enabling Business Sales Commission.',
@@ -158,11 +237,11 @@ async function upsertConfig(req, res) {
 
       await db.execute(
         `INSERT INTO sales_commission_configs
-           (business_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
-         VALUES (?, 0, ?, ?, ?, ?, ?)
+           (business_id, location_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
+         VALUES (?, ?, 0, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            is_commission_enabled = 0`,
-        [businessId, keepType, keepMin, keepFixed, keepPct, keepStatus]
+        [businessId, targetLocationId, keepType, keepMin, keepFixed, keepPct, keepStatus]
       );
       return getConfig(req, res);
     }
@@ -220,8 +299,8 @@ async function upsertConfig(req, res) {
 
     await db.execute(
       `INSERT INTO sales_commission_configs
-         (business_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+         (business_id, location_id, is_commission_enabled, commission_type, minimum_order_amount, fixed_commission_amount, commission_percentage, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          is_commission_enabled = VALUES(is_commission_enabled),
          commission_type = VALUES(commission_type),
@@ -231,6 +310,7 @@ async function upsertConfig(req, res) {
          status = VALUES(status)`,
       [
         businessId,
+        targetLocationId,
         nextEnabled,
         commission_type,
         round2(minAmt),
@@ -251,20 +331,29 @@ async function upsertConfig(req, res) {
 // 2. Commission Group Management (Product & Category Groups)
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
+async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { req = null } = {}) {
   let sql = `
-    SELECT id, business_id, name, target_type, commission_type,
-           minimum_units, minimum_order_amount, commission_value, status, created_at, updated_at
-      FROM commission_groups
-     WHERE business_id = ? AND is_deleted = 0`;
+    SELECT cg.id, cg.business_id, cg.name, cg.target_type, cg.commission_type,
+           cg.minimum_units, cg.minimum_order_amount, cg.commission_value, cg.status, cg.created_at, cg.updated_at
+      FROM commission_groups cg
+     WHERE cg.business_id = ? AND cg.is_deleted = 0`;
   const params = [businessId];
 
   if (Array.isArray(groupIds) && groupIds.length > 0) {
     const placeholders = groupIds.map(() => '?').join(', ');
-    sql += ` AND id IN (${placeholders})`;
+    sql += ` AND cg.id IN (${placeholders})`;
     params.push(...groupIds);
+  } else if (req && req.locationScope) {
+    const locFilter = buildJunctionLocationFilterSql(
+      'commission_group_locations',
+      'commission_group_id',
+      'cg',
+      req
+    );
+    sql += ` AND ${locFilter.clause}`;
+    params.push(...locFilter.params);
   }
-  sql += ' ORDER BY id DESC';
+  sql += ' ORDER BY cg.id DESC';
 
   const [groups] = await runner.execute(sql, params);
   if (groups.length === 0) return [];
@@ -289,6 +378,8 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
       ORDER BY c.name ASC`,
     [businessId, ...ids]
   );
+
+  const locMap = await hydrateLocationsMap('commission_group_locations', 'commission_group_id', ids, runner);
 
   const prodByGroup = new Map();
   for (const row of prodMaps) {
@@ -317,9 +408,13 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
   return groups.map((g) => {
     const prods = prodByGroup.get(g.id) || [];
     const cats = catByGroup.get(g.id) || [];
+    const locs = locMap.get(Number(g.id)) || [];
     return {
       id: Number(g.id),
       business_id: g.business_id,
+      location_id: locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
       name: g.name,
       target_type: g.target_type,
       commission_type: g.commission_type,
@@ -340,7 +435,7 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null) {
 
 async function verifyTargetAssignments(
   conn,
-  { businessId, targetType, targetIds, status, excludeGroupId = null }
+  { businessId, targetType, targetIds, status, excludeGroupId = null, locationIds = [] }
 ) {
   if (targetIds.length === 0) {
     return {
@@ -354,6 +449,16 @@ async function verifyTargetAssignments(
   }
 
   const ph = targetIds.map(() => '?').join(', ');
+  const cleanLocIds = Array.isArray(locationIds) ? locationIds.map(Number).filter((n) => n > 0) : [];
+  const locOverlapSql =
+    cleanLocIds.length > 0
+      ? ` AND EXISTS (
+            SELECT 1 FROM commission_group_locations cgl
+             WHERE cgl.commission_group_id = cg.id
+               AND cgl.location_id IN (${cleanLocIds.map(() => '?').join(', ')})
+          )`
+      : '';
+
   if (targetType === 'Product') {
     const [owned] = await conn.execute(
       `SELECT id FROM products WHERE business_id = ? AND id IN (${ph})`,
@@ -378,8 +483,8 @@ async function verifyTargetAssignments(
            AND cg.target_type = 'Product'
            AND cg.status = 'Active'
            AND cg.is_deleted = 0
-           AND cgp.product_id IN (${ph})`;
-      const conflictParams = [businessId, businessId, ...targetIds];
+           AND cgp.product_id IN (${ph})${locOverlapSql}`;
+      const conflictParams = [businessId, businessId, ...targetIds, ...cleanLocIds];
       if (excludeGroupId !== null) {
         conflictSql += ' AND cg.id <> ?';
         conflictParams.push(excludeGroupId);
@@ -389,7 +494,7 @@ async function verifyTargetAssignments(
         return {
           ok: false,
           statusCode: 409,
-          message: `Product "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}".`,
+          message: `Product "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}" in one of the selected locations.`,
         };
       }
     }
@@ -417,8 +522,8 @@ async function verifyTargetAssignments(
            AND cg.target_type = 'Category'
            AND cg.status = 'Active'
            AND cg.is_deleted = 0
-           AND cgc.category_id IN (${ph})`;
-      const conflictParams = [businessId, businessId, ...targetIds];
+           AND cgc.category_id IN (${ph})${locOverlapSql}`;
+      const conflictParams = [businessId, businessId, ...targetIds, ...cleanLocIds];
       if (excludeGroupId !== null) {
         conflictSql += ' AND cg.id <> ?';
         conflictParams.push(excludeGroupId);
@@ -428,7 +533,7 @@ async function verifyTargetAssignments(
         return {
           ok: false,
           statusCode: 409,
-          message: `Category "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}".`,
+          message: `Category "${conflicts[0].name}" is already assigned to active commission group "${conflicts[0].group_name}" in one of the selected locations.`,
         };
       }
     }
@@ -503,7 +608,7 @@ function validateGroupInput(body = {}) {
 
 async function listGroups(req, res) {
   try {
-    const groups = await hydrateGroupsForBusiness(db, req.businessId);
+    const groups = await hydrateGroupsForBusiness(db, req.businessId, null, { req });
     return res.status(200).json({ success: true, groups });
   } catch (error) {
     console.error('salesCommission.listGroups error:', error);
@@ -515,6 +620,16 @@ async function createGroup(req, res) {
   const conn = await db.getConnection();
   try {
     const businessId = req.businessId;
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      conn.release();
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
+
     const parsed = validateGroupInput(req.body);
     if (!parsed.ok) {
       conn.release();
@@ -530,6 +645,7 @@ async function createGroup(req, res) {
       targetType: v.target_type,
       targetIds,
       status: v.status,
+      locationIds: writeLocationIds,
     });
     if (!check.ok) {
       await conn.rollback();
@@ -553,6 +669,8 @@ async function createGroup(req, res) {
       ]
     );
     const groupId = insRes.insertId;
+
+    await syncEntityLocations(conn, 'commission_group_locations', 'commission_group_id', businessId, groupId, writeLocationIds);
 
     if (v.target_type === 'Product') {
       for (const pid of targetIds) {
@@ -607,17 +725,34 @@ async function updateGroup(req, res) {
     const v = parsed.value;
     const targetIds = v.target_type === 'Product' ? v.product_ids : v.category_ids;
 
+    let nextLocationIds = null;
+    if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
+
     await conn.beginTransaction();
 
-    const [existing] = await conn.execute(
-      `SELECT id FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
-      [groupId, businessId]
-    );
-    if (existing.length === 0) {
+    const access = await authorizeCommissionGroup(groupId, businessId, req, conn);
+    if (!access.found) {
       await conn.rollback();
       conn.release();
       return res.status(404).json({ success: false, message: 'Commission group not found.' });
     }
+    if (!access.authorized) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Commission group is not assigned to the selected location.',
+      });
+    }
+
+    const effectiveLocIds = nextLocationIds || access.assignedLocIds;
 
     const check = await verifyTargetAssignments(conn, {
       businessId,
@@ -625,6 +760,7 @@ async function updateGroup(req, res) {
       targetIds,
       status: v.status,
       excludeGroupId: groupId,
+      locationIds: effectiveLocIds,
     });
     if (!check.ok) {
       await conn.rollback();
@@ -649,6 +785,10 @@ async function updateGroup(req, res) {
         businessId,
       ]
     );
+
+    if (nextLocationIds) {
+      await syncEntityLocations(conn, 'commission_group_locations', 'commission_group_id', businessId, groupId, nextLocationIds);
+    }
 
     await conn.execute(
       `DELETE FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?`,
@@ -707,18 +847,23 @@ async function updateGroupStatus(req, res) {
     }
 
     await conn.beginTransaction();
-    const [rows] = await conn.execute(
-      `SELECT id, target_type FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
-      [groupId, businessId]
-    );
-    if (rows.length === 0) {
+    const access = await authorizeCommissionGroup(groupId, businessId, req, conn);
+    if (!access.found) {
       await conn.rollback();
       conn.release();
       return res.status(404).json({ success: false, message: 'Commission group not found.' });
     }
+    if (!access.authorized) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Commission group is not assigned to the selected location.',
+      });
+    }
 
     if (status === 'Active') {
-      const targetType = rows[0].target_type;
+      const targetType = access.row.target_type;
       const [mapped] = targetType === 'Product'
         ? await conn.execute(
             `SELECT product_id AS tid FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?`,
@@ -735,6 +880,7 @@ async function updateGroupStatus(req, res) {
         targetIds,
         status: 'Active',
         excludeGroupId: groupId,
+        locationIds: access.assignedLocIds,
       });
       if (!check.ok) {
         await conn.rollback();
@@ -775,14 +921,19 @@ async function deleteGroup(req, res) {
     }
 
     await conn.beginTransaction();
-    const [rows] = await conn.execute(
-      `SELECT id FROM commission_groups WHERE id = ? AND business_id = ? AND is_deleted = 0 FOR UPDATE`,
-      [groupId, businessId]
-    );
-    if (rows.length === 0) {
+    const access = await authorizeCommissionGroup(groupId, businessId, req, conn);
+    if (!access.found) {
       await conn.rollback();
       conn.release();
       return res.status(404).json({ success: false, message: 'Commission group not found.' });
+    }
+    if (!access.authorized) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Commission group is not assigned to the selected location.',
+      });
     }
 
     await conn.execute(
@@ -791,6 +942,10 @@ async function deleteGroup(req, res) {
     );
     await conn.execute(
       `DELETE FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?`,
+      [businessId, groupId]
+    );
+    await conn.execute(
+      `DELETE FROM commission_group_locations WHERE business_id = ? AND commission_group_id = ?`,
       [businessId, groupId]
     );
     await conn.execute(
@@ -821,20 +976,32 @@ async function getStaffCommissionSummary(req, res) {
     const businessId = req.businessId;
     const { start_date, end_date } = req.query;
     const { startBound, endBound } = parseDateBounds(start_date, end_date);
+    const singleLocId = await resolveSingleConfigLocationId(req, businessId);
 
-    const isCommissionEnabled = await isCommissionEnabledInDb(db, businessId).catch(() => false);
+    const isCommissionEnabled = await isCommissionEnabledInDb(db, businessId, singleLocId).catch(() => false);
+
+    let staffWhereLoc = '';
+    const staffParams = [businessId];
+    if (req.locationScope) {
+      const jf = buildJunctionLocationFilterSql('user_locations', 'user_id', 'u', req);
+      staffWhereLoc = ` AND (u.role = 'Admin' OR ${jf.clause})`;
+      staffParams.push(...jf.params);
+    }
 
     const [staffUsers] = await db.execute(
-      `SELECT id, username, role, status, sales_commission_percentage, commission_mode
-         FROM users
-        WHERE business_id = ?
-        ORDER BY role = 'Admin' DESC, username ASC`,
-      [businessId]
+      `SELECT u.id, u.username, u.role, u.status, u.sales_commission_percentage, u.commission_mode
+         FROM users u
+        WHERE u.business_id = ?${staffWhereLoc}
+        ORDER BY u.role = 'Admin' DESC, u.username ASC`,
+      staffParams
     );
 
     const groupsByUser = new Map();
     if (staffUsers.length > 0) {
       try {
+        const groupLocClause = req.locationScope
+          ? buildJunctionLocationFilterSql('commission_group_locations', 'commission_group_id', 'cg', req)
+          : { clause: '1 = 1', params: [] };
         const [ucgRows] = await db.execute(
           `SELECT ucg.user_id, cg.id, cg.name, cg.target_type, cg.commission_type,
                   cg.minimum_units, cg.minimum_order_amount, cg.commission_value
@@ -843,8 +1010,9 @@ async function getStaffCommissionSummary(req, res) {
             WHERE ucg.business_id = ?
               AND cg.business_id = ?
               AND cg.is_deleted = 0
+              AND ${groupLocClause.clause}
             ORDER BY cg.name ASC`,
-          [businessId, businessId]
+          [businessId, businessId, ...groupLocClause.params]
         );
         for (const r of ucgRows) {
           const uid = Number(r.user_id);
@@ -864,8 +1032,11 @@ async function getStaffCommissionSummary(req, res) {
       }
     }
 
-    const dateClauses = [];
-    const ledgerParams = [businessId];
+    const orderLocFilter = req.locationScope
+      ? buildLocationFilterSql('o.location_id', req)
+      : { clause: '1 = 1', params: [] };
+    const dateClauses = [orderLocFilter.clause];
+    const ledgerParams = [businessId, ...orderLocFilter.params];
     if (startBound) {
       dateClauses.push('o.created_at >= ?');
       ledgerParams.push(startBound);
@@ -985,16 +1156,34 @@ async function getStaffCommissionDetails(req, res) {
     }
 
     const staffMember = userRows[0];
+    if (req.locationScope && staffMember.role !== 'Admin') {
+      const assignedLocs = await getEntityLocationIds(db, 'user_locations', 'user_id', staffMember.id);
+      const allowed = Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : [];
+      const ok = req.locationScope === 'all'
+        ? (assignedLocs.length === 0 || assignedLocs.some((lid) => allowed.includes(lid)))
+        : (assignedLocs.length === 0 || assignedLocs.includes(Number(req.locationId)));
+      if (!ok) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Staff member is not assigned to the selected location.',
+        });
+      }
+    }
+
     let assignedGroups = [];
     try {
+      const groupLocClause = req.locationScope
+        ? buildJunctionLocationFilterSql('commission_group_locations', 'commission_group_id', 'cg', req)
+        : { clause: '1 = 1', params: [] };
       const [gRows] = await db.execute(
         `SELECT cg.id, cg.name, cg.target_type, cg.commission_type,
                 cg.minimum_units, cg.minimum_order_amount, cg.commission_value
            FROM user_commission_groups ucg
            INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
           WHERE ucg.business_id = ? AND ucg.user_id = ? AND cg.business_id = ? AND cg.is_deleted = 0
+            AND ${groupLocClause.clause}
           ORDER BY cg.name ASC`,
-        [businessId, userId, businessId]
+        [businessId, userId, businessId, ...groupLocClause.params]
       );
       assignedGroups = gRows.map((g) => ({
         id: Number(g.id),
@@ -1012,8 +1201,11 @@ async function getStaffCommissionDetails(req, res) {
     const { start_date, end_date } = req.query;
     const { startBound, endBound } = parseDateBounds(start_date, end_date);
 
-    const dateClauses = [];
-    const params = [businessId, userId];
+    const orderLocFilter = req.locationScope
+      ? buildLocationFilterSql('o.location_id', req)
+      : { clause: '1 = 1', params: [] };
+    const dateClauses = [orderLocFilter.clause];
+    const params = [businessId, userId, ...orderLocFilter.params];
     if (startBound) {
       dateClauses.push('o.created_at >= ?');
       params.push(startBound);

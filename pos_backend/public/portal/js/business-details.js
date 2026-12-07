@@ -250,4 +250,8 @@
   }
 
   loadDetails();
+
+  window.addEventListener('portal:location-change', function () {
+    loadDetails();
+  });
 })();

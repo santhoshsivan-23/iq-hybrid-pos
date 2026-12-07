@@ -37,10 +37,10 @@ function normalizeChangeType(value) {
  * up the terminal record in `terminals`.
  */
 async function resolveBusinessIdForTerminal(terminalId, explicitBusinessId, runner = db) {
+  const tid = parseTerminalId(terminalId);
   if (explicitBusinessId && String(explicitBusinessId).trim() !== '') {
     return String(explicitBusinessId).trim();
   }
-  const tid = parseTerminalId(terminalId);
   if (tid) {
     try {
       const [rows] = await runner.execute(
@@ -54,13 +54,31 @@ async function resolveBusinessIdForTerminal(terminalId, explicitBusinessId, runn
   }
   try {
     const [bizRows] = await runner.execute(
-      "SELECT business_id FROM terminals WHERE (status = 'Active' OR status IS NULL) AND business_id IS NOT NULL AND TRIM(business_id) != '' LIMIT 1"
+      "SELECT business_id FROM terminals WHERE (status = 'Active' OR status IS NULL) AND business_id IS NOT NULL AND TRIM(business_id) <> '' LIMIT 1"
     );
     if (bizRows.length > 0 && bizRows[0].business_id) {
       return String(bizRows[0].business_id).trim();
     }
   } catch (_) {}
   return null;
+}
+
+async function resolveLocationIdsForSyncEntity(entityType, entityId, runner = db) {
+  const mapDef =
+    entityType === 'modifier'
+      ? { table: 'modifier_locations', col: 'modifier_id' }
+      : entityType === 'modifier_set'
+        ? { table: 'modifier_set_locations', col: 'modifier_set_id' }
+        : { table: 'product_locations', col: 'product_id' };
+  try {
+    const [rows] = await runner.execute(
+      `SELECT location_id FROM \`${mapDef.table}\` WHERE \`${mapDef.col}\` = ?`,
+      [entityId]
+    );
+    return rows.map((r) => parseInt(r.location_id, 10)).filter((n) => Number.isFinite(n) && n > 0);
+  } catch (_) {
+    return [];
+  }
 }
 
 /**
@@ -87,7 +105,7 @@ function normalizeEntityType(raw) {
 async function markEntitiesUpdatedForAllTerminals(
   entities = [],
   businessId = null,
-  { excludeTerminalId = null } = {}
+  { excludeTerminalId = null, locationIds = null } = {}
 ) {
   const cleanEntities = [];
   const seen = new Set();
@@ -96,10 +114,13 @@ async function markEntitiesUpdatedForAllTerminals(
     const entityId = parseInt(item?.entityId ?? item?.entity_id ?? item?.id, 10);
     if (!Number.isFinite(entityId) || entityId <= 0) continue;
     const changeType = normalizeChangeType(item?.changeType ?? item?.change_type);
+    const itemLocIds = Array.isArray(item?.locationIds)
+      ? item.locationIds.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0)
+      : null;
     const key = `${entityType}:${entityId}`;
     if (!seen.has(key)) {
       seen.add(key);
-      cleanEntities.push({ entityType, entityId, changeType });
+      cleanEntities.push({ entityType, entityId, changeType, locationIds: itemLocIds });
     }
   }
   if (cleanEntities.length === 0) return { terminalIds: [], businessId: null };
@@ -109,6 +130,9 @@ async function markEntitiesUpdatedForAllTerminals(
       ? String(businessId).trim()
       : null;
   const excludeTid = parseTerminalId(excludeTerminalId);
+  const overrideLocIds = Array.isArray(locationIds)
+    ? [...new Set(locationIds.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0))]
+    : null;
   let conn;
   try {
     conn = await db.getConnection();
@@ -141,12 +165,12 @@ async function markEntitiesUpdatedForAllTerminals(
     const fetchActiveTerminals = async (targetBizId) => {
       if (!targetBizId) return [];
       const termSql = excludeTid
-        ? `SELECT id
+        ? `SELECT id, location_id
              FROM terminals
             WHERE business_id = ?
               AND (status = 'Active' OR status IS NULL)
               AND id <> ?`
-        : `SELECT id
+        : `SELECT id, location_id
              FROM terminals
             WHERE business_id = ?
               AND (status = 'Active' OR status IS NULL)`;
@@ -171,18 +195,29 @@ async function markEntitiesUpdatedForAllTerminals(
       }
     }
 
-    const terminalIds = terminals
-      .map((t) => parseInt(t.id, 10))
-      .filter((id) => Number.isFinite(id) && id > 0);
+    const terminalIdsSet = new Set();
 
-    if (terminalIds.length > 0 && bId) {
+    if (terminals.length > 0 && bId) {
       const rowSql = [];
       const values = [];
       for (const ent of cleanEntities) {
-        for (const tid of terminalIds) {
-          rowSql.push('(?, ?, ?, ?, ?, ?, ?)');
+        let targetLocs = ent.locationIds || overrideLocIds;
+        if (!targetLocs) {
+          targetLocs = await resolveLocationIdsForSyncEntity(ent.entityType, ent.entityId, conn);
+        }
+        const targetLocSet = targetLocs && targetLocs.length > 0 ? new Set(targetLocs) : null;
+
+        for (const t of terminals) {
+          const tid = parseInt(t.id, 10);
+          const tLocId = t.location_id ? parseInt(t.location_id, 10) : null;
+          if (!Number.isFinite(tid) || tid <= 0) continue;
+          if (targetLocSet && tLocId && !targetLocSet.has(tLocId)) continue;
+
+          terminalIdsSet.add(tid);
+          rowSql.push('(?, ?, ?, ?, ?, ?, ?, ?)');
           values.push(
             bId,
+            tLocId,
             ent.entityType,
             ent.entityId,
             ent.entityType === 'product' ? ent.entityId : null,
@@ -194,15 +229,16 @@ async function markEntitiesUpdatedForAllTerminals(
       }
 
       // Batch in chunks to avoid hitting max placeholders on large product lists
-      const maxRowsPerBatch = 400;
+      const maxRowsPerBatch = 350;
       for (let i = 0; i < rowSql.length; i += maxRowsPerBatch) {
         const chunkSql = rowSql.slice(i, i + maxRowsPerBatch);
-        const chunkVals = values.slice(i * 7, (i + maxRowsPerBatch) * 7);
+        const chunkVals = values.slice(i * 8, (i + maxRowsPerBatch) * 8);
         await conn.execute(
           `INSERT INTO product_sync_tracking
-             (business_id, entity_type, entity_id, product_id, terminal_id, change_type, sync_status)
+             (business_id, location_id, entity_type, entity_id, product_id, terminal_id, change_type, sync_status)
            VALUES ${chunkSql.join(', ')}
            ON DUPLICATE KEY UPDATE
+             location_id = COALESCE(VALUES(location_id), location_id),
              product_id  = VALUES(product_id),
              change_type = VALUES(change_type),
              sync_status = 'pending',
@@ -211,6 +247,8 @@ async function markEntitiesUpdatedForAllTerminals(
         );
       }
     }
+
+    const terminalIds = Array.from(terminalIdsSet);
 
     await conn.commit();
     return {
@@ -237,12 +275,12 @@ async function markProductUpdatedForAllTerminals(
   productId,
   businessId = null,
   changeType = 'updated',
-  { excludeTerminalId = null } = {}
+  { excludeTerminalId = null, locationIds = null } = {}
 ) {
   return markEntitiesUpdatedForAllTerminals(
-    [{ entityType: 'product', entityId: productId, changeType }],
+    [{ entityType: 'product', entityId: productId, changeType, locationIds }],
     businessId,
-    { excludeTerminalId }
+    { excludeTerminalId, locationIds }
   );
 }
 

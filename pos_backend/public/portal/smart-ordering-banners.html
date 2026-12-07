@@ -579,6 +579,8 @@
                   <input type="text" id="image-title-input" class="search-box" style="width: 100%; padding: 10px 14px; font-size: 14px;" placeholder="e.g. Special Offer 40% Off" />
                 </div>
 
+                <div id="banner-upload-location-picker"></div>
+
                 <!-- Guidance tip based on image type -->
                 <div class="rule-tip-box" id="rule-tip-box">
                   <span>ℹ️</span>
@@ -643,6 +645,30 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <!-- Edit Image Locations / Title Modal -->
+  <div class="modal-backdrop" id="banner-edit-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Edit Asset Details & Locations</h3>
+        <button type="button" class="modal-close" id="banner-edit-close">&times;</button>
+      </div>
+      <form id="banner-edit-form">
+        <div class="modal-body">
+          <div class="alert alert-error" id="banner-edit-alert"></div>
+          <div class="field">
+            <label for="banner-edit-title">Title / Caption</label>
+            <input type="text" id="banner-edit-title" placeholder="Optional asset title" />
+          </div>
+          <div id="banner-edit-location-picker"></div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="banner-edit-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="banner-edit-save">Save Changes</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script src="js/api.js"></script>

@@ -12,6 +12,45 @@ const {
   getBusinessCustomerSettings,
 } = require('../utils/customerSettingsHelper');
 const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
+const {
+  buildLocationFilterSql,
+  buildJunctionLocationFilterSql,
+  resolveWriteLocationIds,
+  hydrateLocationsMap,
+  syncEntityLocations,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+async function resolvePublicCustomerLocationId(req, businessId) {
+  if (req?.locationScope === 'single' && req.locationId) return Number(req.locationId);
+  const rawTableId = req?.body?.table_id || req?.query?.table_id || req?.query?.tableId || null;
+  if (rawTableId && businessId && !isNaN(parseInt(rawTableId, 10))) {
+    const [tRows] = await db.execute(
+      'SELECT location_id FROM tables WHERE id = ? AND business_id = ? LIMIT 1',
+      [parseInt(rawTableId, 10), businessId]
+    );
+    if (tRows.length > 0 && tRows[0].location_id) return Number(tRows[0].location_id);
+  }
+  if (businessId) {
+    const def = await getDefaultLocationForBusiness(businessId, db);
+    if (def) return Number(def.id);
+  }
+  return null;
+}
+
+async function authorizeCustomerAccess(customerId, req) {
+  if (!req || !req.locationScope) return true;
+  const [rows] = await db.execute(
+    'SELECT location_id FROM customer_locations WHERE customer_id = ?',
+    [customerId]
+  );
+  if (rows.length === 0) return true;
+  const locIds = rows.map((r) => Number(r.location_id));
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) && locIds.some((id) => req.locationIds.includes(id));
+  }
+  return locIds.includes(Number(req.locationId));
+}
 
 const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_key_2026';
 
@@ -22,11 +61,13 @@ const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_k
 async function getCustomerSettings(req, res) {
   try {
     const rawBiz = resolveBusinessIdFromReq(req);
-    const cfg = await getBusinessCustomerSettings(db, rawBiz || null);
+    const pubLocId = rawBiz ? await resolvePublicCustomerLocationId(req, rawBiz) : null;
+    const cfg = await getBusinessCustomerSettings(db, rawBiz || null, pubLocId);
 
     return res.status(200).json({
       success: true,
       business_id: rawBiz || null,
+      location_id: pubLocId,
       register_with_password: cfg.register_with_password,
       phone_only: cfg.phone_only,
       smart_ordering_base_url: cfg.smart_ordering_base_url,
@@ -85,8 +126,10 @@ async function registerCustomer(req, res) {
       });
     }
 
+    const pubLocId = await resolvePublicCustomerLocationId(req, businessId);
+
     // Check setting for password requirement
-    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId);
+    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId, pubLocId);
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
     let passwordHash = null;
@@ -121,6 +164,9 @@ async function registerCustomer(req, res) {
     );
 
     const customerId = result.insertId;
+    if (pubLocId) {
+      await syncEntityLocations(db, 'customer_locations', 'customer_id', businessId, customerId, [pubLocId]);
+    }
 
     const token = jwt.sign(
       { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: businessId, type: 'customer' },
@@ -183,7 +229,8 @@ async function loginCustomer(req, res) {
       });
     }
 
-    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId);
+    const pubLocId = await resolvePublicCustomerLocationId(req, businessId);
+    const registerWithPasswordVal = await getSettingValue(db, REGISTER_WITH_PASSWORD_KEY, 'false', businessId, pubLocId);
     const isPasswordRequired = registerWithPasswordVal === 'true' || registerWithPasswordVal === '1';
 
     let selectSql = 'SELECT id, name, phone, password_hash, credits, points, status, business_id FROM customers WHERE phone = ?';
@@ -206,6 +253,9 @@ async function loginCustomer(req, res) {
           [trimmedName, trimmedPhone, null, 'Active', effectiveBiz]
         );
         const customerId = result.insertId;
+        if (pubLocId) {
+          await syncEntityLocations(db, 'customer_locations', 'customer_id', effectiveBiz, customerId, [pubLocId]);
+        }
         const token = jwt.sign(
           { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: effectiveBiz, type: 'customer' },
           JWT_SECRET,
@@ -365,11 +415,12 @@ async function getAllCustomers(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    const conditions = ['business_id = ?'];
-    const params = [String(reqBiz).trim()];
+    const locFilter = buildJunctionLocationFilterSql('customer_locations', 'customer_id', 'c', req);
+    const conditions = ['c.business_id = ?', locFilter.clause];
+    const params = [String(reqBiz).trim(), ...locFilter.params];
 
     if (search) {
-      conditions.push('(name LIKE ? OR phone LIKE ?)');
+      conditions.push('(c.name LIKE ? OR c.phone LIKE ?)');
       const wildcard = `%${search}%`;
       params.push(wildcard, wildcard);
     }
@@ -377,29 +428,36 @@ async function getAllCustomers(req, res) {
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
     const [countRows] = await db.execute(
-      `SELECT COUNT(*) AS total FROM customers ${whereClause}`,
+      `SELECT COUNT(*) AS total FROM customers c ${whereClause}`,
       params
     );
     const total = countRows[0] ? countRows[0].total : 0;
 
     const [customers] = await db.execute(
-      `SELECT id, business_id, name, phone, credits, points, status, 
-              (password_hash IS NOT NULL AND password_hash != '') AS has_password,
-              created_at, updated_at 
-       FROM customers 
+      `SELECT c.id, c.business_id, c.name, c.phone, c.credits, c.points, c.status, 
+              (c.password_hash IS NOT NULL AND c.password_hash != '') AS has_password,
+              c.created_at, c.updated_at 
+       FROM customers c 
        ${whereClause} 
-       ORDER BY id DESC 
+       ORDER BY c.id DESC 
        LIMIT ${limit} OFFSET ${offset}`,
       params
     );
+    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', customers.map((c) => c.id), db);
 
     return res.status(200).json({
       success: true,
-      customers: customers.map((c) => ({
-        ...c,
-        credits: parseFloat(c.credits || 0),
-        points: parseInt(c.points || 0, 10),
-      })),
+      customers: customers.map((c) => {
+        const locs = locMap.get(Number(c.id)) || [];
+        return {
+          ...c,
+          location_id: locs[0]?.id || null,
+          location_ids: locs.map((l) => l.id),
+          locations: locs,
+          credits: parseFloat(c.credits || 0),
+          points: parseInt(c.points || 0, 10),
+        };
+      }),
       pagination: {
         total,
         page,
@@ -436,7 +494,11 @@ async function deleteCustomer(req, res) {
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
+    if (!(await authorizeCustomerAccess(customerId, req))) {
+      return res.status(403).json({ success: false, message: 'Customer belongs to another business location.' });
+    }
 
+    await db.execute('DELETE FROM customer_locations WHERE customer_id = ?', [customerId]);
     await db.execute('DELETE FROM customers WHERE id = ? AND business_id = ?', [customerId, reqBiz]);
 
     return res.status(200).json({
@@ -469,18 +531,27 @@ async function lookupCustomerByPhone(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    // Search customers table using phone and business_id
+    // Search customers table using phone, business_id, and active location scope
+    const locFilter = buildJunctionLocationFilterSql('customer_locations', 'customer_id', 'c', req);
     const [rows] = await db.execute(
-      'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE phone = ? AND business_id = ? LIMIT 1',
-      [phone, reqBiz]
+      `SELECT c.id, c.business_id, c.name, c.phone, c.credits, c.points, c.status
+         FROM customers c
+        WHERE c.phone = ? AND c.business_id = ? AND ${locFilter.clause}
+        LIMIT 1`,
+      [phone, reqBiz, ...locFilter.params]
     );
 
     if (rows.length > 0) {
+      const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [rows[0].id], db);
+      const locs = locMap.get(Number(rows[0].id)) || [];
       return res.status(200).json({
         success: true,
         found: true,
         customer: {
           ...rows[0],
+          location_id: locs[0]?.id || null,
+          location_ids: locs.map((l) => l.id),
+          locations: locs,
           credits: parseFloat(rows[0].credits || 0),
           points: parseInt(rows[0].points || 0, 10),
         },
@@ -519,6 +590,13 @@ async function addCustomer(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const writeLocationIds = locCheck.locationIds;
+    const statusVal = body.status === 'Inactive' ? 'Inactive' : 'Active';
+
     const [existing] = await db.execute(
       'SELECT id, business_id, name, phone, credits, points, status FROM customers WHERE phone = ? AND business_id = ? LIMIT 1',
       [cleanPhone, reqBiz]
@@ -528,11 +606,26 @@ async function addCustomer(req, res) {
         await db.execute('UPDATE customers SET name = ? WHERE id = ? AND business_id = ?', [cleanName, existing[0].id, reqBiz]);
         existing[0].name = cleanName;
       }
+      if (body.location_ids !== undefined) {
+        await syncEntityLocations(db, 'customer_locations', 'customer_id', reqBiz, existing[0].id, writeLocationIds);
+      } else {
+        for (const lid of writeLocationIds) {
+          await db.execute(
+            'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
+            [String(reqBiz).trim(), existing[0].id, lid]
+          );
+        }
+      }
+      const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [existing[0].id], db);
+      const locs = locMap.get(Number(existing[0].id)) || [];
       return res.status(200).json({
         success: true,
         message: 'Customer found.',
         customer: {
           ...existing[0],
+          location_id: locs[0]?.id || null,
+          location_ids: locs.map((l) => l.id),
+          locations: locs,
           credits: parseFloat(existing[0].credits || 0),
           points: parseInt(existing[0].points || 0, 10),
         },
@@ -541,8 +634,11 @@ async function addCustomer(req, res) {
 
     const [result] = await db.execute(
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
-      [cleanName, cleanPhone, 'Active', reqBiz]
+      [cleanName, cleanPhone, statusVal, reqBiz]
     );
+    await syncEntityLocations(db, 'customer_locations', 'customer_id', reqBiz, result.insertId, writeLocationIds);
+    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [result.insertId], db);
+    const locs = locMap.get(Number(result.insertId)) || [];
 
     return res.status(201).json({
       success: true,
@@ -550,11 +646,14 @@ async function addCustomer(req, res) {
       customer: {
         id: result.insertId,
         business_id: reqBiz,
+        location_id: writeLocationIds[0],
+        location_ids: locs.map((l) => l.id),
+        locations: locs,
         name: cleanName,
         phone: cleanPhone,
         credits: 0.0,
         points: 0,
-        status: 'Active',
+        status: statusVal,
       },
     });
   } catch (error) {
@@ -592,6 +691,12 @@ async function topupCustomerCredits(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const targetLocationId = locCheck.locationIds[0];
+
     conn = await db.getConnection();
     await conn.beginTransaction();
 
@@ -615,12 +720,16 @@ async function topupCustomerCredits(req, res) {
     const currentBalance = parseFloat(customer.credits || 0);
     const newBalance = parseFloat((currentBalance + topupAmount).toFixed(2));
 
-    // 2. Insert into customer_credit_transactions with business_id
+    // 2. Insert into customer_credit_transactions with business_id & location_id
     const [txResult] = await conn.execute(
       `INSERT INTO customer_credit_transactions 
-       (customer_id, business_id, amount, payment_method) 
-       VALUES (?, ?, ?, ?)`,
-      [targetCustomerId, reqBiz, topupAmount, paymentMethod]
+       (customer_id, business_id, location_id, amount, payment_method) 
+       VALUES (?, ?, ?, ?, ?)`,
+      [targetCustomerId, reqBiz, targetLocationId, topupAmount, paymentMethod]
+    );
+    await conn.execute(
+      'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
+      [String(reqBiz).trim(), targetCustomerId, targetLocationId]
     );
 
     // 3. Update customer's available credit balance
@@ -639,6 +748,7 @@ async function topupCustomerCredits(req, res) {
         transaction_id: txResult.insertId,
         customer_id: targetCustomerId,
         business_id: reqBiz,
+        location_id: targetLocationId,
         amount: topupAmount,
         topup_amount: topupAmount,
         payment_method: paymentMethod,
@@ -689,14 +799,18 @@ async function getCustomerCreditTransactions(req, res) {
     if (custRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
+    if (!(await authorizeCustomerAccess(customerId, req))) {
+      return res.status(403).json({ success: false, message: 'Customer belongs to another business location.' });
+    }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [transactions] = await db.execute(
-      `SELECT id, id AS transaction_id, customer_id, business_id, amount, amount AS topup_amount, 
+      `SELECT id, id AS transaction_id, customer_id, business_id, location_id, amount, amount AS topup_amount, 
               payment_method, created_at 
        FROM customer_credit_transactions 
-       WHERE customer_id = ? AND business_id = ? 
+       WHERE customer_id = ? AND business_id = ? AND ${locFilter.clause}
        ORDER BY created_at DESC, id DESC`,
-      [customerId, reqBiz]
+      [customerId, reqBiz, ...locFilter.params]
     );
 
     return res.status(200).json({
@@ -714,6 +828,7 @@ async function getCustomerCreditTransactions(req, res) {
         transaction_id: t.transaction_id,
         customer_id: t.customer_id,
         business_id: t.business_id,
+        location_id: t.location_id != null ? Number(t.location_id) : null,
         amount: parseFloat(t.amount || 0),
         topup_amount: parseFloat(t.topup_amount || 0),
         payment_method: t.payment_method,
@@ -743,8 +858,9 @@ async function getAllCreditTransactions(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    let whereConditions = ['t.business_id = ?'];
-    const params = [String(reqBiz).trim()];
+    const locFilter = buildLocationFilterSql('t.location_id', req);
+    let whereConditions = ['t.business_id = ?', locFilter.clause];
+    const params = [String(reqBiz).trim(), ...locFilter.params];
 
     if (search) {
       whereConditions.push('(c.name LIKE ? OR c.phone LIKE ? OR t.payment_method LIKE ?)');
@@ -769,6 +885,7 @@ async function getAllCreditTransactions(req, res) {
               t.id AS transaction_id,
               t.customer_id,
               t.business_id,
+              t.location_id,
               t.amount AS credit_amount,
               t.amount,
               t.payment_method,
@@ -792,6 +909,7 @@ async function getAllCreditTransactions(req, res) {
         transaction_id: t.id,
         customer_id: t.customer_id,
         business_id: t.business_id,
+        location_id: t.location_id != null ? Number(t.location_id) : null,
         customer_name: t.customer_name,
         customer_phone: t.customer_phone,
         credit_amount: parseFloat(t.amount || 0),
@@ -839,25 +957,35 @@ async function updateCustomerProfile(req, res) {
   try {
     let customerId = null;
 
-    // 1. Check Bearer Token
-    const authHeader = req.headers.authorization || '';
-    const [scheme, token] = authHeader.split(' ');
-    if (scheme === 'Bearer' && token) {
-      try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        if (payload && payload.id) {
-          customerId = payload.id;
-        }
-      } catch (err) {
-        // token invalid or expired
+    // If an Admin/Staff user is acting via portal/POS, resolve the target customer ID from params/body first
+    if (req.user) {
+      if (req.params.id) {
+        customerId = req.params.id;
+      } else if (req.body && req.body.customer_id) {
+        customerId = req.body.customer_id;
       }
     }
 
-    // 2. Check params or body
+    // Otherwise check Customer Bearer Token / params fallback
+    if (!customerId) {
+      const authHeader = req.headers.authorization || '';
+      const [scheme, token] = authHeader.split(' ');
+      if (scheme === 'Bearer' && token) {
+        try {
+          const payload = jwt.verify(token, JWT_SECRET);
+          if (payload && payload.id && !payload.role) {
+            customerId = payload.id;
+          }
+        } catch (err) {
+          // token invalid or expired
+        }
+      }
+    }
+
     if (!customerId && req.params.id) {
       customerId = req.params.id;
     }
-    if (!customerId && req.body.customer_id) {
+    if (!customerId && req.body && req.body.customer_id) {
       customerId = req.body.customer_id;
     }
 
@@ -868,7 +996,7 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
-    const { name, phone } = req.body;
+    const { name, phone, status, location_ids, location_id } = req.body;
 
     if (!name || !name.trim()) {
       return res.status(400).json({
@@ -884,7 +1012,7 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
-    const rawBiz = resolveBusinessIdFromReq(req);
+    const rawBiz = (req.businessId || resolveBusinessIdFromReq(req));
     let businessId = null;
     if (rawBiz) {
       const bizValidation = await validateBusinessId(rawBiz);
@@ -895,6 +1023,25 @@ async function updateCustomerProfile(req, res) {
         });
       }
       businessId = String(bizValidation.businessId).trim();
+    }
+
+    if (req.user && !(await authorizeCustomerAccess(customerId, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Customer belongs to another business location.',
+      });
+    }
+
+    let nextLocationIds = null;
+    if (req.user && (location_ids !== undefined || location_id !== undefined)) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
     }
 
     const trimmedName = name.trim();
@@ -919,14 +1066,23 @@ async function updateCustomerProfile(req, res) {
     }
 
     // Update customer in database
-    let updateQuery = 'UPDATE customers SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?';
-    const updateParams = [trimmedName, trimmedPhone, customerId];
+    const setClauses = ['name = ?', 'phone = ?', 'updated_at = NOW()'];
+    const updateParams = [trimmedName, trimmedPhone];
+    if (req.user && status !== undefined && (status === 'Active' || status === 'Inactive')) {
+      setClauses.push('status = ?');
+      updateParams.push(status);
+    }
+    let updateQuery = `UPDATE customers SET ${setClauses.join(', ')} WHERE id = ?`;
+    updateParams.push(customerId);
     if (businessId) {
       updateQuery += ' AND (business_id = ? OR business_id IS NULL)';
       updateParams.push(businessId);
     }
 
     await db.execute(updateQuery, updateParams);
+    if (nextLocationIds && businessId) {
+      await syncEntityLocations(db, 'customer_locations', 'customer_id', businessId, customerId, nextLocationIds);
+    }
 
     // Fetch updated record
     let fetchQuery = 'SELECT id, name, phone, credits, points, status, business_id, created_at, updated_at FROM customers WHERE id = ?';
@@ -946,8 +1102,13 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
+    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [rows[0].id], db);
+    const locs = locMap.get(Number(rows[0].id)) || [];
     const updatedCustomer = {
       ...rows[0],
+      location_id: locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
       credits: parseFloat(rows[0].credits || 0),
       points: parseInt(rows[0].points || 0, 10),
       business_id: rows[0].business_id || businessId || null,

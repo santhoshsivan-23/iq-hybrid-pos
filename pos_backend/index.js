@@ -28,6 +28,7 @@ const userRoutes = require('./routes/userRoutes');
 const kitchenTicketRoutes = require('./routes/kitchenTicketRoutes');
 const customerRoutes = require('./routes/customerRoutes');
 const paymentMethodRoutes = require('./routes/paymentMethodRoutes');
+const locationRoutes = require('./routes/locationRoutes');
 const {
   ensureDashboardSchema,
   ensureTerminalPortalSchema,
@@ -61,11 +62,13 @@ const {
   ensureTransactionsSchema,
   ensureModifierSetsSchema,
   ensureSalesCommissionSchema,
+  ensureLocationSchema,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
 const { attachUser } = require('./middleware/attachUser');
 const { requireBusinessId } = require('./middleware/requireBusinessId');
+const { requireLocationId } = require('./middleware/requireLocationId');
 const { sendReportEmail } = require('./controllers/emailSenderController');
 const { startEmbeddedSidequestWorker } = require('./services/reportGenerationService');
 const multer = require('multer');
@@ -95,6 +98,10 @@ app.use(
       'x-business-id',
       'business-id',
       'business_id',
+      'X-Location-Id',
+      'x-location-id',
+      'location-id',
+      'location_id',
     ],
   })
 );
@@ -149,53 +156,56 @@ app.use('/api/auth', authRoutes);
 app.use('/api/superadmin', superAdminRoutes);
 app.use('/api/app-update', appUpdateRoutes);
 
-// POS & Restaurant Module Routes (Mandatory Business ID First Validation)
-app.use('/api/categories', requireBusinessId, categoryRoutes);
-app.use('/api/products', requireBusinessId, productRoutes);
-app.use('/api/category-products', requireBusinessId, categoryProductFilterRoutes);
-app.use('/api/smart-order', requireBusinessId, smartOrderRoutes);
-app.use('/api/upload', requireBusinessId, uploadRoutes);
-app.use('/api/settings', requireBusinessId, settingsRoutes);
-app.use('/api/orders', requireBusinessId, orderRoutes);
-app.use('/api/floors', requireBusinessId, floorRoutes);
-app.use('/api/tables', requireBusinessId, tableRoutes);
-app.use('/api/analytics', requireBusinessId, analyticsRoutes);
-app.use('/api/dashboard', requireBusinessId, dashboardRoutes);
-app.use('/api/account', requireBusinessId, accountRoutes);
-app.use('/api/terminals', requireBusinessId, terminalRoutes);
-app.use('/api/users', requireBusinessId, userRoutes);
-app.use('/api/kitchen-tickets', requireBusinessId, kitchenTicketRoutes);
-app.use('/api/customer', requireBusinessId, customerRoutes);
-app.use('/api/customers', requireBusinessId, customerRoutes);
-app.use('/api/payment-methods', requireBusinessId, paymentMethodRoutes);
+// Business Location Management Routes (requires valid business_id)
+app.use('/api/locations', requireBusinessId, locationRoutes);
+
+// POS & Restaurant Module Routes (Mandatory Business ID First + Location ID Validation)
+app.use('/api/categories', requireBusinessId, requireLocationId, categoryRoutes);
+app.use('/api/products', requireBusinessId, requireLocationId, productRoutes);
+app.use('/api/category-products', requireBusinessId, requireLocationId, categoryProductFilterRoutes);
+app.use('/api/smart-order', requireBusinessId, requireLocationId, smartOrderRoutes);
+app.use('/api/upload', requireBusinessId, requireLocationId, uploadRoutes);
+app.use('/api/settings', requireBusinessId, requireLocationId, settingsRoutes);
+app.use('/api/orders', requireBusinessId, requireLocationId, orderRoutes);
+app.use('/api/floors', requireBusinessId, requireLocationId, floorRoutes);
+app.use('/api/tables', requireBusinessId, requireLocationId, tableRoutes);
+app.use('/api/analytics', requireBusinessId, requireLocationId, analyticsRoutes);
+app.use('/api/dashboard', requireBusinessId, requireLocationId, dashboardRoutes);
+app.use('/api/account', requireBusinessId, requireLocationId, accountRoutes);
+app.use('/api/terminals', requireBusinessId, requireLocationId, terminalRoutes);
+app.use('/api/users', requireBusinessId, requireLocationId, userRoutes);
+app.use('/api/kitchen-tickets', requireBusinessId, requireLocationId, kitchenTicketRoutes);
+app.use('/api/customer', requireBusinessId, requireLocationId, customerRoutes);
+app.use('/api/customers', requireBusinessId, requireLocationId, customerRoutes);
+app.use('/api/payment-methods', requireBusinessId, requireLocationId, paymentMethodRoutes);
 const cashFloatRoutes = require('./routes/cashFloatRoutes');
-app.use('/api/cash-float', requireBusinessId, cashFloatRoutes);
+app.use('/api/cash-float', requireBusinessId, requireLocationId, cashFloatRoutes);
 const couponRoutes = require('./routes/couponRoutes');
-app.use('/api/coupons', requireBusinessId, couponRoutes);
+app.use('/api/coupons', requireBusinessId, requireLocationId, couponRoutes);
 const todayReportRoutes = require('./routes/todayReportRoutes');
-app.use('/api/reports/today', requireBusinessId, todayReportRoutes);
+app.use('/api/reports/today', requireBusinessId, requireLocationId, todayReportRoutes);
 const reportRoutes = require('./routes/reportRoutes');
-app.use('/api/reports', requireBusinessId, reportRoutes);
+app.use('/api/reports', requireBusinessId, requireLocationId, reportRoutes);
 const printerRoutes = require('./routes/printerRoutes');
-app.use('/api/printers', requireBusinessId, printerRoutes);
+app.use('/api/printers', requireBusinessId, requireLocationId, printerRoutes);
 const printerGroupRoutes = require('./routes/printerGroupRoutes');
-app.use('/api/printer-groups', requireBusinessId, printerGroupRoutes);
+app.use('/api/printer-groups', requireBusinessId, requireLocationId, printerGroupRoutes);
 const taxRoutes = require('./routes/taxRoutes');
-app.use('/api/taxes', requireBusinessId, taxRoutes);
+app.use('/api/taxes', requireBusinessId, requireLocationId, taxRoutes);
 
 const modifierRoutes = require('./routes/modifierRoutes');
 const modifierSetRoutes = require('./routes/modifierSetRoutes');
 const salesCommissionRoutes = require('./routes/salesCommissionRoutes');
-app.use('/api/modifiers', requireBusinessId, modifierRoutes);
-app.use('/api/modifier-sets', requireBusinessId, modifierSetRoutes);
-app.use('/api/sales-commission', requireBusinessId, salesCommissionRoutes);
+app.use('/api/modifiers', requireBusinessId, requireLocationId, modifierRoutes);
+app.use('/api/modifier-sets', requireBusinessId, requireLocationId, modifierSetRoutes);
+app.use('/api/sales-commission', requireBusinessId, requireLocationId, salesCommissionRoutes);
 
 // ── Report Email Sending (Protected & Multi-part upload) ──────
 const reportUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
 });
-app.post('/api/reports/send-email', requireBusinessId, reportUpload.single('file'), sendReportEmail);
+app.post('/api/reports/send-email', requireBusinessId, requireLocationId, reportUpload.single('file'), sendReportEmail);
 
 // ── Health check ─────────────────────────────────────
 app.get('/', (req, res) => {
@@ -281,6 +291,7 @@ server.listen(PORT, async () => {
   await ensureSalesCommissionSchema();
   await ensureTransactionsSchema();
   await ensureModifierSetsSchema();
+  await ensureLocationSchema();
 });
 
 

@@ -129,7 +129,9 @@
           '</div>';
 
         return '<tr>' +
-          '<td><div class="cell-strong">' + escapeHtml(ms.name) + '</div></td>' +
+          '<td><div class="cell-strong">' + escapeHtml(ms.name) + '</div>' +
+            ((ms.locations || ms.location_ids) ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(ms, 2) + '</div>' : '') +
+          '</td>' +
           '<td><span class="badge badge-primary">Min ' + ms.min_selection + ' · Max ' + ms.max_selection + '</span></td>' +
           '<td>' + prodChips + '</td>' +
           '<td>' + modChips + '</td>' +
@@ -468,6 +470,8 @@
     alertBox.className = 'alert alert-error';
   }
 
+  var setLocPicker = null;
+
   function applyModalData(source) {
     editingId = source ? source.id : null;
     document.getElementById('modal-title').textContent = source ? 'Edit Modifier Set' : 'Add Modifier Set';
@@ -485,6 +489,12 @@
       source && Array.isArray(source.modifier_ids) ? source.modifier_ids : [],
       source && Array.isArray(source.modifiers) ? source.modifiers : []
     );
+    setLocPicker = Portal.LocationPicker.mount('modifier-set-location-picker', {
+      mode: 'multi',
+      includeInactive: Boolean(source),
+      selectedIds: source ? (source.location_ids || (source.location_id ? [source.location_id] : [])) : undefined,
+      label: 'Visible in Locations *',
+    });
     Portal.openModal('modifier-set-modal');
     document.getElementById('set_name').focus();
   }
@@ -548,6 +558,11 @@
       showAlert('Select at least 1 modifier for this Modifier Set.');
       return;
     }
+    var locErr = setLocPicker ? setLocPicker.validate() : null;
+    if (locErr) {
+      showAlert(locErr);
+      return;
+    }
 
     var wasEdit = !!editingId;
     var saveBtn = document.getElementById('modal-save');
@@ -561,6 +576,7 @@
       max_selection: maxVal,
       product_ids: selectedProductIds,
       modifier_ids: selectedModifierIds,
+      location_ids: setLocPicker ? setLocPicker.getSelectedIds() : undefined,
     };
 
     var req = wasEdit
@@ -644,4 +660,9 @@
   });
 
   loadSets();
+
+  window.addEventListener('portal:location-change', function () {
+    state.page = 1;
+    loadSets();
+  });
 })();

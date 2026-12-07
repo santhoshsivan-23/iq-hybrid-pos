@@ -15,6 +15,26 @@ const {
   validateCouponsForCart,
 } = require('../utils/couponValidator');
 const { getBusinessTaxConfig } = require('../utils/taxHelper');
+const {
+  buildJunctionLocationFilterSql,
+  resolveWriteLocationIds,
+  hydrateLocationsMap,
+  syncEntityLocations,
+} = require('../utils/locationValidator');
+
+async function authorizeCouponAccess(couponId, req) {
+  if (!req || !req.locationScope) return true;
+  const [rows] = await db.execute(
+    'SELECT location_id FROM coupon_locations WHERE coupon_id = ?',
+    [couponId]
+  );
+  if (rows.length === 0) return true;
+  const locIds = rows.map((r) => Number(r.location_id));
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) && locIds.some((id) => req.locationIds.includes(id));
+  }
+  return locIds.includes(Number(req.locationId));
+}
 
 function resolveBusinessId(req) {
   const b = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id || req.body?.business_id;
@@ -187,38 +207,40 @@ async function getCoupons(req, res) {
     }
     const { status, coupon_type, search } = req.query;
 
-    const conditions = ['business_id = ?'];
-    const params = [businessId];
+    const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
+    const conditions = ['c.business_id = ?', locFilter.clause];
+    const params = [businessId, ...locFilter.params];
 
     if (status && VALID_STATUSES.includes(status)) {
-      conditions.push('status = ?');
+      conditions.push('c.status = ?');
       params.push(status);
     }
 
     if (coupon_type) {
       const normType = normalizeCouponType(coupon_type);
       if (normType) {
-        conditions.push('coupon_type = ?');
+        conditions.push('c.coupon_type = ?');
         params.push(normType);
       }
     }
 
     if (search && String(search).trim() !== '') {
       const q = `%${String(search).trim()}%`;
-      conditions.push('(coupon_name LIKE ? OR coupon_code LIKE ?)');
+      conditions.push('(c.coupon_name LIKE ? OR c.coupon_code LIKE ?)');
       params.push(q, q);
     }
 
     const [rows] = await db.execute(
-      `SELECT * FROM coupons
+      `SELECT c.* FROM coupons c
         WHERE ${conditions.join(' AND ')}
-        ORDER BY id DESC`,
+        ORDER BY c.id DESC`,
       params
     );
+    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', rows.map((r) => r.id), db);
 
     return res.status(200).json({
       success: true,
-      coupons: rows.map(formatCouponRow),
+      coupons: rows.map((r) => formatCouponRow(r, locMap.get(Number(r.id)) || [])),
     });
   } catch (error) {
     console.error('getCoupons error:', error);
@@ -246,6 +268,15 @@ async function createCoupon(req, res) {
         message: validated.message,
       });
     }
+
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
 
     const d = validated.data;
 
@@ -283,13 +314,15 @@ async function createCoupon(req, res) {
         d.status,
       ]
     );
+    await syncEntityLocations(db, 'coupon_locations', 'coupon_id', businessId, insertRes.insertId, writeLocationIds);
 
     const [rows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [insertRes.insertId]);
+    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [insertRes.insertId], db);
 
     return res.status(201).json({
       success: true,
       message: 'Coupon created successfully.',
-      coupon: formatCouponRow(rows[0]),
+      coupon: formatCouponRow(rows[0], locMap.get(Number(insertRes.insertId)) || []),
     });
   } catch (error) {
     if (error && error.code === 'ER_DUP_ENTRY') {
@@ -328,7 +361,22 @@ async function updateCoupon(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Coupon not found.' });
     }
+    if (!(await authorizeCouponAccess(couponId, req))) {
+      return res.status(403).json({ success: false, message: 'Coupon belongs to another business location.' });
+    }
     const existing = existingRows[0];
+
+    let nextLocationIds = null;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
 
     const validated = validateAndNormalizePayload(req.body);
     if (!validated.ok) {
@@ -392,13 +440,17 @@ async function updateCoupon(req, res) {
         businessId,
       ]
     );
+    if (nextLocationIds) {
+      await syncEntityLocations(db, 'coupon_locations', 'coupon_id', businessId, couponId, nextLocationIds);
+    }
 
     const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
+    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [couponId], db);
 
     return res.status(200).json({
       success: true,
       message: 'Coupon updated successfully.',
-      coupon: formatCouponRow(updatedRows[0]),
+      coupon: formatCouponRow(updatedRows[0], locMap.get(couponId) || []),
     });
   } catch (error) {
     if (error && error.code === 'ER_DUP_ENTRY') {
@@ -437,6 +489,9 @@ async function updateCouponStatus(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Coupon not found.' });
     }
+    if (!(await authorizeCouponAccess(couponId, req))) {
+      return res.status(403).json({ success: false, message: 'Coupon belongs to another business location.' });
+    }
 
     let nextStatus = existingRows[0].status === 'Active' ? 'Inactive' : 'Active';
     if (req.body && req.body.status !== undefined) {
@@ -458,11 +513,12 @@ async function updateCouponStatus(req, res) {
     );
 
     const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
+    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [couponId], db);
 
     return res.status(200).json({
       success: true,
       message: `Coupon status updated to ${nextStatus}.`,
-      coupon: formatCouponRow(updatedRows[0]),
+      coupon: formatCouponRow(updatedRows[0], locMap.get(couponId) || []),
     });
   } catch (error) {
     console.error('updateCouponStatus error:', error);
@@ -488,6 +544,18 @@ async function deleteCoupon(req, res) {
       return res.status(400).json({ success: false, message: 'Valid coupon ID is required.' });
     }
 
+    const [existingRows] = await db.execute(
+      'SELECT id FROM coupons WHERE id = ? AND business_id = ? LIMIT 1',
+      [couponId, businessId]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Coupon not found.' });
+    }
+    if (!(await authorizeCouponAccess(couponId, req))) {
+      return res.status(403).json({ success: false, message: 'Coupon belongs to another business location.' });
+    }
+
+    await db.execute('DELETE FROM coupon_locations WHERE coupon_id = ?', [couponId]);
     const [result] = await db.execute(
       'DELETE FROM coupons WHERE id = ? AND business_id = ?',
       [couponId, businessId]
@@ -521,23 +589,25 @@ async function getAvailableCoupons(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const nowParts = getLocalDateParts(new Date());
+    const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
 
     const [rows] = await db.execute(
-      `SELECT * FROM coupons
-        WHERE business_id = ?
-          AND status = 'Active'
-          AND redeemed_quantity < total_quantity
-          AND start_date <= ?
-          AND end_date >= ?
-          AND start_time <= ?
-          AND end_time >= ?
-        ORDER BY id DESC`,
-      [businessId, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
+      `SELECT c.* FROM coupons c
+        WHERE c.business_id = ? AND ${locFilter.clause}
+          AND c.status = 'Active'
+          AND c.redeemed_quantity < c.total_quantity
+          AND c.start_date <= ?
+          AND c.end_date >= ?
+          AND c.start_time <= ?
+          AND c.end_time >= ?
+        ORDER BY c.id DESC`,
+      [businessId, ...locFilter.params, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
     );
+    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', rows.map((r) => r.id), db);
 
     return res.status(200).json({
       success: true,
-      coupons: rows.map(formatCouponRow),
+      coupons: rows.map((r) => formatCouponRow(r, locMap.get(Number(r.id)) || [])),
     });
   } catch (error) {
     console.error('getAvailableCoupons error:', error);
@@ -585,9 +655,11 @@ async function validateCoupon(req, res) {
       normalDiscountAmt = round2(Math.min(s, Math.max(0, Number(normal_discount_amount) || 0)));
     }
 
+    const validateLocId = req.locationScope === 'single' ? (req.locationId || null) : null;
     const hasExplicitGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
     const bizTaxCfg = await getBusinessTaxConfig(db, businessId, {
       overrideTaxGroupId: hasExplicitGroup ? req.body.tax_group_id : undefined,
+      locationId: validateLocId,
     });
     const taxPct =
       tax_percentage !== null && tax_percentage !== undefined && Number.isFinite(Number(tax_percentage))
@@ -599,6 +671,7 @@ async function validateCoupon(req, res) {
       const multiRes = await validateCouponsForCart({
         runner: db,
         businessId,
+        locationId: validateLocId,
         couponsInput: coupons,
         subtotal: s,
         totalQuantity: qty,
@@ -650,6 +723,7 @@ async function validateCoupon(req, res) {
       const othersRes = await validateCouponsForCart({
         runner: db,
         businessId,
+        locationId: validateLocId,
         couponsInput: existing_coupons,
         subtotal: s,
         totalQuantity: qty,
@@ -665,6 +739,7 @@ async function validateCoupon(req, res) {
     const result = await validateCouponForCart({
       runner: db,
       businessId,
+      locationId: validateLocId,
       couponCode: coupon_code,
       couponId: coupon_id,
       quantity: requestedCouponQty,

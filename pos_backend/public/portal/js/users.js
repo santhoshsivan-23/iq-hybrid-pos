@@ -29,6 +29,7 @@
   var availableGroups = [];
   var selectedGroupIds = new Set();
   var editingId = null;
+  var locationPicker = null;
 
   var tableHost = document.getElementById('table-host');
   var paginationHost = document.getElementById('pagination-host');
@@ -93,12 +94,17 @@
         '</div>'
       : '';
 
+    var locBadgesHtml = isAdmin
+      ? '<span class="loc-badge">All Locations</span>'
+      : Portal.renderLocationBadges(user, 2);
+
     return (
       '<tr>' +
         '<td>' +
           '<div class="cell-strong">' + escapeHtml(user.username) + '</div>' +
           (isSelf ? '<div class="cell-sub">That’s you</div>' : '') +
         '</td>' +
+        '<td>' + locBadgesHtml + '</td>' +
         '<td>' + escapeHtml(user.email) + '</td>' +
         '<td>' + roleBadge(user.role) + '</td>' +
         '<td><span class="badge ' + modeBadgeClass + '">' + modeLabel + '</span>' + pctHtml + groupsHtml + '</td>' +
@@ -138,7 +144,7 @@
     tableHost.innerHTML =
       '<div class="table-wrap"><table>' +
         '<thead><tr>' +
-          '<th>Username</th><th>Email</th><th>Role</th><th>Commission</th>' +
+          '<th>Username</th><th>Locations</th><th>Email</th><th>Role</th><th>Commission</th>' +
           '<th>Status</th><th>Created</th><th class="actions-col">Actions</th>' +
         '</tr></thead>' +
         '<tbody>' + users.map(renderRow).join('') + '</tbody>' +
@@ -202,7 +208,7 @@
   // ── Data ──────────────────────────────────────────────
 
   function loadGroups() {
-    return Api.get('/api/sales-commission/groups')
+    return Api.get('/api/sales-commission/groups', { locationId: 'all' })
       .then(function (payload) {
         availableGroups = (payload && payload.groups) || [];
       })
@@ -211,14 +217,27 @@
       });
   }
 
+  function groupMatchesSelectedUserLocations(group) {
+    if (!locationPicker) return true;
+    var locIds = locationPicker.getSelectedIds();
+    if (!locIds || locIds.length === 0) return true;
+    var locSet = new Set(locIds.map(Number));
+    if (Array.isArray(group.location_ids) && group.location_ids.length > 0) {
+      return group.location_ids.some(function (id) { return locSet.has(Number(id)); });
+    }
+    if (group.location_id != null) {
+      return locSet.has(Number(group.location_id));
+    }
+    return true;
+  }
+
   function renderCommissionGroupsPicker() {
     groupsHeading.textContent = 'Commission Group (' + selectedGroupIds.size + ' selected)';
     var q = (groupsSearchInput.value || '').trim().toLowerCase();
-    var filtered = !q
-      ? availableGroups
-      : availableGroups.filter(function (g) {
-          return (g.name || '').toLowerCase().indexOf(q) !== -1;
-        });
+    var filtered = availableGroups.filter(function (g) {
+      if (!groupMatchesSelectedUserLocations(g)) return false;
+      return !q || (g.name || '').toLowerCase().indexOf(q) !== -1;
+    });
 
     if (filtered.length === 0) {
       groupsListEl.innerHTML =
@@ -290,6 +309,18 @@
     modalAlert.className = 'alert alert-error show';
   }
 
+  function mountLocationPicker(selectedIds) {
+    locationPicker = Portal.LocationPicker.mount('user-location-picker', {
+      mode: 'multi',
+      selectedIds: selectedIds,
+      label: 'Assigned Locations *',
+      hint: 'Select every location where this staff user can sign in and access orders.',
+      onChange: function () {
+        renderCommissionGroupsPicker();
+      },
+    });
+  }
+
   function openCreate() {
     editingId = null;
     clearModalAlert();
@@ -301,6 +332,8 @@
     passwordHint.textContent =
       'Minimum 8 characters, with at least one letter and one number.';
     document.getElementById('status').value = 'Active';
+    var defLoc = Portal.Location.resolveForWrite();
+    mountLocationPicker(defLoc ? [defLoc] : undefined);
     commissionModeSelect.value = 'business';
     document.getElementById('sales_commission_percentage').value = '';
     selectedGroupIds = new Set();
@@ -321,6 +354,10 @@
     passwordHint.textContent =
       'Leave blank to keep the current password, or type a new one to reset it.';
     document.getElementById('status').value = user.status;
+    var locIds = Array.isArray(user.location_ids) && user.location_ids.length > 0
+      ? user.location_ids
+      : (user.location_id ? [user.location_id] : undefined);
+    mountLocationPicker(locIds);
     commissionModeSelect.value = user.commission_mode || (user.sales_commission_percentage != null ? 'user' : 'business');
     document.getElementById('sales_commission_percentage').value =
       user.sales_commission_percentage != null ? String(user.sales_commission_percentage) : '';
@@ -348,10 +385,17 @@
       parsedCommission = Math.round(numComm * 100) / 100;
     }
 
+    var locCheck = locationPicker
+      ? locationPicker.validate()
+      : { valid: true, locationIds: [] };
+    if (!locCheck.valid) return showModalError(locCheck.message);
+
     var body = {
       username: document.getElementById('username').value.trim(),
       email: document.getElementById('email').value.trim(),
       status: document.getElementById('status').value,
+      location_ids: locCheck.locationIds,
+      location_id: locCheck.locationIds[0],
       commission_mode: mode,
       sales_commission_percentage: allowsUserRules ? parsedCommission : null,
       commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
@@ -371,9 +415,12 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
+    var reqOpts = locCheck.locationIds.length > 1
+      ? { locationId: 'all' }
+      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
     var call = editingId
-      ? Api.put('/api/users/' + editingId, body)
-      : Api.post('/api/users', body);
+      ? Api.put('/api/users/' + editingId, body, reqOpts)
+      : Api.post('/api/users', body, reqOpts);
 
     call
       .then(function (payload) {
@@ -407,7 +454,12 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.patch('/api/users/' + user.id + '/status', { status: next })
+      var uLocId = user.location_id || (Array.isArray(user.location_ids) && user.location_ids[0]);
+      Api.patch(
+        '/api/users/' + user.id + '/status',
+        { status: next },
+        uLocId ? { locationId: uLocId } : undefined
+      )
         .then(function (payload) {
           toast(payload.message);
           return load();
@@ -429,7 +481,8 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.del('/api/users/' + user.id)
+      var uLocId = user.location_id || (Array.isArray(user.location_ids) && user.location_ids[0]);
+      Api.del('/api/users/' + user.id, uLocId ? { locationId: uLocId } : undefined)
         .then(function (payload) {
           toast(payload.message);
           return load();
@@ -483,7 +536,14 @@
     renderCommissionGroupsPicker();
   });
   Portal.bindModalDismiss('user-modal');
+  window.addEventListener('portal:location-change', function () {
+    usersState.page = 1;
+    loadGroups();
+    load();
+  });
 
-  loadGroups();
-  load();
+  Portal.Location.ready().then(function () {
+    loadGroups();
+    load();
+  });
 })();

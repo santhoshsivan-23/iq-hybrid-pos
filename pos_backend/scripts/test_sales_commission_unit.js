@@ -129,8 +129,8 @@ async function runTests() {
   assert.equal(commissionService.parseCommissionEnabledFlag(null), null);
 
   const orderCtrlSrc = fs.readFileSync(path.join(backendRoot, 'controllers', 'orderController.js'), 'utf8');
-  assert.ok(orderCtrlSrc.includes('shouldRunOrderCommission(conn, businessId, req.body)'));
-  assert.ok(orderCtrlSrc.includes('shouldRunOrderCommission(conn, orderBusinessId, req.body)'));
+  assert.ok(orderCtrlSrc.includes('shouldRunOrderCommission(conn, businessId, req.body, orderLocationId)'));
+  assert.ok(orderCtrlSrc.includes('shouldRunOrderCommission(conn, orderBusinessId, req.body, orderLocationId)'));
   assert.ok(!orderCtrlSrc.includes('processRefund') || !orderCtrlSrc.slice(orderCtrlSrc.indexOf('async function processRefund')).includes('calculateAndPersistOrderCommission'));
 
   // ── 2. Master OFF & User 'none' / 'business' query short-circuit ──
@@ -278,6 +278,9 @@ async function runTests() {
   let mockEnabledState = 0;
   db.execute = async (sql, params = []) => {
     const s = sql.replace(/\s+/g, ' ').trim();
+    if (s.includes('FROM locations')) {
+      return [[{ id: 1, business_id: '100', name: 'Main Location', status: 'Active', is_default: 1 }]];
+    }
     if (s.includes('FROM sales_commission_configs')) {
       return [[{
         is_commission_enabled: mockEnabledState,
@@ -289,7 +292,7 @@ async function runTests() {
       }]];
     }
     if (s.startsWith('INSERT INTO sales_commission_configs')) {
-      const enabledInSql = s.includes('VALUES (?, 0,') ? 0 : params[1];
+      const enabledInSql = s.includes('VALUES (?, ?, 0,') ? 0 : params[2];
       mockEnabledState = enabledInSql;
       dbWrites.push({ sql: s, params, enabledInSql });
       return [{ affectedRows: 1 }];
@@ -354,6 +357,9 @@ async function runTests() {
     let deactivatedCalled = false;
     db.execute = async (sql) => {
       const s = sql.replace(/\s+/g, ' ').trim();
+      if (s.includes('FROM locations')) {
+        return [[{ id: 1, business_id: '100', name: 'Main Location', status: 'Active', is_default: 1 }]];
+      }
       if (s.includes('FROM businesses')) return [[{ module_sales_commission: 0 }]];
       if (s.includes('FROM sales_commission_configs')) {
         return [[{ is_commission_enabled: 1, commission_type: 'Fixed', minimum_order_amount: 0, fixed_commission_amount: 10, commission_percentage: 0, status: 'Active' }]];

@@ -44,6 +44,215 @@
     },
   };
 
+  // ── Location State ────────────────────────────────────
+
+  var _locCache = [];
+  var _locDefaultId = null;
+  var _locSingleOnly = false;
+  var _locPromise = null;
+  var _locLoaded = false;
+
+  function locationStorageKey() {
+    var user = Session.user();
+    var bizId = (user && user.business_id) ? String(user.business_id).trim() : '';
+    if (!bizId) {
+      try {
+        var sp = new URLSearchParams(window.location.search);
+        bizId = sp.get('business_id') || sp.get('businessId') || 'default';
+      } catch (_) {
+        bizId = 'default';
+      }
+    }
+    return 'pos_portal_location_' + bizId;
+  }
+
+  function readStoredLocationRaw() {
+    try {
+      return localStorage.getItem(locationStorageKey());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeStoredLocationRaw(val) {
+    try {
+      if (val === null || val === undefined || val === '') {
+        localStorage.removeItem(locationStorageKey());
+      } else {
+        localStorage.setItem(locationStorageKey(), String(val));
+      }
+    } catch (_) {}
+  }
+
+  function getEffectiveSelectedValue() {
+    var stored = readStoredLocationRaw();
+    if (stored === 'all') {
+      if (!_locSingleOnly) return 'all';
+      return _locDefaultId ? String(_locDefaultId) : (_locCache[0] ? String(_locCache[0].id) : '');
+    }
+    if (stored && /^\d+$/.test(String(stored))) {
+      if (_locLoaded && _locCache.length > 0) {
+        var exists = _locCache.some(function (l) { return String(l.id) === String(stored); });
+        if (!exists) {
+          return _locDefaultId ? String(_locDefaultId) : String(_locCache[0].id);
+        }
+      }
+      return String(stored);
+    }
+    if (_locDefaultId) return String(_locDefaultId);
+    if (_locCache.length > 0) return String(_locCache[0].id);
+    return '';
+  }
+
+  var Location = {
+    setSingleOnly: function (flag) {
+      _locSingleOnly = Boolean(flag);
+    },
+
+    isSingleOnly: function () {
+      return _locSingleOnly;
+    },
+
+    list: function () {
+      return _locCache.slice();
+    },
+
+    activeList: function () {
+      return _locCache.filter(function (l) { return l.status === 'Active'; });
+    },
+
+    getDefaultLocationId: function () {
+      if (_locDefaultId) return _locDefaultId;
+      var def = _locCache.find(function (l) { return l.is_default; }) || _locCache[0];
+      return def ? Number(def.id) : null;
+    },
+
+    getById: function (id) {
+      var num = Number(id);
+      return _locCache.find(function (l) { return Number(l.id) === num; }) || null;
+    },
+
+    getSelected: function () {
+      var val = getEffectiveSelectedValue();
+      return val || null;
+    },
+
+    isAllSelected: function () {
+      return getEffectiveSelectedValue() === 'all';
+    },
+
+    getHeaderValue: function () {
+      var val = getEffectiveSelectedValue();
+      return val || null;
+    },
+
+    resolveForWrite: function () {
+      var val = getEffectiveSelectedValue();
+      if (val && val !== 'all' && /^\d+$/.test(String(val))) {
+        var chosen = Location.getById(Number(val));
+        if (!chosen || chosen.status === 'Active') {
+          return Number(val);
+        }
+      }
+      var activeDef = _locCache.find(function (l) { return l.is_default && l.status === 'Active'; });
+      if (activeDef) return Number(activeDef.id);
+      var firstActive = _locCache.find(function (l) { return l.status === 'Active'; });
+      if (firstActive) return Number(firstActive.id);
+      return Location.getDefaultLocationId();
+    },
+
+    setSelected: function (val, opts) {
+      opts = opts || {};
+      var normalized = (val === 'all' && !_locSingleOnly) ? 'all' : (val ? String(val).trim() : '');
+      if (val === 'all' && _locSingleOnly) {
+        normalized = _locDefaultId ? String(_locDefaultId) : (_locCache[0] ? String(_locCache[0].id) : '');
+      }
+      var prev = getEffectiveSelectedValue();
+      writeStoredLocationRaw(normalized || null);
+
+      var selectEl = document.getElementById('portal-location-select');
+      if (selectEl && normalized) {
+        selectEl.value = normalized;
+      }
+
+      if (!opts.silent && normalized !== prev) {
+        var detail = {
+          value: normalized,
+          isAll: normalized === 'all',
+          locationId: normalized && normalized !== 'all' ? Number(normalized) : null,
+          location: normalized && normalized !== 'all' ? Location.getById(Number(normalized)) : null,
+        };
+        try {
+          window.dispatchEvent(new CustomEvent('portal:location-change', { detail: detail }));
+        } catch (_) {}
+      }
+    },
+
+    load: function (force) {
+      if (_locPromise && !force) return _locPromise;
+      var beforeVal = getEffectiveSelectedValue();
+      _locPromise = request('GET', '/api/locations', undefined, { skipLocationHeader: true })
+        .then(function (data) {
+          _locCache = Array.isArray(data.locations) ? data.locations : [];
+          _locDefaultId = data.default_location_id ? Number(data.default_location_id) : null;
+          if (!_locDefaultId && _locCache.length > 0) {
+            var def = _locCache.find(function (l) { return l.is_default; }) || _locCache[0];
+            _locDefaultId = def ? Number(def.id) : null;
+          }
+          _locLoaded = true;
+
+          var stored = readStoredLocationRaw();
+          if (stored && stored !== 'all') {
+            var exists = _locCache.some(function (l) { return String(l.id) === String(stored); });
+            if (!exists && _locDefaultId) {
+              writeStoredLocationRaw(String(_locDefaultId));
+            }
+          } else if (!stored && _locDefaultId) {
+            writeStoredLocationRaw(String(_locDefaultId));
+          }
+
+          var afterVal = getEffectiveSelectedValue();
+          try {
+            window.dispatchEvent(new CustomEvent('portal:locations-loaded', {
+              detail: { locations: _locCache.slice(), selected: afterVal },
+            }));
+          } catch (_) {}
+
+          if (beforeVal && afterVal && beforeVal !== afterVal) {
+            try {
+              window.dispatchEvent(new CustomEvent('portal:location-change', {
+                detail: {
+                  value: afterVal,
+                  isAll: afterVal === 'all',
+                  locationId: afterVal !== 'all' ? Number(afterVal) : null,
+                  location: afterVal !== 'all' ? Location.getById(Number(afterVal)) : null,
+                },
+              }));
+            } catch (_) {}
+          }
+          return _locCache.slice();
+        })
+        .catch(function () {
+          _locLoaded = true;
+          return _locCache.slice();
+        });
+      return _locPromise;
+    },
+
+    refresh: function () {
+      return Location.load(true).then(function (locs) {
+        try {
+          window.dispatchEvent(new CustomEvent('portal:locations-updated', { detail: { locations: locs } }));
+        } catch (_) {}
+        return locs;
+      });
+    },
+
+    ready: function () {
+      return _locPromise || Location.load(false);
+    },
+  };
+
   // ── API ───────────────────────────────────────────────
 
   /**
@@ -57,14 +266,11 @@
   }
   ApiError.prototype = Object.create(Error.prototype);
 
-  function request(method, path, body) {
-    var options = {
-      method: method,
-      headers: { 'Content-Type': 'application/json' },
-    };
-
+  function buildAuthHeaders(extraHeaders, opts) {
+    opts = opts || {};
+    var headers = Object.assign({}, extraHeaders || {});
     var token = Session.token();
-    if (token) options.headers.Authorization = 'Bearer ' + token;
+    if (token) headers.Authorization = 'Bearer ' + token;
     var user = Session.user();
     var bizId = user && user.business_id;
     if (!bizId) {
@@ -73,7 +279,21 @@
         bizId = sp.get('business_id') || sp.get('businessId');
       } catch (_) {}
     }
-    if (bizId) options.headers['X-Business-Id'] = String(bizId);
+    if (bizId) headers['X-Business-Id'] = String(bizId);
+    if (!opts.skipLocationHeader) {
+      var locHeader = (opts.locationId !== undefined && opts.locationId !== null && opts.locationId !== '')
+        ? String(opts.locationId)
+        : Location.getHeaderValue();
+      if (locHeader) headers['X-Location-Id'] = locHeader;
+    }
+    return headers;
+  }
+
+  function request(method, path, body, opts) {
+    var options = {
+      method: method,
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, opts),
+    };
     if (body !== undefined) options.body = JSON.stringify(body);
 
     return fetch(path, options).then(function (response) {
@@ -111,20 +331,8 @@
     opts = opts || {};
     var options = {
       method: opts.method || 'GET',
-      headers: {},
+      headers: buildAuthHeaders({}, opts),
     };
-
-    var token = Session.token();
-    if (token) options.headers.Authorization = 'Bearer ' + token;
-    var user = Session.user();
-    var bizId = user && user.business_id;
-    if (!bizId) {
-      try {
-        var sp = new URLSearchParams(window.location.search);
-        bizId = sp.get('business_id') || sp.get('businessId');
-      } catch (_) {}
-    }
-    if (bizId) options.headers['X-Business-Id'] = String(bizId);
     if (opts.body !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(opts.body);
@@ -162,24 +370,12 @@
     });
   }
 
-  function uploadFormData(path, formData) {
+  function uploadFormData(path, formData, opts) {
     var options = {
       method: 'POST',
-      headers: {},
+      headers: buildAuthHeaders({}, opts),
       body: formData,
     };
-
-    var token = Session.token();
-    if (token) options.headers.Authorization = 'Bearer ' + token;
-    var user = Session.user();
-    var bizId = user && user.business_id;
-    if (!bizId) {
-      try {
-        var sp = new URLSearchParams(window.location.search);
-        bizId = sp.get('business_id') || sp.get('businessId');
-      } catch (_) {}
-    }
-    if (bizId) options.headers['X-Business-Id'] = String(bizId);
 
     return fetch(path, options).then(function (response) {
       if (response.status === 401) {
@@ -210,20 +406,21 @@
   }
 
   var Api = {
-    get: function (path) {
-      return request('GET', path);
+    authHeaders: buildAuthHeaders,
+    get: function (path, opts) {
+      return request('GET', path, undefined, opts);
     },
-    post: function (path, body) {
-      return request('POST', path, body);
+    post: function (path, body, opts) {
+      return request('POST', path, body, opts);
     },
-    put: function (path, body) {
-      return request('PUT', path, body);
+    put: function (path, body, opts) {
+      return request('PUT', path, body, opts);
     },
-    patch: function (path, body) {
-      return request('PATCH', path, body);
+    patch: function (path, body, opts) {
+      return request('PATCH', path, body, opts);
     },
-    del: function (path) {
-      return request('DELETE', path);
+    del: function (path, opts) {
+      return request('DELETE', path, undefined, opts);
     },
     fetchBlob: fetchBlob,
     uploadFormData: uploadFormData,
@@ -284,6 +481,7 @@
 
   global.Portal = {
     Session: Session,
+    Location: Location,
     Api: Api,
     ApiError: ApiError,
     escapeHtml: escapeHtml,

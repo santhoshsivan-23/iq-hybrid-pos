@@ -6252,6 +6252,237 @@ body.sidebar-collapsed .main {
   }
 }
 
+/* ── Multi-Location Header Selector & Modal Location Picker ── */
+
+.page-head-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.location-switcher-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface, #ffffff);
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 5px 10px 5px 10px;
+  min-height: 40px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.location-switcher-wrap:hover,
+.location-switcher-wrap:focus-within {
+  border-color: var(--accent, #10b981);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.12);
+}
+
+.location-switcher-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.location-switcher-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.location-switcher-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #64748b;
+  line-height: 1.1;
+}
+
+.location-switcher-select {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 4px 0 0 !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #0f172a !important;
+  outline: none !important;
+  cursor: pointer;
+  min-width: 155px;
+  max-width: 240px;
+  height: auto !important;
+}
+
+.loc-picker-field {
+  margin-bottom: 14px;
+}
+
+.loc-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.loc-picker-head > label {
+  margin-bottom: 0 !important;
+}
+
+.loc-picker-count {
+  font-weight: 600;
+  color: #059669;
+  font-size: 12px;
+}
+
+.loc-picker-select-all {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: #047857 !important;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+  margin-bottom: 0 !important;
+}
+
+.loc-picker-select-all input {
+  width: auto !important;
+  margin: 0 !important;
+  accent-color: #10b981;
+}
+
+.loc-picker-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+  max-height: 158px;
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.loc-picker-item {
+  display: flex !important;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  color: #0f172a;
+  cursor: pointer;
+  margin-bottom: 0 !important;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.loc-picker-item:hover {
+  border-color: #10b981;
+  background: #f0fdf4;
+}
+
+.loc-picker-item input[type="checkbox"] {
+  width: 15px !important;
+  height: 15px !important;
+  flex-shrink: 0;
+  margin: 0 !important;
+  accent-color: #10b981;
+}
+
+.loc-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.loc-picker-code {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.loc-picker-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #047857;
+  background: #d1fae5;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.loc-picker-tag.inactive {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+.loc-badges-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.loc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #dbeafe;
+  white-space: nowrap;
+}
+
+.loc-badge-all {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.loc-badge-more {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+
+.loc-badge.muted {
+  background: transparent;
+  border-color: transparent;
+  color: #94a3b8;
+}
+
+@media (max-width: 860px) {
+  .page-head-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .location-switcher-wrap {
+    flex: 1 1 auto;
+  }
+  .location-switcher-select {
+    max-width: none;
+    width: 100%;
+  }
+}
+
+
 
 
 

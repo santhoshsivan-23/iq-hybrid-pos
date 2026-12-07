@@ -154,4 +154,8 @@
   }
 
   loadSettings();
+
+  window.addEventListener('portal:location-change', function () {
+    loadSettings();
+  });
 })();

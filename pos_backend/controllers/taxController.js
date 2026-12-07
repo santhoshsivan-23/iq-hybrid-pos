@@ -7,6 +7,38 @@ const {
   getBusinessTaxConfig,
   setBusinessActiveTaxGroup,
 } = require('../utils/taxHelper');
+const {
+  resolveWriteLocationIds,
+  syncEntityLocations,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+function getReadLocationFilter(req) {
+  return {
+    locationId: req.locationScope === 'all' ? null : (req.locationId || null),
+    allowedLocationIds: req.locationScope === 'all' ? (req.locationIds || []) : null,
+  };
+}
+
+async function resolveSettingReadLocId(req, businessId) {
+  if (req.locationScope === 'single' && req.locationId) return Number(req.locationId);
+  const def = await getDefaultLocationForBusiness(businessId, db);
+  return def ? Number(def.id) : null;
+}
+
+async function authorizeTaxEntityAccess(junctionTable, fkCol, entityId, req) {
+  if (!req || !req.locationScope) return true;
+  const [rows] = await db.execute(
+    `SELECT location_id FROM ${junctionTable} WHERE ${fkCol} = ?`,
+    [entityId]
+  );
+  if (rows.length === 0) return true;
+  const entityLocIds = rows.map((r) => Number(r.location_id));
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) && entityLocIds.some((id) => req.locationIds.includes(id));
+  }
+  return entityLocIds.includes(Number(req.locationId));
+}
 
 function getBusinessId(req) {
   return String(
@@ -37,16 +69,19 @@ async function getTaxesAndGroups(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const activeOnly = String(req.query.active_only || '').toLowerCase() === 'true';
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const settingLocId = await resolveSettingReadLocId(req, businessId);
 
     const [bizTaxCfg, taxes, taxGroups] = await Promise.all([
-      getBusinessTaxConfig(db, businessId),
-      fetchTaxesForBusiness(db, businessId, { activeOnly }),
-      fetchTaxGroupsForBusiness(db, businessId, { activeOnly }),
+      getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
+      fetchTaxesForBusiness(db, businessId, { activeOnly, locationId, allowedLocationIds }),
+      fetchTaxGroupsForBusiness(db, businessId, { activeOnly, locationId, allowedLocationIds }),
     ]);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: settingLocId,
       default_tax_percentage: bizTaxCfg.fallbackTaxPercentage,
       active_tax_group_id: bizTaxCfg.activeTaxGroupId,
       active_tax_group: bizTaxCfg.activeTaxGroup,
@@ -84,6 +119,12 @@ async function createTax(req, res) {
       return res.status(400).json({ success: false, message: 'Tax percentage must be a valid number between 0 and 100.' });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const writeLocationIds = locCheck.locationIds;
+
     const [dup] = await db.execute(
       'SELECT id FROM taxes WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
       [businessId, name]
@@ -96,12 +137,15 @@ async function createTax(req, res) {
       'INSERT INTO taxes (business_id, name, percentage, status) VALUES (?, ?, ?, ?)',
       [businessId, name, percentage, status]
     );
+    await syncEntityLocations(db, 'tax_locations', 'tax_id', businessId, result.insertId, writeLocationIds);
 
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
     const [taxes, taxGroups] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId),
-      fetchTaxGroupsForBusiness(db, businessId),
+      fetchTaxesForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
     ]);
-    const created = taxes.find((t) => t.id === Number(result.insertId)) || null;
+    const allTaxes = await fetchTaxesForBusiness(db, businessId, {});
+    const created = allTaxes.find((t) => t.id === Number(result.insertId)) || null;
 
     return res.status(201).json({
       success: true,
@@ -138,7 +182,19 @@ async function updateTax(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Tax not found.' });
     }
+    if (!(await authorizeTaxEntityAccess('tax_locations', 'tax_id', taxId, req))) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this tax for the current location.' });
+    }
     const existing = existingRows[0];
+
+    let nextLocationIds = null;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
 
     const name = req.body?.name !== undefined ? String(req.body.name || '').trim() : String(existing.name || '').trim();
     const percentage =
@@ -172,13 +228,19 @@ async function updateTax(req, res) {
       'UPDATE taxes SET name = ?, percentage = ?, status = ? WHERE id = ? AND business_id = ?',
       [name, percentage, status, taxId, businessId]
     );
+    if (nextLocationIds) {
+      await syncEntityLocations(db, 'tax_locations', 'tax_id', businessId, taxId, nextLocationIds);
+    }
 
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const settingLocId = await resolveSettingReadLocId(req, businessId);
     const [taxes, taxGroups, bizTaxCfg] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId),
-      fetchTaxGroupsForBusiness(db, businessId),
-      getBusinessTaxConfig(db, businessId),
+      fetchTaxesForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
     ]);
-    const updated = taxes.find((t) => t.id === taxId) || null;
+    const allTaxes = await fetchTaxesForBusiness(db, businessId, {});
+    const updated = allTaxes.find((t) => t.id === taxId) || null;
 
     return res.status(200).json({
       success: true,
@@ -217,13 +279,19 @@ async function deleteTax(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Tax not found.' });
     }
+    if (!(await authorizeTaxEntityAccess('tax_locations', 'tax_id', taxId, req))) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this tax for the current location.' });
+    }
 
+    await db.execute('DELETE FROM tax_locations WHERE tax_id = ?', [taxId]);
     await db.execute('DELETE FROM taxes WHERE id = ? AND business_id = ?', [taxId, businessId]);
 
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const settingLocId = await resolveSettingReadLocId(req, businessId);
     const [taxes, taxGroups, bizTaxCfg] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId),
-      fetchTaxGroupsForBusiness(db, businessId),
-      getBusinessTaxConfig(db, businessId),
+      fetchTaxesForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
     ]);
 
     return res.status(200).json({
@@ -250,7 +318,12 @@ async function getTaxGroups(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const activeOnly = String(req.query.active_only || '').toLowerCase() === 'true';
-    const taxGroups = await fetchTaxGroupsForBusiness(db, businessId, { activeOnly });
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const taxGroups = await fetchTaxGroupsForBusiness(db, businessId, {
+      activeOnly,
+      locationId,
+      allowedLocationIds,
+    });
     return res.status(200).json({
       success: true,
       business_id: businessId,
@@ -317,6 +390,12 @@ async function createTaxGroup(req, res) {
     return res.status(400).json({ success: false, message: ownedCheck.message });
   }
 
+  const locCheck = await resolveWriteLocationIds(req, { multi: true });
+  if (!locCheck.valid) {
+    return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+  }
+  const writeLocationIds = locCheck.locationIds;
+
   const [dup] = await db.execute(
     'SELECT id FROM tax_groups WHERE business_id = ? AND LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
     [businessId, name]
@@ -334,6 +413,7 @@ async function createTaxGroup(req, res) {
       [businessId, name, description, status]
     );
     const groupId = Number(insertRes.insertId);
+    await syncEntityLocations(conn, 'tax_group_locations', 'tax_group_id', businessId, groupId, writeLocationIds);
 
     for (let i = 0; i < taxIds.length; i++) {
       await conn.execute(
@@ -344,8 +424,10 @@ async function createTaxGroup(req, res) {
 
     await conn.commit();
 
-    const taxGroups = await fetchTaxGroupsForBusiness(db, businessId);
-    const created = taxGroups.find((g) => g.id === groupId) || null;
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const taxGroups = await fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds });
+    const allGroups = await fetchTaxGroupsForBusiness(db, businessId, {});
+    const created = allGroups.find((g) => g.id === groupId) || null;
 
     return res.status(201).json({
       success: true,
@@ -382,7 +464,19 @@ async function updateTaxGroup(req, res) {
   if (existingRows.length === 0) {
     return res.status(404).json({ success: false, message: 'Tax group not found.' });
   }
+  if (!(await authorizeTaxEntityAccess('tax_group_locations', 'tax_group_id', groupId, req))) {
+    return res.status(403).json({ success: false, message: 'You do not have access to this tax group for the current location.' });
+  }
   const existing = existingRows[0];
+
+  let nextLocationIds = null;
+  if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    nextLocationIds = locCheck.locationIds;
+  }
 
   const name = req.body?.name !== undefined ? String(req.body.name || '').trim() : String(existing.name || '').trim();
   const description =
@@ -428,6 +522,9 @@ async function updateTaxGroup(req, res) {
       'UPDATE tax_groups SET name = ?, description = ?, status = ? WHERE id = ? AND business_id = ?',
       [name, description, status, groupId, businessId]
     );
+    if (nextLocationIds) {
+      await syncEntityLocations(conn, 'tax_group_locations', 'tax_group_id', businessId, groupId, nextLocationIds);
+    }
 
     if (hasTaxIdsField) {
       await conn.execute('DELETE FROM tax_group_taxes WHERE tax_group_id = ?', [groupId]);
@@ -441,11 +538,14 @@ async function updateTaxGroup(req, res) {
 
     await conn.commit();
 
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const settingLocId = await resolveSettingReadLocId(req, businessId);
     const [taxGroups, bizTaxCfg] = await Promise.all([
-      fetchTaxGroupsForBusiness(db, businessId),
-      getBusinessTaxConfig(db, businessId),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
     ]);
-    const updated = taxGroups.find((g) => g.id === groupId) || null;
+    const allGroups = await fetchTaxGroupsForBusiness(db, businessId, {});
+    const updated = allGroups.find((g) => g.id === groupId) || null;
 
     return res.status(200).json({
       success: true,
@@ -485,18 +585,24 @@ async function deleteTaxGroup(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Tax group not found.' });
     }
+    if (!(await authorizeTaxEntityAccess('tax_group_locations', 'tax_group_id', groupId, req))) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this tax group for the current location.' });
+    }
 
+    await db.execute('DELETE FROM tax_group_locations WHERE tax_group_id = ?', [groupId]);
     await db.execute('DELETE FROM tax_groups WHERE id = ? AND business_id = ?', [groupId, businessId]);
 
-    // Clear business active_tax_group_id if it pointed to this deleted group
+    // Clear active_tax_group_id if it pointed to this deleted group
     await db.execute(
       `UPDATE settings SET setting_value = '' WHERE business_id = ? AND setting_key = ? AND setting_value = ?`,
       [businessId, ACTIVE_TAX_GROUP_KEY, String(groupId)]
     );
 
+    const { locationId, allowedLocationIds } = getReadLocationFilter(req);
+    const settingLocId = await resolveSettingReadLocId(req, businessId);
     const [taxGroups, bizTaxCfg] = await Promise.all([
-      fetchTaxGroupsForBusiness(db, businessId),
-      getBusinessTaxConfig(db, businessId),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
+      getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
     ]);
     return res.status(200).json({
       success: true,
@@ -521,17 +627,23 @@ async function setActiveTaxGroup(req, res) {
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
+    const locCheck = await resolveWriteLocationIds(req, { multi: false, requireActive: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const targetLocationId = locCheck.locationIds[0];
     const rawGroupId = req.body?.tax_group_id ?? req.body?.active_tax_group_id ?? null;
-    await setBusinessActiveTaxGroup(db, businessId, rawGroupId);
+    await setBusinessActiveTaxGroup(db, businessId, rawGroupId, targetLocationId);
 
     const [bizTaxCfg, taxes, taxGroups] = await Promise.all([
-      getBusinessTaxConfig(db, businessId),
-      fetchTaxesForBusiness(db, businessId),
-      fetchTaxGroupsForBusiness(db, businessId),
+      getBusinessTaxConfig(db, businessId, { locationId: targetLocationId }),
+      fetchTaxesForBusiness(db, businessId, { locationId: targetLocationId }),
+      fetchTaxGroupsForBusiness(db, businessId, { locationId: targetLocationId }),
     ]);
 
     return res.status(200).json({
       success: true,
+      location_id: targetLocationId,
       message: bizTaxCfg.activeTaxGroup
         ? `Active Tax Group set to "${bizTaxCfg.activeTaxGroup.name}".`
         : 'Default single tax rate activated.',

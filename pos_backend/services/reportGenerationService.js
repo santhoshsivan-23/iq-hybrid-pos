@@ -55,13 +55,21 @@ function sanitizeFilters(rawFilters = {}) {
 
 function buildCanonicalFilterHash({
   businessId,
+  locationId = null,
+  allowedLocationIds = null,
   reportType,
   startDate,
   endDate,
   filters,
 }) {
+  const locKey = locationId && Number.isFinite(Number(locationId))
+    ? Number(locationId)
+    : (Array.isArray(allowedLocationIds)
+        ? `subset:${[...allowedLocationIds].map(Number).filter(Boolean).sort((a, b) => a - b).join(',')}`
+        : 'all');
   const canonicalPayload = JSON.stringify({
     business_id: String(businessId).trim(),
+    location_scope: locKey,
     report_type: reportType,
     start_date: startDate,
     end_date: endDate,
@@ -89,6 +97,8 @@ function formatReportJobRow(row) {
     id: Number(row.id),
     sidequest_job_id: row.sidequest_job_id != null ? Number(row.sidequest_job_id) : null,
     business_id: String(row.business_id),
+    location_id: row.location_id != null ? Number(row.location_id) : (filters.locationId != null ? Number(filters.locationId) : null),
+    location_name: row.location_name || filters.locationName || (row.location_id == null ? 'All Locations' : null),
     user_id: row.user_id != null ? Number(row.user_id) : null,
     generated_by:
       row.generated_by ||
@@ -224,34 +234,43 @@ async function startEmbeddedSidequestWorker() {
  * Checks whether any underlying order, refund, or cash float activity in the
  * covered period changed after an already-completed report PDF was built.
  */
-async function isCompletedReportStillFresh(businessId, startDate, endDate, completedAt) {
+async function isCompletedReportStillFresh(
+  businessId,
+  startDate,
+  endDate,
+  completedAt,
+  { locationId = null, allowedLocationIds = null } = {}
+) {
   if (!completedAt) return false;
   const startDt = `${startDate} 00:00:00`;
   const endDt = `${endDate} 23:59:59`;
   const completedDt = new Date(completedAt);
   if (Number.isNaN(completedDt.getTime())) return false;
 
+  const { buildOptionalLocationFilterSql } = require('../utils/locationValidator');
+  const locFilter = buildOptionalLocationFilterSql('location_id', { locationId, allowedLocationIds });
+
   const [[latestOrders], [latestRefunds], [latestFloat]] = await Promise.all([
     db.execute(
       `SELECT MAX(created_at) AS latest_at
          FROM orders
         WHERE business_id = ?
-          AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
+          AND created_at >= ? AND created_at <= ?${locFilter.clause}`,
+      [businessId, startDt, endDt, ...locFilter.params]
     ),
     db.execute(
       `SELECT MAX(created_at) AS latest_at
          FROM order_refunds
         WHERE business_id = ?
-          AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
+          AND created_at >= ? AND created_at <= ?${locFilter.clause}`,
+      [businessId, startDt, endDt, ...locFilter.params]
     ),
     db.execute(
       `SELECT MAX(created_at) AS latest_at
          FROM cash_float_transactions
         WHERE business_id = ?
-          AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
+          AND created_at >= ? AND created_at <= ?${locFilter.clause}`,
+      [businessId, startDt, endDt, ...locFilter.params]
     ),
   ]);
 
@@ -376,6 +395,9 @@ async function enqueueSidequestReportJob(payload) {
  */
 async function createOrReuseReportJob({
   businessId,
+  locationId = null,
+  allowedLocationIds = null,
+  locationName = null,
   userId = null,
   fallbackUserName = null,
   reportType = 'today',
@@ -409,15 +431,24 @@ async function createOrReuseReportJob({
 
   await reconcileDeadSidequestJobs(businessId);
 
+  const cleanLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const cleanAllowed = Array.isArray(allowedLocationIds)
+    ? allowedLocationIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+    : null;
   const sanitizedExtras = sanitizeFilters(filters);
   const storedFilters = {
     startDate: range.startDate,
     endDate: range.endDate,
     days: totalDays,
+    locationId: cleanLocId,
+    locationName: locationName || (cleanLocId ? `Location #${cleanLocId}` : 'All Locations'),
+    ...(cleanLocId == null && cleanAllowed ? { allowedLocationIds: cleanAllowed } : {}),
     ...sanitizedExtras,
   };
   const filterHash = buildCanonicalFilterHash({
     businessId,
+    locationId: cleanLocId,
+    allowedLocationIds: cleanLocId ? null : cleanAllowed,
     reportType: cleanType,
     startDate: range.startDate,
     endDate: range.endDate,
@@ -426,9 +457,10 @@ async function createOrReuseReportJob({
 
   // 1. Reuse existing active Pending/Processing job with the same filter_hash
   const [activeDupes] = await db.execute(
-    `SELECT r.*, ${GENERATED_BY_SQL}
+    `SELECT r.*, l.name AS location_name, ${GENERATED_BY_SQL}
        FROM report_generation_jobs r
        LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN locations l ON l.id = r.location_id
       WHERE r.business_id = ?
         AND r.filter_hash = ?
         AND r.status IN ('Pending', 'Processing')
@@ -447,9 +479,10 @@ async function createOrReuseReportJob({
 
   // 2. Reuse existing Completed job if PDF file exists on disk AND data has not changed since completed_at
   const [completedDupes] = await db.execute(
-    `SELECT r.*, ${GENERATED_BY_SQL}
+    `SELECT r.*, l.name AS location_name, ${GENERATED_BY_SQL}
        FROM report_generation_jobs r
        LEFT JOIN users u ON u.id = r.user_id
+       LEFT JOIN locations l ON l.id = r.location_id
       WHERE r.business_id = ?
         AND r.filter_hash = ?
         AND r.status = 'Completed'
@@ -466,7 +499,8 @@ async function createOrReuseReportJob({
         businessId,
         range.startDate,
         range.endDate,
-        existing.completed_at
+        existing.completed_at,
+        { locationId: cleanLocId, allowedLocationIds: cleanAllowed }
       );
       if (stillFresh) {
         return {
@@ -488,10 +522,11 @@ async function createOrReuseReportJob({
 
   const [insertRes] = await db.execute(
     `INSERT INTO report_generation_jobs
-       (business_id, user_id, generated_by_name, report_type, report_name, filters, filter_hash, status, progress)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'Pending', 0)`,
+       (business_id, location_id, user_id, generated_by_name, report_type, report_name, filters, filter_hash, status, progress)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 0)`,
     [
       businessId,
+      cleanLocId,
       userId,
       generatedByName,
       cleanType,
@@ -506,6 +541,9 @@ async function createOrReuseReportJob({
     const sqJob = await enqueueSidequestReportJob({
       reportJobId,
       businessId,
+      locationId: cleanLocId,
+      allowedLocationIds: cleanLocId ? null : cleanAllowed,
+      locationName: storedFilters.locationName,
       userId,
       generatedByName,
       reportType: cleanType,
@@ -539,6 +577,9 @@ async function createOrReuseReportJob({
 
 async function listReportJobs({
   businessId,
+  locationId = null,
+  allowedLocationIds = null,
+  isStaff = false,
   reportType = null,
   status = null,
   page = 1,
@@ -552,6 +593,27 @@ async function listReportJobs({
 
   const whereClauses = ['r.business_id = ?'];
   const params = [businessId];
+  const activeWhere = ['r.business_id = ?', "r.status IN ('Pending', 'Processing')"];
+  const activeParams = [businessId];
+
+  if (locationId && Number.isFinite(Number(locationId))) {
+    whereClauses.push('r.location_id = ?');
+    params.push(Number(locationId));
+    activeWhere.push('r.location_id = ?');
+    activeParams.push(Number(locationId));
+  } else if (isStaff && Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = allowedLocationIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (cleanAllowed.length === 0) {
+      whereClauses.push('1 = 0');
+      activeWhere.push('1 = 0');
+    } else {
+      const ph = cleanAllowed.map(() => '?').join(',');
+      whereClauses.push(`r.location_id IN (${ph})`);
+      params.push(...cleanAllowed);
+      activeWhere.push(`r.location_id IN (${ph})`);
+      activeParams.push(...cleanAllowed);
+    }
+  }
 
   if (reportType && reportType !== 'all') {
     const cleanType = normalizeReportType(reportType);
@@ -566,6 +628,7 @@ async function listReportJobs({
   }
 
   const whereSql = whereClauses.join(' AND ');
+  const activeWhereSql = activeWhere.join(' AND ');
 
   const [[countRow], [rows], [activeRows]] = await Promise.all([
     db.execute(
@@ -573,25 +636,24 @@ async function listReportJobs({
       params
     ),
     db.query(
-      `SELECT r.*, ${GENERATED_BY_SQL}
+      `SELECT r.*, l.name AS location_name, ${GENERATED_BY_SQL}
          FROM report_generation_jobs r
          LEFT JOIN users u ON u.id = r.user_id
+         LEFT JOIN locations l ON l.id = r.location_id
         WHERE ${whereSql}
         ORDER BY r.created_at DESC, r.id DESC
         LIMIT ${safeLimit} OFFSET ${offset}`,
       params
     ),
-    // Also fetch currently generating reports for this business so the banner always shows
-    // WHICH report is currently running regardless of active page or report tab
     db.execute(
-      `SELECT r.*, ${GENERATED_BY_SQL}
+      `SELECT r.*, l.name AS location_name, ${GENERATED_BY_SQL}
          FROM report_generation_jobs r
          LEFT JOIN users u ON u.id = r.user_id
-        WHERE r.business_id = ?
-          AND r.status IN ('Pending', 'Processing')
+         LEFT JOIN locations l ON l.id = r.location_id
+        WHERE ${activeWhereSql}
         ORDER BY r.created_at DESC, r.id DESC
         LIMIT 20`,
-      [businessId]
+      activeParams
     ),
   ]);
 
@@ -610,33 +672,42 @@ async function listReportJobs({
   };
 }
 
-async function getReportJobById(jobId, businessId) {
+async function getReportJobById(jobId, businessId, { locationId = null, allowedLocationIds = null, isStaff = false } = {}) {
   await reconcileDeadSidequestJobs(businessId);
-  const [rows] = await db.execute(
-    `SELECT r.*, ${GENERATED_BY_SQL}
+  let sql = `SELECT r.*, l.name AS location_name, ${GENERATED_BY_SQL}
        FROM report_generation_jobs r
        LEFT JOIN users u ON u.id = r.user_id
-      WHERE r.id = ? AND r.business_id = ?
-      LIMIT 1`,
-    [jobId, businessId]
-  );
+       LEFT JOIN locations l ON l.id = r.location_id
+      WHERE r.id = ? AND r.business_id = ?`;
+  const params = [jobId, businessId];
+  if (isStaff && Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = allowedLocationIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (cleanAllowed.length === 0) return null;
+    sql += ` AND r.location_id IN (${cleanAllowed.map(() => '?').join(',')})`;
+    params.push(...cleanAllowed);
+  }
+  sql += ' LIMIT 1';
+  const [rows] = await db.execute(sql, params);
   if (!rows || rows.length === 0) return null;
   return formatReportJobRow(rows[0]);
 }
 
-async function getRawReportJobById(jobId, businessId) {
-  const [rows] = await db.execute(
-    `SELECT *
-       FROM report_generation_jobs
-      WHERE id = ? AND business_id = ?
-      LIMIT 1`,
-    [jobId, businessId]
-  );
+async function getRawReportJobById(jobId, businessId, { allowedLocationIds = null, isStaff = false } = {}) {
+  let sql = `SELECT * FROM report_generation_jobs WHERE id = ? AND business_id = ?`;
+  const params = [jobId, businessId];
+  if (isStaff && Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = allowedLocationIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (cleanAllowed.length === 0) return null;
+    sql += ` AND location_id IN (${cleanAllowed.map(() => '?').join(',')})`;
+    params.push(...cleanAllowed);
+  }
+  sql += ' LIMIT 1';
+  const [rows] = await db.execute(sql, params);
   return rows && rows[0] ? rows[0] : null;
 }
 
-async function retryReportJob(jobId, businessId, userId = null, fallbackUserName = null) {
-  const row = await getRawReportJobById(jobId, businessId);
+async function retryReportJob(jobId, businessId, userId = null, fallbackUserName = null, accessOpts = {}) {
+  const row = await getRawReportJobById(jobId, businessId, accessOpts);
   if (!row) {
     const err = new Error('Generated report job not found.');
     err.statusCode = 404;
@@ -678,6 +749,9 @@ async function retryReportJob(jobId, businessId, userId = null, fallbackUserName
     const sqJob = await enqueueSidequestReportJob({
       reportJobId: Number(row.id),
       businessId,
+      locationId: row.location_id != null ? Number(row.location_id) : (parsedFilters.locationId || null),
+      allowedLocationIds: parsedFilters.allowedLocationIds || null,
+      locationName: parsedFilters.locationName || null,
       userId: userId || row.user_id,
       generatedByName,
       reportType: row.report_type,

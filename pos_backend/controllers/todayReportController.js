@@ -27,6 +27,10 @@ function resolveAuthorizedScope(req) {
   }
   return {
     businessId: tokenBiz,
+    locationId: req.locationId || null,
+    allowedLocationIds: Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : null,
+    locationName: req.location?.name || (req.locationScope === 'all' ? 'All Locations' : null),
+    isStaff: Boolean(req.user && req.user.role === 'Staff'),
     userId: req.user?.id != null ? Number(req.user.id) : null,
     username: req.user?.username || null,
   };
@@ -64,6 +68,9 @@ async function generateBackgroundReport(req, res) {
 
     const result = await createOrReuseReportJob({
       businessId: scope.businessId,
+      locationId: scope.locationId,
+      allowedLocationIds: scope.allowedLocationIds,
+      locationName: scope.locationName,
       userId: scope.userId,
       fallbackUserName: scope.username,
       reportType,
@@ -123,6 +130,9 @@ async function listGeneratedReports(req, res) {
 
     const data = await listReportJobs({
       businessId: scope.businessId,
+      locationId: scope.locationId,
+      allowedLocationIds: scope.allowedLocationIds,
+      isStaff: scope.isStaff,
       reportType,
       status,
       page,
@@ -158,7 +168,11 @@ async function getGeneratedReportStatus(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid report job ID.' });
     }
 
-    const job = await getReportJobById(jobId, scope.businessId);
+    const job = await getReportJobById(jobId, scope.businessId, {
+      locationId: scope.locationId,
+      allowedLocationIds: scope.allowedLocationIds,
+      isStaff: scope.isStaff,
+    });
     if (!job) {
       return res.status(404).json({ success: false, message: 'Generated report not found.' });
     }
@@ -187,7 +201,10 @@ async function loadVerifiedCompletedReportRow(req) {
     return { errorStatus: 400, message: 'Invalid report job ID.' };
   }
 
-  const row = await getRawReportJobById(jobId, scope.businessId);
+  const row = await getRawReportJobById(jobId, scope.businessId, {
+    allowedLocationIds: scope.allowedLocationIds,
+    isStaff: scope.isStaff,
+  });
   if (!row) {
     return { errorStatus: 404, message: 'Generated report not found.' };
   }
@@ -283,15 +300,22 @@ async function getGeneratedReportData(req, res) {
       });
     }
 
+    const jobLocOpts = {
+      locationId: row.location_id != null ? Number(row.location_id) : (filters.locationId || null),
+      allowedLocationIds: Array.isArray(filters.allowedLocationIds)
+        ? filters.allowedLocationIds
+        : scope.allowedLocationIds,
+    };
+
     let reportData = null;
     if (row.report_type === 'products') {
-      reportData = await calculateProductReportData(scope.businessId, range);
+      reportData = await calculateProductReportData(scope.businessId, range, jobLocOpts);
     } else if (row.report_type === 'category') {
-      reportData = await calculateCategoryReportData(scope.businessId, range);
+      reportData = await calculateCategoryReportData(scope.businessId, range, jobLocOpts);
     } else if (row.report_type === 'hourly') {
-      reportData = await calculateHourlyReportData(scope.businessId, range);
+      reportData = await calculateHourlyReportData(scope.businessId, range, jobLocOpts);
     } else {
-      reportData = await calculateTodaysReportData(scope.businessId, range);
+      reportData = await calculateTodaysReportData(scope.businessId, range, jobLocOpts);
     }
 
     return res.status(200).json({
@@ -340,7 +364,8 @@ async function retryGeneratedReport(req, res) {
       jobId,
       scope.businessId,
       scope.userId,
-      scope.username
+      scope.username,
+      { allowedLocationIds: scope.allowedLocationIds, isStaff: scope.isStaff }
     );
 
     return res.status(202).json({

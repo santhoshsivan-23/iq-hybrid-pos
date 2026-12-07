@@ -32,11 +32,12 @@ async function runTests() {
   console.log('✅ tables table has pax column:', cols[0]);
 
   // 2. Fetch or create a test floor
-  const [floors] = await db.execute('SELECT id FROM floors LIMIT 1');
+  const [floors] = await db.execute('SELECT id, business_id FROM floors LIMIT 1');
   if (floors.length === 0) {
     throw new Error('No floors found in database');
   }
   const floorId = floors[0].id;
+  const floorBiz = floors[0].business_id || '988';
 
   // 3. Test addTable with valid pax
   console.log('2. Testing addTable with valid pax...');
@@ -123,7 +124,7 @@ async function runTests() {
 
   // 8. Test settingsController.syncSettings
   console.log('7. Testing syncSettings pax...');
-  const syncReq = { headers: {} };
+  const syncReq = { query: { business_id: floorBiz }, headers: {} };
   const syncRes = mockRes();
   await settingsController.syncSettings(syncReq, syncRes);
   if (syncRes.statusCode !== 200 || !syncRes.body.tables) {

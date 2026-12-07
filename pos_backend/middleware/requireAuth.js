@@ -28,6 +28,7 @@ function requireAuth(req, res, next) {
       business_id: payload.business_id,
       username: payload.username,
       role: payload.role,
+      location_id: payload.location_id ?? null,
       pwd_fp: payload.pwd_fp || null,
     };
     return next();

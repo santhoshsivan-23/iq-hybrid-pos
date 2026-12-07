@@ -1,6 +1,16 @@
 const db = require('../config/db');
+const {
+  resolveWriteLocationIds,
+  buildJunctionLocationFilterSql,
+  hydrateLocationsMap,
+  syncEntityLocations,
+  getEntityLocationIds,
+} = require('../utils/locationValidator');
 
 function resolveBusinessId(req) {
+  if (req.businessId && String(req.businessId).trim()) {
+    return String(req.businessId).trim();
+  }
   if (req.query && req.query.business_id && String(req.query.business_id).trim()) {
     return String(req.query.business_id).trim();
   }
@@ -48,6 +58,31 @@ function parseIdArray(raw) {
   return [];
 }
 
+async function authorizePrinterGroup(groupId, businessId, req) {
+  const [rows] = await db.execute(
+    'SELECT * FROM printer_groups WHERE id = ? AND business_id = ?',
+    [groupId, businessId]
+  );
+  if (rows.length === 0) return { found: false, authorized: false, row: null };
+  const row = rows[0];
+  if (!req || !req.locationScope) return { found: true, authorized: true, row };
+
+  const assignedIds = await getEntityLocationIds(
+    db,
+    'printer_group_locations',
+    'printer_group_id',
+    row.id
+  );
+  if (assignedIds.length === 0) {
+    return { found: true, authorized: req.user?.role !== 'Staff', row };
+  }
+  if (req.locationScope === 'all') {
+    const allowed = Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : [];
+    return { found: true, authorized: assignedIds.some((lid) => allowed.includes(lid)), row };
+  }
+  return { found: true, authorized: assignedIds.includes(Number(req.locationId)), row };
+}
+
 /**
  * GET /api/printer-groups
  * Returns all printer groups for the business, enriched with item counts and names.
@@ -62,9 +97,24 @@ async function getPrinterGroups(req, res) {
       });
     }
 
+    const locFilter = req.locationScope
+      ? buildJunctionLocationFilterSql('printer_group_locations', 'printer_group_id', 'pg', req)
+      : { clause: '1 = 1', params: [] };
+
     let [rows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE business_id = ? ORDER BY id DESC`,
-      [businessId]
+      `SELECT pg.*
+         FROM printer_groups pg
+        WHERE pg.business_id = ?
+          AND ${locFilter.clause}
+        ORDER BY pg.id DESC`,
+      [businessId, ...locFilter.params]
+    );
+
+    const locMap = await hydrateLocationsMap(
+      'printer_group_locations',
+      'printer_group_id',
+      rows.map((r) => r.id),
+      db
     );
 
     // Fetch all categories and products for name lookups
@@ -92,10 +142,14 @@ async function getPrinterGroups(req, res) {
       const productNames = productIds
         .map((id) => productMap.get(id))
         .filter(Boolean);
+      const locs = locMap.get(Number(row.id)) || [];
 
       return {
         id: row.id,
         business_id: row.business_id,
+        location_id: locs[0]?.id || null,
+        location_ids: locs.map((l) => l.id),
+        locations: locs,
         name: row.name,
         assignment_type: row.assignment_type || 'Category',
         category_ids: categoryIds,
@@ -139,19 +193,23 @@ async function getPrinterGroupById(req, res) {
     }
     const { id } = req.params;
 
-    const [rows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
-      [id, businessId]
-    );
-
-    if (rows.length === 0) {
+    const access = await authorizePrinterGroup(id, businessId, req);
+    if (!access.found) {
       return res.status(404).json({
         success: false,
         message: 'Printer group not found.',
       });
     }
+    if (!access.authorized) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Printer group is not assigned to the selected location.',
+      });
+    }
 
-    const row = rows[0];
+    const row = access.row;
+    const locMap = await hydrateLocationsMap('printer_group_locations', 'printer_group_id', [row.id], db);
+    const locs = locMap.get(Number(row.id)) || [];
     const categoryIds = parseIdArray(row.category_ids);
     const productIds = parseIdArray(row.product_ids);
 
@@ -160,6 +218,9 @@ async function getPrinterGroupById(req, res) {
       printer_group: {
         id: row.id,
         business_id: row.business_id,
+        location_id: locs[0]?.id || null,
+        location_ids: locs.map((l) => l.id),
+        locations: locs,
         name: row.name,
         assignment_type: row.assignment_type || 'Category',
         category_ids: categoryIds,
@@ -201,6 +262,15 @@ async function addPrinterGroup(req, res) {
       });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
+
     const trimmedName = String(name).trim();
     const type = assignment_type === 'Product' ? 'Product' : 'Category';
 
@@ -221,10 +291,13 @@ async function addPrinterGroup(req, res) {
     );
 
     const newId = result.insertId;
-    const [newRows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
-      [newId, businessId]
-    );
+    await syncEntityLocations(db, 'printer_group_locations', 'printer_group_id', businessId, newId, writeLocationIds);
+
+    const [[newRows], locMap] = await Promise.all([
+      db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [newId, businessId]),
+      hydrateLocationsMap('printer_group_locations', 'printer_group_id', [newId], db),
+    ]);
+    const locs = locMap.get(Number(newId)) || [];
 
     return res.status(201).json({
       success: true,
@@ -232,6 +305,9 @@ async function addPrinterGroup(req, res) {
       printer_group: {
         id: newRows[0].id,
         business_id: newRows[0].business_id,
+        location_id: locs[0]?.id || writeLocationIds[0],
+        location_ids: locs.map((l) => l.id),
+        locations: locs,
         name: newRows[0].name,
         assignment_type: newRows[0].assignment_type,
         category_ids: cleanCategoryIds,
@@ -274,16 +350,31 @@ async function updatePrinterGroup(req, res) {
       });
     }
 
-    const [existing] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
-      [id, businessId]
-    );
-
-    if (existing.length === 0) {
+    const access = await authorizePrinterGroup(id, businessId, req);
+    if (!access.found) {
       return res.status(404).json({
         success: false,
         message: 'Printer group not found or belongs to another business.',
       });
+    }
+    if (!access.authorized) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Printer group is not assigned to the selected location.',
+      });
+    }
+    const existingRow = access.row;
+
+    let nextLocationIds = null;
+    if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
     }
 
     const trimmedName = String(name).trim();
@@ -301,16 +392,21 @@ async function updatePrinterGroup(req, res) {
         type,
         JSON.stringify(cleanCategoryIds),
         JSON.stringify(cleanProductIds),
-        description !== undefined ? (description ? String(description).trim() : null) : existing[0].description,
+        description !== undefined ? (description ? String(description).trim() : null) : existingRow.description,
         id,
         businessId,
       ]
     );
 
-    const [updatedRows] = await db.execute(
-      `SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`,
-      [id, businessId]
-    );
+    if (nextLocationIds) {
+      await syncEntityLocations(db, 'printer_group_locations', 'printer_group_id', businessId, id, nextLocationIds);
+    }
+
+    const [[updatedRows], locMap] = await Promise.all([
+      db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [id, businessId]),
+      hydrateLocationsMap('printer_group_locations', 'printer_group_id', [id], db),
+    ]);
+    const locs = locMap.get(Number(id)) || [];
 
     return res.status(200).json({
       success: true,
@@ -318,6 +414,9 @@ async function updatePrinterGroup(req, res) {
       printer_group: {
         id: updatedRows[0].id,
         business_id: updatedRows[0].business_id,
+        location_id: locs[0]?.id || null,
+        location_ids: locs.map((l) => l.id),
+        locations: locs,
         name: updatedRows[0].name,
         assignment_type: updatedRows[0].assignment_type,
         category_ids: cleanCategoryIds,
@@ -350,6 +449,25 @@ async function deletePrinterGroup(req, res) {
       });
     }
     const { id } = req.params;
+
+    const access = await authorizePrinterGroup(id, businessId, req);
+    if (!access.found) {
+      return res.status(404).json({
+        success: false,
+        message: 'Printer group not found or belongs to another business.',
+      });
+    }
+    if (!access.authorized) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Printer group is not assigned to the selected location.',
+      });
+    }
+
+    await db.execute(
+      'DELETE FROM printer_group_locations WHERE printer_group_id = ? AND business_id = ?',
+      [id, businessId]
+    );
 
     const [result] = await db.execute(
       `DELETE FROM printer_groups WHERE id = ? AND business_id = ?`,

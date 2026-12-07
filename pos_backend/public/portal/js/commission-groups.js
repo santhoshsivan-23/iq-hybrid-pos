@@ -18,6 +18,7 @@
     categories: [],
     search: '',
     editingId: null,
+    locationPicker: null,
     targetType: 'Product',
     selectedProductIds: new Set(),
     selectedCategoryIds: new Set(),
@@ -104,7 +105,7 @@
 
     tableHost.innerHTML =
       '<div class="table-wrap"><table><thead><tr>' +
-        '<th>Group Name</th><th>Scope</th><th>Commission</th><th>Min. Units</th><th>Min. Amount</th>' +
+        '<th>Group Name</th><th>Locations</th><th>Scope</th><th>Commission</th><th>Min. Units</th><th>Min. Amount</th>' +
         '<th>Assigned Items</th><th>Status</th><th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
       filtered.map(function (g) {
@@ -122,6 +123,7 @@
         return (
           '<tr>' +
             '<td><div class="cell-strong">' + escapeHtml(g.name) + '</div></td>' +
+            '<td>' + Portal.renderLocationBadges(g, 2) + '</td>' +
             '<td><span class="badge ' + (isProd ? 'badge-primary' : 'badge-inactive') + '">' + escapeHtml(g.target_type) + '</span></td>' +
             '<td><strong>' + commText + '</strong></td>' +
             '<td>' + Number(g.minimum_units || 0) + '</td>' +
@@ -193,8 +195,8 @@
   function loadAll() {
     Promise.all([
       Api.get('/api/sales-commission/groups'),
-      Api.get('/api/products?limit=500'),
-      Api.get('/api/categories?limit=500'),
+      Api.get('/api/products?limit=500', { locationId: 'all' }),
+      Api.get('/api/categories?limit=500', { locationId: 'all' }),
     ])
       .then(function (results) {
         state.groups = (results[0] && results[0].groups) || [];
@@ -210,12 +212,23 @@
       });
   }
 
+  function mountLocationPicker(selectedIds) {
+    state.locationPicker = Portal.LocationPicker.mount('cg-location-picker', {
+      mode: 'multi',
+      selectedIds: selectedIds,
+      label: 'Assign to Locations *',
+      hint: 'Select every location where this commission group applies.',
+    });
+  }
+
   function openCreateModal() {
     state.editingId = null;
     modalTitle.textContent = 'Add Commission Group';
     saveBtn.textContent = 'Create Group';
     form.reset();
     clearModalError();
+    var defLoc = Portal.Location.resolveForWrite();
+    mountLocationPicker(defLoc ? [defLoc] : undefined);
     state.targetType = 'Product';
     targetSelect.value = 'Product';
     typeSelect.value = 'Percentage';
@@ -237,6 +250,10 @@
     modalTitle.textContent = 'Edit Commission Group';
     saveBtn.textContent = 'Save Changes';
     clearModalError();
+    var locIds = Array.isArray(g.location_ids) && g.location_ids.length > 0
+      ? g.location_ids
+      : (g.location_id ? [g.location_id] : undefined);
+    mountLocationPicker(locIds);
     nameInput.value = g.name || '';
     state.targetType = g.target_type || 'Product';
     targetSelect.value = state.targetType;
@@ -324,8 +341,15 @@
       return showModalError('Select at least one category for this commission group.');
     }
 
+    var locCheck = state.locationPicker
+      ? state.locationPicker.validate()
+      : { valid: true, locationIds: [] };
+    if (!locCheck.valid) return showModalError(locCheck.message);
+
     var body = {
       name: trimmedName,
+      location_ids: locCheck.locationIds,
+      location_id: locCheck.locationIds[0],
       target_type: state.targetType,
       commission_type: typeSelect.value,
       minimum_units: minUnits,
@@ -340,9 +364,12 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
+    var reqOpts = locCheck.locationIds.length > 1
+      ? { locationId: 'all' }
+      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
     var req = state.editingId
-      ? Api.put('/api/sales-commission/groups/' + state.editingId, body)
-      : Api.post('/api/sales-commission/groups', body);
+      ? Api.put('/api/sales-commission/groups/' + state.editingId, body, reqOpts)
+      : Api.post('/api/sales-commission/groups', body, reqOpts);
 
     req
       .then(function (res) {
@@ -367,11 +394,14 @@
     var group = state.groups.filter(function (g) { return g.id === id; })[0];
     if (!group) return;
 
+    var gLocId = group.location_id || (Array.isArray(group.location_ids) && group.location_ids[0]);
+    var rowOpts = gLocId ? { locationId: gLocId } : undefined;
+
     if (act === 'edit') {
       openEditModal(group);
     } else if (act === 'toggle') {
       var nextStatus = group.status === 'Active' ? 'Inactive' : 'Active';
-      Api.patch('/api/sales-commission/groups/' + group.id + '/status', { status: nextStatus })
+      Api.patch('/api/sales-commission/groups/' + group.id + '/status', { status: nextStatus }, rowOpts)
         .then(function (res) {
           toast((res && res.message) || 'Group marked ' + nextStatus + '.');
           loadAll();
@@ -387,7 +417,7 @@
         danger: true,
       }).then(function (ok) {
         if (!ok) return;
-        Api.del('/api/sales-commission/groups/' + group.id)
+        Api.del('/api/sales-commission/groups/' + group.id, rowOpts)
           .then(function (res) {
             toast((res && res.message) || 'Commission group deleted.');
             loadAll();
@@ -399,5 +429,6 @@
     }
   });
 
-  loadAll();
+  window.addEventListener('portal:location-change', loadAll);
+  Portal.Location.ready().then(loadAll);
 })();

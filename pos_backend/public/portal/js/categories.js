@@ -83,8 +83,11 @@
         '<th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
       categories.map(function (c) {
+        var locMeta = (c.locations || c.location_ids)
+          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(c, 2) + '</div>'
+          : '';
         return '<tr>' +
-          '<td><div class="cell-strong">' + escapeHtml(c.name) + '</div></td>' +
+          '<td><div class="cell-strong">' + escapeHtml(c.name) + '</div>' + locMeta + '</td>' +
           '<td>' + (c.description ? escapeHtml(c.description) : '\u2014') + '</td>' +
           '<td>' + statusBadge(c.status) + '</td>' +
           '<td class="actions-col"><div class="row-actions">' +
@@ -192,6 +195,8 @@
     document.getElementById('cat_status').value = draft.status || 'Active';
   }
 
+  var categoryLocPicker = null;
+
   function openModal(category) {
     editingId = category ? category.id : null;
     document.getElementById('modal-title').textContent =
@@ -204,6 +209,12 @@
       : Form.emptyCategory());
 
     clearAlert();
+    categoryLocPicker = Portal.LocationPicker.mount('category-location-picker', {
+      mode: 'multi',
+      includeInactive: Boolean(category),
+      selectedIds: category ? (category.location_ids || (category.location_id ? [category.location_id] : [])) : undefined,
+      label: 'Visible in Locations *',
+    });
     Portal.openModal('category-modal');
     document.getElementById('cat_name').focus();
   }
@@ -224,7 +235,16 @@
       return;
     }
 
+    var locErr = categoryLocPicker ? categoryLocPicker.validate() : null;
+    if (locErr) {
+      showAlert(locErr);
+      return;
+    }
+
     var body = Form.categoryToPayload(draft);
+    if (categoryLocPicker) {
+      body.location_ids = categoryLocPicker.getSelectedIds();
+    }
     var saveBtn = document.getElementById('modal-save');
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
@@ -308,4 +328,9 @@
   });
 
   load();
+
+  window.addEventListener('portal:location-change', function () {
+    categoriesState.page = 1;
+    load();
+  });
 })();

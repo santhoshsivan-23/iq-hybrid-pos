@@ -73,7 +73,7 @@ function parseCommissionEnabledFlag(raw) {
  * Gracefully falls back to `true` when tenant module tables/rows are absent
  * (e.g., offline mocked connection in unit tests).
  */
-async function isSalesCommissionModuleEnabled(runner, businessId) {
+async function isSalesCommissionModuleEnabled(runner, businessId, locationId = null) {
   const cleanBiz = businessId ? String(businessId).trim() : '';
   if (!runner || !cleanBiz) return false;
   try {
@@ -112,9 +112,20 @@ async function isSalesCommissionModuleEnabled(runner, businessId) {
 
     if (superAdminAllowed === false) return false;
 
+    const locNum = Number(locationId);
+    const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
     try {
+      if (hasLoc) {
+        const [locPmRows] = await runner.execute(
+          'SELECT module_sales_commission FROM pos_modules WHERE business_id = ? AND location_id = ? LIMIT 1',
+          [cleanBiz, locNum]
+        );
+        if (locPmRows.length > 0 && locPmRows[0].module_sales_commission !== undefined) {
+          return Number(locPmRows[0].module_sales_commission) === 1;
+        }
+      }
       const [pmRows] = await runner.execute(
-        'SELECT module_sales_commission FROM pos_modules WHERE business_id = ? LIMIT 1',
+        'SELECT module_sales_commission FROM pos_modules WHERE business_id = ? ORDER BY id ASC LIMIT 1',
         [cleanBiz]
       );
       if (pmRows.length > 0 && pmRows[0].module_sales_commission !== undefined) {
@@ -135,16 +146,25 @@ async function isSalesCommissionModuleEnabled(runner, businessId) {
 
 /**
  * Turns OFF `is_commission_enabled` in `sales_commission_configs` for a business
- * (used automatically whenever the Sales Commission module is turned off).
+ * (optionally scoped to `locationId`, used automatically whenever the Sales Commission module is turned off).
  */
-async function deactivateSalesCommissionConfig(runner, businessId) {
+async function deactivateSalesCommissionConfig(runner, businessId, locationId = null) {
   const cleanBiz = businessId ? String(businessId).trim() : '';
   if (!runner || !cleanBiz) return;
+  const locNum = Number(locationId);
+  const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
   try {
-    await runner.execute(
-      'UPDATE sales_commission_configs SET is_commission_enabled = 0 WHERE business_id = ?',
-      [cleanBiz]
-    );
+    if (hasLoc) {
+      await runner.execute(
+        'UPDATE sales_commission_configs SET is_commission_enabled = 0 WHERE business_id = ? AND location_id = ?',
+        [cleanBiz, locNum]
+      );
+    } else {
+      await runner.execute(
+        'UPDATE sales_commission_configs SET is_commission_enabled = 0 WHERE business_id = ?',
+        [cleanBiz]
+      );
+    }
   } catch (err) {
     if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
       throw err;
@@ -156,19 +176,28 @@ async function deactivateSalesCommissionConfig(runner, businessId) {
  * Single lightweight DB check used only when a caller omits
  * `sales_commission_enabled` from the order completion payload.
  */
-async function isCommissionEnabledInDb(runner, businessId) {
+async function isCommissionEnabledInDb(runner, businessId, locationId = null) {
   const cleanBiz = businessId ? String(businessId).trim() : '';
   if (!runner || !cleanBiz) return false;
+  const locNum = Number(locationId);
+  const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
   try {
-    if (!(await isSalesCommissionModuleEnabled(runner, cleanBiz))) {
+    if (!(await isSalesCommissionModuleEnabled(runner, cleanBiz, hasLoc ? locNum : null))) {
       return false;
     }
-    const [rows] = await runner.execute(
-      `SELECT is_commission_enabled
-         FROM sales_commission_configs
-        WHERE business_id = ? LIMIT 1`,
-      [cleanBiz]
-    );
+    const [rows] = hasLoc
+      ? await runner.execute(
+          `SELECT is_commission_enabled
+             FROM sales_commission_configs
+            WHERE business_id = ? AND location_id = ? LIMIT 1`,
+          [cleanBiz, locNum]
+        )
+      : await runner.execute(
+          `SELECT is_commission_enabled
+             FROM sales_commission_configs
+            WHERE business_id = ? ORDER BY id ASC LIMIT 1`,
+          [cleanBiz]
+        );
     return rows.length > 0 && Number(rows[0].is_commission_enabled) === 1;
   } catch (err) {
     if (err && err.code === 'ER_NO_SUCH_TABLE') return false;
@@ -199,20 +228,30 @@ async function loadUserAssignedGroupIds(runner, businessId, userId) {
   return ids;
 }
 
-async function loadBusinessCommissionConfig(runner, businessId) {
+async function loadBusinessCommissionConfig(runner, businessId, locationId = null) {
   if (!(await tableExists(runner, 'sales_commission_configs'))) {
     return { moduleEnabled: false, businessConfig: null };
   }
-  if (!(await isSalesCommissionModuleEnabled(runner, businessId))) {
+  const locNum = Number(locationId);
+  const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
+  if (!(await isSalesCommissionModuleEnabled(runner, businessId, hasLoc ? locNum : null))) {
     return { moduleEnabled: false, businessConfig: null };
   }
-  const [cfgRows] = await runner.execute(
-    `SELECT is_commission_enabled, commission_type, minimum_order_amount,
-            fixed_commission_amount, commission_percentage, status
-       FROM sales_commission_configs
-      WHERE business_id = ? LIMIT 1`,
-    [businessId]
-  );
+  const [cfgRows] = hasLoc
+    ? await runner.execute(
+        `SELECT is_commission_enabled, commission_type, minimum_order_amount,
+                fixed_commission_amount, commission_percentage, status
+           FROM sales_commission_configs
+          WHERE business_id = ? AND location_id = ? LIMIT 1`,
+        [businessId, locNum]
+      )
+    : await runner.execute(
+        `SELECT is_commission_enabled, commission_type, minimum_order_amount,
+                fixed_commission_amount, commission_percentage, status
+           FROM sales_commission_configs
+          WHERE business_id = ? ORDER BY id ASC LIMIT 1`,
+        [businessId]
+      );
   if (cfgRows.length === 0) {
     return { moduleEnabled: false, businessConfig: null };
   }
@@ -231,12 +270,15 @@ async function loadBusinessCommissionConfig(runner, businessId) {
 }
 
 /**
- * Loads active Product & Category groups (optionally restricted to `allowedGroupIds`)
- * plus Business Sales Commission Configuration for a business.
+ * Loads active Product & Category groups (optionally restricted to `allowedGroupIds`
+ * and/or `locationId`) plus Business Sales Commission Configuration for a business.
  */
-async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = null) {
+async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = null, locationId = null) {
   const productGroupMap = new Map();
   const categoryGroupMap = new Map();
+
+  const locNum = Number(locationId);
+  const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
 
   const shouldLoadGroups =
     allowedGroupIds === null || (allowedGroupIds instanceof Set && allowedGroupIds.size > 0);
@@ -249,6 +291,13 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
       const ph = idList.map(() => '?').join(', ');
       groupFilterSql = ` AND cg.id IN (${ph})`;
       groupFilterParams = idList;
+    }
+
+    let locFilterSql = '';
+    const locFilterParams = [];
+    if (hasLoc && (await tableExists(runner, 'commission_group_locations'))) {
+      locFilterSql = ` AND EXISTS (SELECT 1 FROM commission_group_locations cgl WHERE cgl.commission_group_id = cg.id AND cgl.location_id = ?)`;
+      locFilterParams.push(locNum);
     }
 
     if (await tableExists(runner, 'commission_group_products')) {
@@ -268,8 +317,9 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
             AND cg.status = 'Active'
             AND cg.is_deleted = 0
             ${groupFilterSql}
+            ${locFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId, ...groupFilterParams]
+        [businessId, businessId, ...groupFilterParams, ...locFilterParams]
       );
       for (const r of prodRows) {
         const pid = Number(r.product_id);
@@ -304,8 +354,9 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
             AND cg.status = 'Active'
             AND cg.is_deleted = 0
             ${groupFilterSql}
+            ${locFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId, ...groupFilterParams]
+        [businessId, businessId, ...groupFilterParams, ...locFilterParams]
       );
       for (const r of catRows) {
         const cid = Number(r.category_id);
@@ -324,7 +375,7 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
     }
   }
 
-  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(runner, businessId);
+  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(runner, businessId, locationId);
   return { moduleEnabled, productGroupMap, categoryGroupMap, businessConfig };
 }
 
@@ -349,7 +400,7 @@ function computeGroupItemCommission(group, qty, lineAmount) {
  */
 async function calculateAndPersistOrderCommission(
   conn,
-  { orderId, businessId, userId = null, username = null, orderTotal = null }
+  { orderId, businessId, locationId = null, userId = null, username = null, orderTotal = null }
 ) {
   const cleanBiz = businessId ? String(businessId).trim() : '';
   const numericOrderId = parseInt(orderId, 10);
@@ -363,7 +414,7 @@ async function calculateAndPersistOrderCommission(
 
   // Lock the completed order row in `orders`
   const [ordRows] = await conn.execute(
-    `SELECT id, business_id, order_status, grand_total, subtotal, user_id, username, commission_calculated_at
+    `SELECT id, business_id, location_id, order_status, grand_total, subtotal, user_id, username, commission_calculated_at
        FROM orders
       WHERE id = ? AND business_id = ?
       LIMIT 1 FOR UPDATE`,
@@ -375,6 +426,11 @@ async function calculateAndPersistOrderCommission(
   }
 
   const orderRec = ordRows[0];
+  const resolvedLocationId =
+    orderRec.location_id != null && Number.isFinite(Number(orderRec.location_id))
+      ? Number(orderRec.location_id)
+      : (locationId != null && Number.isFinite(Number(locationId)) ? Number(locationId) : null);
+
   if (orderRec.order_status !== 'Completed') {
     return { calculated: false, skipped: true, reason: 'not_completed' };
   }
@@ -416,9 +472,12 @@ async function calculateAndPersistOrderCommission(
     }
   }
 
-  // Authoritative check against DB business toggle (uses single indexed row lookup;
-  // avoids calculating if business master toggle was just disabled).
-  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(conn, cleanBiz);
+  // Authoritative check against DB business/location toggle
+  const { moduleEnabled, businessConfig } = await loadBusinessCommissionConfig(
+    conn,
+    cleanBiz,
+    resolvedLocationId
+  );
   if (!moduleEnabled || commissionMode === 'none') {
     await conn.execute(
       `UPDATE orders
@@ -433,6 +492,7 @@ async function calculateAndPersistOrderCommission(
       calculated: true,
       order_id: numericOrderId,
       business_id: cleanBiz,
+      location_id: resolvedLocationId,
       user_id: resolvedUserId,
       commission_type: null,
       commission_percentage: null,
@@ -471,7 +531,8 @@ async function calculateAndPersistOrderCommission(
     const { productGroupMap, categoryGroupMap } = await loadActiveRulesForBusiness(
       conn,
       cleanBiz,
-      allowedGroupIds
+      allowedGroupIds,
+      resolvedLocationId
     );
 
     const normalizedItems = itemRows.map((item) => {
@@ -710,8 +771,8 @@ async function calculateAndPersistOrderCommission(
           product_id, product_name, category_id, category_name,
           commission_group_id, group_name, rule_source, commission_type,
           minimum_order_amount, minimum_units, configured_value,
-          eligible_units, eligible_amount, commission_amount)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          eligible_units, eligible_amount, commission_amount, location_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         cleanBiz,
         numericOrderId,
@@ -732,6 +793,7 @@ async function calculateAndPersistOrderCommission(
         entry.eligible_units || 0,
         entry.eligible_amount,
         entry.commission_amount,
+        resolvedLocationId,
       ]
     );
   }
@@ -789,6 +851,7 @@ async function calculateAndPersistOrderCommission(
     calculated: true,
     order_id: numericOrderId,
     business_id: cleanBiz,
+    location_id: resolvedLocationId,
     user_id: resolvedUserId,
     commission_mode: commissionMode,
     commission_type: summaryType,

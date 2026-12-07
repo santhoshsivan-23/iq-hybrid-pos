@@ -4,6 +4,7 @@ const {
   mergeZReportRevenues,
 } = require('../controllers/cashFloatController');
 const { getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
+const { buildOptionalLocationFilterSql } = require('../utils/locationValidator');
 
 const round2 = (num) =>
   Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
@@ -112,6 +113,8 @@ async function iterateCompletedOrderBatches(
   startDt,
   endDt,
   {
+    locationId = null,
+    allowedLocationIds = null,
     selectColumns = 'id',
     batchSize = DEFAULT_ORDER_BATCH_SIZE,
     onBatch,
@@ -121,6 +124,7 @@ async function iterateCompletedOrderBatches(
     abortSignal = null,
   }
 ) {
+  const locFilter = buildOptionalLocationFilterSql('location_id', { locationId, allowedLocationIds });
   let totalOrders = 0;
   if (typeof onProgress === 'function') {
     const [[cntRow]] = await db.execute(
@@ -128,8 +132,8 @@ async function iterateCompletedOrderBatches(
          FROM orders
         WHERE business_id = ?
           AND order_status = 'Completed'
-          AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
+          AND created_at >= ? AND created_at <= ?${locFilter.clause}`,
+      [businessId, startDt, endDt, ...locFilter.params]
     );
     totalOrders = Number(cntRow?.total || 0);
   }
@@ -145,11 +149,11 @@ async function iterateCompletedOrderBatches(
          FROM orders
         WHERE business_id = ?
           AND order_status = 'Completed'
-          AND created_at >= ? AND created_at <= ?
+          AND created_at >= ? AND created_at <= ?${locFilter.clause}
           AND id > ?
         ORDER BY id ASC
         LIMIT ${safeLimit}`,
-      [businessId, startDt, endDt, lastId]
+      [businessId, startDt, endDt, ...locFilter.params, lastId]
     );
 
     if (!orders || orders.length === 0) {
@@ -275,12 +279,23 @@ async function fetchOrderRowsWithCouponDetails(orderBatch) {
 async function calculateTodaysReportData(
   businessId,
   range,
-  { onProgress = null, abortSignal = null, batchSize = DEFAULT_ORDER_BATCH_SIZE } = {}
+  {
+    locationId = null,
+    allowedLocationIds = null,
+    onProgress = null,
+    abortSignal = null,
+    batchSize = DEFAULT_ORDER_BATCH_SIZE,
+  } = {}
 ) {
   const { startDate, endDate, startDt, endDt, isRange, label } = range;
 
   await emitProgress(onProgress, 10);
   throwIfAborted(abortSignal);
+
+  const ordLoc = buildOptionalLocationFilterSql('location_id', { locationId, allowedLocationIds });
+  const orpLoc = buildOptionalLocationFilterSql('orp.location_id', { locationId, allowedLocationIds });
+  const rLoc = buildOptionalLocationFilterSql('r.location_id', { locationId, allowedLocationIds });
+  const bareLoc = buildOptionalLocationFilterSql('location_id', { locationId, allowedLocationIds });
 
   const [
     [orderRows],
@@ -304,7 +319,7 @@ async function calculateTodaysReportData(
                  FROM orders
                 WHERE business_id = ?
                   AND order_status = 'Completed'
-                  AND created_at >= ? AND created_at <= ?
+                  AND created_at >= ? AND created_at <= ?${ordLoc.clause}
              ) o
              JOIN order_payments op ON op.order_id = o.id
             GROUP BY COALESCE(NULLIF(TRIM(op.payment_method), ''), 'Cash')
@@ -319,7 +334,7 @@ async function calculateTodaysReportData(
                  FROM orders
                 WHERE business_id = ?
                   AND order_status = 'Completed'
-                  AND created_at >= ? AND created_at <= ?
+                  AND created_at >= ? AND created_at <= ?${ordLoc.clause}
              ) o
              LEFT JOIN order_payments op ON op.order_id = o.id
             WHERE op.id IS NULL
@@ -327,7 +342,7 @@ async function calculateTodaysReportData(
          ) combined
         GROUP BY pm
         ORDER BY total_amount DESC`,
-      [businessId, startDt, endDt, businessId, startDt, endDt]
+      [businessId, startDt, endDt, ...ordLoc.params, businessId, startDt, endDt, ...ordLoc.params]
     ),
     // 2. Refund breakdown by refund destination
     db.execute(
@@ -344,7 +359,7 @@ async function calculateTodaysReportData(
              FROM order_refund_payments orp
             WHERE orp.business_id = ?
               AND orp.refund_status = 'Completed'
-              AND orp.created_at >= ? AND orp.created_at <= ?
+              AND orp.created_at >= ? AND orp.created_at <= ?${orpLoc.clause}
 
            UNION ALL
 
@@ -356,20 +371,20 @@ async function calculateTodaysReportData(
              LEFT JOIN order_refund_payments orp ON orp.refund_id = r.id
             WHERE r.business_id = ?
               AND r.refund_status = 'Completed'
-              AND r.created_at >= ? AND r.created_at <= ?
+              AND r.created_at >= ? AND r.created_at <= ?${rLoc.clause}
               AND orp.id IS NULL
          ) combined_refunds
         GROUP BY LOWER(TRIM(COALESCE(NULLIF(raw_pm, ''), 'Cash')))
         ORDER BY total_amount DESC`,
-      [businessId, startDt, endDt, businessId, startDt, endDt]
+      [businessId, startDt, endDt, ...orpLoc.params, businessId, startDt, endDt, ...rLoc.params]
     ),
     db.execute(
       `SELECT COUNT(DISTINCT order_id) AS total_refunded_orders
          FROM order_refunds
         WHERE business_id = ?
           AND refund_status = 'Completed'
-          AND created_at >= ? AND created_at <= ?`,
-      [businessId, startDt, endDt]
+          AND created_at >= ? AND created_at <= ?${bareLoc.clause}`,
+      [businessId, startDt, endDt, ...bareLoc.params]
     ),
     // 3. Cash float transactions
     db.execute(
@@ -378,15 +393,15 @@ async function calculateTodaysReportData(
               COUNT(*) AS tx_count
          FROM cash_float_transactions
         WHERE business_id = ?
-          AND created_at >= ? AND created_at <= ?
+          AND created_at >= ? AND created_at <= ?${bareLoc.clause}
         GROUP BY transaction_type`,
-      [businessId, startDt, endDt]
+      [businessId, startDt, endDt, ...bareLoc.params]
     ),
     db.execute(
-      `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'`,
-      [businessId]
+      `SELECT COUNT(*) AS cnt FROM cash_shifts WHERE business_id = ? AND status = 'Open'${bareLoc.clause}`,
+      [businessId, ...bareLoc.params]
     ),
-    getBusinessRoundOffSettings(db, businessId),
+    getBusinessRoundOffSettings(db, businessId, locationId),
   ]);
 
   await emitProgress(onProgress, 20);
@@ -394,6 +409,8 @@ async function calculateTodaysReportData(
   // 4. Keyset-batched Z-Report Revenue & Deductions aggregation
   let mergedZRev = mergeZReportRevenues([]);
   await iterateCompletedOrderBatches(businessId, startDt, endDt, {
+    locationId,
+    allowedLocationIds,
     selectColumns: `id,
       payment_method,
       split_payments,
@@ -736,7 +753,13 @@ function parseLegacyInlineModifiers(rawName, netQty, maxLineNet) {
 async function calculateProductReportData(
   businessId,
   range,
-  { onProgress = null, abortSignal = null, batchSize = DEFAULT_ORDER_BATCH_SIZE } = {}
+  {
+    locationId = null,
+    allowedLocationIds = null,
+    onProgress = null,
+    abortSignal = null,
+    batchSize = DEFAULT_ORDER_BATCH_SIZE,
+  } = {}
 ) {
   const { startDate, endDate, startDt, endDt, label } = range;
 
@@ -774,6 +797,8 @@ async function calculateProductReportData(
   await emitProgress(onProgress, 20);
 
   await iterateCompletedOrderBatches(businessId, startDt, endDt, {
+    locationId,
+    allowedLocationIds,
     selectColumns: 'id',
     batchSize,
     onProgress,
@@ -1024,7 +1049,13 @@ async function calculateProductReportData(
 async function calculateHourlyReportData(
   businessId,
   range,
-  { onProgress = null, abortSignal = null, batchSize = DEFAULT_ORDER_BATCH_SIZE } = {}
+  {
+    locationId = null,
+    allowedLocationIds = null,
+    onProgress = null,
+    abortSignal = null,
+    batchSize = DEFAULT_ORDER_BATCH_SIZE,
+  } = {}
 ) {
   const { startDate, endDate, startDt, endDt, label } = range;
 
@@ -1034,6 +1065,8 @@ async function calculateHourlyReportData(
   const hourBuckets = new Map();
 
   await iterateCompletedOrderBatches(businessId, startDt, endDt, {
+    locationId,
+    allowedLocationIds,
     selectColumns: 'id',
     batchSize,
     onProgress,

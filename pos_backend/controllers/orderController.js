@@ -41,13 +41,13 @@ const {
   calculateAndPersistOrderCommission,
 } = require('../services/commissionService');
 
-async function shouldRunOrderCommission(conn, businessId, body) {
+async function shouldRunOrderCommission(conn, businessId, body, locationId = null) {
   const flag = parseCommissionEnabledFlag(
     body ? (body.sales_commission_enabled ?? body.is_commission_enabled) : undefined
   );
   if (flag === false) return false;
   if (flag === true) return true;
-  return isCommissionEnabledInDb(conn, businessId);
+  return isCommissionEnabledInDb(conn, businessId, locationId);
 }
 const {
   isPointsPaymentMethod,
@@ -72,6 +72,121 @@ const {
   transferTransactionToOrders,
   isOrderNumberAvailable,
 } = require('../utils/orderTransactionsHelper');
+const {
+  extractRawLocationId,
+  isAllLocationsToken,
+  buildLocationFilterSql,
+  validateLocationIdsForBusiness,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+function authorizeOrderReadLocation(orderLocationId, req) {
+  if (!req || !req.locationScope) return true;
+  if (orderLocationId === undefined || orderLocationId === null) return true;
+  const locNum = Number(orderLocationId);
+  if (!Number.isFinite(locNum)) return true;
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) ? req.locationIds.includes(locNum) : true;
+  }
+  if (req.locationId != null) {
+    return Number(req.locationId) === locNum;
+  }
+  return true;
+}
+
+async function resolveOrderLocation(
+  req,
+  businessId,
+  runner = db,
+  {
+    tableRow = null,
+    floorRow = null,
+    terminalRow = null,
+    existingOrderRow = null,
+    requireActive = true,
+  } = {}
+) {
+  const rawExplicit = extractRawLocationId(req);
+  if (isAllLocationsToken(rawExplicit)) {
+    return {
+      valid: false,
+      statusCode: 400,
+      message: 'Please select a specific location before performing this operation.',
+    };
+  }
+
+  let explicitLocId = null;
+  if (rawExplicit !== null && rawExplicit !== undefined && String(rawExplicit).trim() !== '') {
+    const expCheck = await validateLocationIdsForBusiness(businessId, rawExplicit, {
+      runner,
+      requireActive,
+      user: req.user || null,
+    });
+    if (!expCheck.valid) return expCheck;
+    explicitLocId = expCheck.locationIds[0];
+  }
+
+  const toValidLocId = (val) => {
+    const n = val !== undefined && val !== null ? Number(val) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const ordLoc = toValidLocId(existingOrderRow?.location_id);
+  const tblLoc = toValidLocId(tableRow?.location_id);
+  const flrLoc = toValidLocId(floorRow?.location_id);
+  const termLoc = toValidLocId(terminalRow?.location_id);
+
+  if (explicitLocId) {
+    if (ordLoc && ordLoc !== explicitLocId) {
+      return { valid: false, statusCode: 403, message: 'Order belongs to a different business location.' };
+    }
+    if (tblLoc && tblLoc !== explicitLocId) {
+      return { valid: false, statusCode: 400, message: 'Selected table belongs to a different business location.' };
+    }
+    if (flrLoc && flrLoc !== explicitLocId) {
+      return { valid: false, statusCode: 400, message: 'Selected floor belongs to a different business location.' };
+    }
+    if (termLoc && termLoc !== explicitLocId) {
+      return { valid: false, statusCode: 400, message: 'Selected terminal belongs to a different business location.' };
+    }
+  }
+
+  if (ordLoc && tblLoc && ordLoc !== tblLoc) {
+    return { valid: false, statusCode: 400, message: 'Order and table belong to different business locations.' };
+  }
+  if (tblLoc && flrLoc && tblLoc !== flrLoc) {
+    return { valid: false, statusCode: 400, message: 'Table and floor belong to different business locations.' };
+  }
+  if (tblLoc && termLoc && tblLoc !== termLoc) {
+    return { valid: false, statusCode: 400, message: 'Table and terminal belong to different business locations.' };
+  }
+  if (ordLoc && termLoc && ordLoc !== termLoc) {
+    return { valid: false, statusCode: 400, message: 'Order and terminal belong to different business locations.' };
+  }
+  if (flrLoc && termLoc && flrLoc !== termLoc) {
+    return { valid: false, statusCode: 400, message: 'Floor and terminal belong to different business locations.' };
+  }
+
+  let resolvedLocId = ordLoc || tblLoc || termLoc || flrLoc || explicitLocId || (req.locationScope === 'single' ? req.locationId : null) || null;
+  if (!resolvedLocId) {
+    const defLoc = await getDefaultLocationForBusiness(businessId, runner);
+    resolvedLocId = defLoc ? defLoc.id : null;
+  }
+  if (!resolvedLocId) {
+    return { valid: false, statusCode: 400, message: 'No business location configured for this order.' };
+  }
+
+  const finalCheck = await validateLocationIdsForBusiness(businessId, resolvedLocId, {
+    runner,
+    requireActive,
+    user: req.user || null,
+  });
+  if (!finalCheck.valid) return finalCheck;
+
+  return {
+    valid: true,
+    locationId: finalCheck.locationIds[0],
+  };
+}
 
 function attachRefundSummaries(orders, roundOffSettings = null) {
   if (!Array.isArray(orders)) return;
@@ -238,7 +353,20 @@ async function generateOrderNumber(runner = db, businessId = null) {
  * Resolve or register customer in the centralized `customers` table.
  * Returns { customerId, customerName, customerPhone }.
  */
-async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null, businessId = null } = {}) {
+async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null, businessId = null, locationId = null } = {}) {
+  const locIdNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
+  const ensureCustomerLocationLink = async (custId) => {
+    if (!custId || !businessId || !locIdNum) return;
+    try {
+      await runner.execute(
+        'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
+        [String(businessId).trim(), custId, locIdNum]
+      );
+    } catch (_) { }
+  };
+
   let resolvedId = customerId ? parseInt(customerId, 10) : (authCustomer?.id ? parseInt(authCustomer.id, 10) : null);
   if (isNaN(resolvedId) || resolvedId <= 0) {
     resolvedId = null;
@@ -255,12 +383,13 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
   // 1. If customer_id provided, look up from customers table
   if (resolvedId) {
     const [cRows] = await runner.execute(
-      'SELECT id, name, phone, credits, points FROM customers WHERE id = ? LIMIT 1',
+      'SELECT id, name, phone, credits, points, business_id FROM customers WHERE id = ? LIMIT 1',
       [resolvedId]
     );
-    if (cRows.length > 0) {
+    if (cRows.length > 0 && (!businessId || !cRows[0].business_id || String(cRows[0].business_id).trim() === String(businessId).trim())) {
       nameVal = cRows[0].name;
       phoneVal = cRows[0].phone;
+      await ensureCustomerLocationLink(resolvedId);
       return {
         customerId: resolvedId,
         customerName: nameVal,
@@ -288,6 +417,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       if (nameVal && nameVal !== 'Customer' && existing[0].name !== nameVal) {
         await runner.execute('UPDATE customers SET name = ? WHERE id = ?', [nameVal, resolvedId]);
       }
+      await ensureCustomerLocationLink(resolvedId);
       return {
         customerId: resolvedId,
         customerName: nameVal,
@@ -302,6 +432,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
       [nameToSave, phoneVal, 'Active', businessId]
     );
+    await ensureCustomerLocationLink(ins.insertId);
     return {
       customerId: ins.insertId,
       customerName: nameToSave,
@@ -317,6 +448,7 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, NULL, 0.00, 0, ?, ?)',
       [nameVal, 'Active', businessId]
     );
+    await ensureCustomerLocationLink(ins.insertId);
     return {
       customerId: ins.insertId,
       customerName: nameVal,
@@ -351,18 +483,45 @@ const VALID_TERMINAL_TYPES = ['Primary', 'Sub'];
  * placeholders created before final tender selection), an unresolved placeholder
  * passes through cleanly until order completion.
  */
-async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true, runner = db } = {}) {
+async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true, runner = db, businessId = null, locationId = null } = {}) {
   const raw = rawMethod !== undefined && rawMethod !== null ? String(rawMethod).trim() : '';
+  const chanNorm = String(channel || '').trim().toLowerCase();
 
-  let sql = 'SELECT id, name, code, available_in FROM payment_methods WHERE is_enabled = 1';
-  if (channel === 'POS') {
-    sql += " AND available_in IN ('POS', 'Both')";
-  } else if (channel === 'Smart Ordering') {
-    sql += " AND available_in IN ('Smart Ordering', 'Both')";
+  const runMethodQuery = async () => {
+    let sql = 'SELECT pm.id, pm.name, pm.code, pm.available_in FROM payment_methods pm WHERE pm.is_enabled = 1';
+    const params = [];
+    if (businessId) {
+      sql += ' AND (pm.business_id = ? OR pm.business_id IS NULL)';
+      params.push(String(businessId).trim());
+    }
+    if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+      sql += ` AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?) OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))`;
+      params.push(Number(locationId));
+    }
+    if (chanNorm === 'pos') {
+      sql += " AND pm.available_in IN ('POS', 'Both')";
+    } else if (chanNorm === 'smart ordering' || chanNorm === 'smart_ordering' || chanNorm === 'smartordering') {
+      sql += " AND pm.available_in IN ('Smart Ordering', 'Both')";
+    }
+    sql += ' ORDER BY pm.display_order ASC, pm.id ASC';
+
+    const [resultRows] = await runner.execute(sql, params);
+    return resultRows;
+  };
+
+  let rows = await runMethodQuery();
+  if (rows.length === 0 && businessId) {
+    const cleanBiz = String(businessId).trim();
+    const [anyBizMethods] = await runner.execute(
+      'SELECT 1 FROM payment_methods WHERE business_id = ? LIMIT 1',
+      [cleanBiz]
+    );
+    if (anyBizMethods.length === 0) {
+      const { ensureDefaultPaymentMethodsForLocation } = require('../config/ensureSchema');
+      await ensureDefaultPaymentMethodsForLocation(cleanBiz, locationId, runner);
+      rows = await runMethodQuery();
+    }
   }
-  sql += ' ORDER BY display_order ASC, id ASC';
-
-  const [rows] = await runner.execute(sql);
 
   if (!raw) {
     if (strict) {
@@ -427,7 +586,7 @@ async function resolveTerminal(terminalId, businessId, runner = db) {
   if (!terminalId) return null;
 
   const [rows] = await runner.execute(
-    'SELECT id, terminal_name, terminal_type, print_receipt FROM terminals WHERE id = ? AND business_id = ?',
+    'SELECT id, location_id, terminal_name, terminal_type, print_receipt FROM terminals WHERE id = ? AND business_id = ?',
     [parseInt(terminalId, 10), String(businessId).trim()]
   );
 
@@ -437,27 +596,35 @@ async function resolveTerminal(terminalId, businessId, runner = db) {
 
 /**
  * Check whether an active ('Open') Cash Register shift exists in `cash_shifts`
- * for the given business. Returns its shift id or null when closed.
+ * for the given business (and location when provided). Returns its shift id or null when closed.
  * Fast-path checks in-memory cache first (0ms) and warms cache from DB on cold-start.
  */
-async function findOpenCashShiftId(businessId, runner = db) {
+async function findOpenCashShiftId(businessId, runner = db, locationId = null) {
   const bizId = businessId ? String(businessId).trim() : '';
   if (!bizId) return null;
+  const locIdNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
 
   // 1. Fast-path: Check in-memory cache first (0ms, 0 SQL queries)
-  const cachedShiftId = getActiveShiftFromCache(bizId);
+  const cachedShiftId = getActiveShiftFromCache(bizId, locIdNum);
   if (cachedShiftId && cachedShiftId > 0) {
     return cachedShiftId;
   }
 
   // 2. Cold-start fallback: query DB and warm in-memory cache
+  const locSql = locIdNum ? ' AND (location_id = ? OR location_id IS NULL OR location_id = 0)' : '';
+  const queryParams = locIdNum ? [bizId, locIdNum, locIdNum] : [bizId];
+  const orderSql = locIdNum
+    ? 'ORDER BY CASE WHEN location_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1'
+    : 'ORDER BY id DESC LIMIT 1';
   const [openShifts] = await runner.execute(
-    `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
-    [bizId]
+    `SELECT id FROM cash_shifts WHERE business_id = ?${locSql} AND status = 'Open' ${orderSql}`,
+    queryParams
   );
   const shiftId = openShifts.length > 0 ? openShifts[0].id : null;
   if (shiftId) {
-    setActiveShiftInCache(bizId, shiftId);
+    setActiveShiftInCache(bizId, shiftId, locIdNum);
   }
   return shiftId;
 }
@@ -496,6 +663,7 @@ function parseSplitPayments(val) {
  */
 async function validateOrderPayments(runner, {
   businessId = null,
+  locationId = null,
   paymentMethod = 'Cash',
   rawSplitPayments = null,
   payableAmount = 0,
@@ -557,7 +725,7 @@ async function validateOrderPayments(runner, {
       isPointsPaymentMethod(l?.payment_method || l?.paymentMethod || l?.method)
     );
     const pointsCfg = needsPointsConfig
-      ? await getBusinessPointsConfig(runner, businessId)
+      ? await getBusinessPointsConfig(runner, businessId, locationId)
       : null;
 
     const normalizedLines = [];
@@ -597,6 +765,8 @@ async function validateOrderPayments(runner, {
         channel,
         strict: isCompleted,
         runner,
+        businessId,
+        locationId,
       });
 
       if (!resolvedLine.ok) {
@@ -760,6 +930,8 @@ async function validateOrderPayments(runner, {
     channel,
     strict: isCompleted,
     runner,
+    businessId,
+    locationId,
   });
 
   if (!resolvedPayment.ok) {
@@ -819,7 +991,7 @@ async function validateOrderPayments(runner, {
         message: 'A customer must be assigned to the order to pay using Points.',
       };
     }
-    pointsCfg = await getBusinessPointsConfig(runner, businessId);
+    pointsCfg = await getBusinessPointsConfig(runner, businessId, locationId);
     const [custRows] = await runner.execute(
       'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
       [customerId]
@@ -908,6 +1080,7 @@ async function recordOrderPayments(runner, {
   orderId,
   orderNumber,
   businessId = '',
+  locationId = null,
   cashShiftId = null,
   terminalId = null,
   paymentMethod = 'Cash',
@@ -921,6 +1094,9 @@ async function recordOrderPayments(runner, {
   await runner.execute('DELETE FROM order_payments WHERE order_id = ?', [orderId]);
 
   const bizId = String(businessId || '').trim();
+  const locIdVal = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
   const shiftId = cashShiftId ? parseInt(cashShiftId, 10) : null;
   const termId = terminalId ? parseInt(terminalId, 10) : null;
 
@@ -933,12 +1109,13 @@ async function recordOrderPayments(runner, {
           : null);
       await runner.execute(
         `INSERT INTO order_payments
-          (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          (order_id, order_number, business_id, location_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           orderNumber,
           bizId,
+          locIdVal,
           shiftId,
           termId,
           line.payment_method,
@@ -955,12 +1132,13 @@ async function recordOrderPayments(runner, {
         : null;
     await runner.execute(
       `INSERT INTO order_payments
-        (order_id, order_number, business_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        (order_id, order_number, business_id, location_id, cash_shift_id, terminal_id, payment_method, amount, reference_number)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         orderId,
         orderNumber,
         bizId,
+        locIdVal,
         shiftId,
         termId,
         paymentMethod,
@@ -977,6 +1155,7 @@ async function recordOrderPayments(runner, {
  */
 async function applyOrderPointsOnCompletion(conn, {
   businessId,
+  locationId = null,
   customerId,
   orderStatus,
   isCompletingNow,
@@ -999,7 +1178,7 @@ async function applyOrderPointsOnCompletion(conn, {
     return { pointsEarned: 0, customerPoints: pts };
   }
 
-  const cfg = pointsConfig || await getBusinessPointsConfig(conn, businessId);
+  const cfg = pointsConfig || await getBusinessPointsConfig(conn, businessId, locationId);
   const pointsEarned = calculateEarnedPoints({
     orderStatus,
     customerId,
@@ -1367,7 +1546,7 @@ async function attachCouponDetails(orders, runner = db) {
  * Atomically increment `coupons.redeemed_quantity` by each entry's quantity and
  * write immutable `sales_coupon_details` snapshot rows inside caller's transaction.
  */
-async function redeemAndSnapshotCoupons(conn, { orderId, businessId, appliedEntries = [] }) {
+async function redeemAndSnapshotCoupons(conn, { orderId, businessId, locationId = null, appliedEntries = [] }) {
   const [existingSnap] = await conn.execute(
     'SELECT * FROM sales_coupon_details WHERE sale_id = ? ORDER BY id ASC',
     [orderId]
@@ -1382,6 +1561,9 @@ async function redeemAndSnapshotCoupons(conn, { orderId, businessId, appliedEntr
   }
 
   const targetBiz = String(businessId || '').trim();
+  const locIdVal = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
   for (const entry of appliedEntries) {
     const coupon = entry.coupon || entry;
     const qty = Math.max(1, parseInt(entry.quantity ?? 1, 10) || 1);
@@ -1410,13 +1592,14 @@ async function redeemAndSnapshotCoupons(conn, { orderId, businessId, appliedEntr
 
     await conn.execute(
       `INSERT INTO sales_coupon_details
-         (sale_id, coupon_id, business_id, coupon_name, coupon_code, coupon_type,
+         (sale_id, coupon_id, business_id, location_id, coupon_name, coupon_code, coupon_type,
           discount_type, coupon_value, quantity, unit_discount_amount, actual_discount_amount, applied_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         orderId,
         couponId,
         targetBiz,
+        locIdVal,
         coupon.coupon_name,
         coupon.coupon_code,
         coupon.coupon_type,
@@ -1550,8 +1733,9 @@ async function createOrder(req, res) {
       ? String(req.user.business_id).trim()
       : (reqBiz ? String(reqBiz).trim() : '');
 
+    let tableRecord = null;
     if (!businessId && table_id) {
-      const [tRows] = await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]);
+      const [tRows] = await db.execute('SELECT id, business_id, location_id, floor_id, table_name FROM tables WHERE id = ? LIMIT 1', [table_id]);
       prefetchedTableRows = tRows;
       if (tRows.length === 0) {
         return res.status(404).json({
@@ -1583,14 +1767,15 @@ async function createOrder(req, res) {
 
     // If table_id is specified (DineIn), verify the table belongs to this business
     if (table_id) {
-      const tableRows = prefetchedTableRows || (await db.execute('SELECT id, business_id FROM tables WHERE id = ? LIMIT 1', [table_id]))[0];
+      const tableRows = prefetchedTableRows || (await db.execute('SELECT id, business_id, location_id, floor_id, table_name FROM tables WHERE id = ? LIMIT 1', [table_id]))[0];
       if (tableRows.length === 0) {
         return res.status(404).json({
           success: false,
           message: `Table #${table_id} not found.`,
         });
       }
-      if (tableRows[0].business_id && String(tableRows[0].business_id).trim() !== businessId) {
+      tableRecord = tableRows[0];
+      if (tableRecord.business_id && String(tableRecord.business_id).trim() !== businessId) {
         return res.status(403).json({
           success: false,
           message: `Table #${table_id} does not belong to business ${businessId}.`,
@@ -1626,7 +1811,51 @@ async function createOrder(req, res) {
     // Validate type â€” QuickSale or DineIn
     const typeVal = VALID_TYPES.includes(order_type) ? order_type : 'QuickSale';
 
-    // Payment method resolution
+    // For QuickSale, floor/table must always be NULL
+    const fId = (typeVal === 'DineIn' && floor_id != null && String(floor_id).trim() !== '') ? parseInt(floor_id, 10) : (typeVal === 'DineIn' && tableRecord?.floor_id ? parseInt(tableRecord.floor_id, 10) : null);
+    const fName = (typeVal === 'DineIn' && floor_name) ? String(floor_name).trim() : null;
+    const tId = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
+    const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : (typeVal === 'DineIn' && tableRecord?.table_name ? String(tableRecord.table_name).trim() : null);
+    const paxParsed = (pax != null && !isNaN(parseInt(pax, 10))) ? parseInt(pax, 10) : null;
+    const paxVal = (paxParsed != null && paxParsed > 0) ? paxParsed : (typeVal === 'DineIn' ? 1 : 0);
+
+    let floorRecord = null;
+    if (typeVal === 'DineIn' && fId && !isNaN(fId) && fId > 0) {
+      const [flrRows] = await db.execute(
+        'SELECT id, business_id, location_id, name FROM floors WHERE id = ? AND business_id = ? LIMIT 1',
+        [fId, businessId]
+      );
+      if (flrRows.length === 0) {
+        return res.status(404).json({ success: false, message: `Floor #${fId} not found.` });
+      }
+      floorRecord = flrRows[0];
+    }
+
+    // Who placed this, and from where.
+    const rawTermId = terminal_id ?? req.headers['x-terminal-id'];
+    const terminal = await resolveTerminal(rawTermId, businessId);
+    let termId = terminal?.id ?? null;
+    let termName = terminal?.terminal_name ?? null;
+    let termType = terminal?.terminal_type ?? null;
+    const userId = req.user?.id ?? null;
+    const userName = req.user?.username ?? null;
+
+    // Resolve and validate authoritative location_id for this order
+    const orderLocCheck = await resolveOrderLocation(req, businessId, db, {
+      tableRow: typeVal === 'DineIn' ? tableRecord : null,
+      floorRow: floorRecord,
+      terminalRow: terminal,
+      requireActive: true,
+    });
+    if (!orderLocCheck.valid) {
+      return res.status(orderLocCheck.statusCode || 400).json({
+        success: false,
+        message: orderLocCheck.message,
+      });
+    }
+    const orderLocationId = orderLocCheck.locationId;
+
+    // Payment method resolution (scoped to business + location)
     const paymentChannel = req._paymentChannel || (req.body && req.body.channel === 'Smart Ordering' ? 'Smart Ordering' : 'POS');
     const isDineIn = typeVal === 'DineIn';
     const strictPayment = statusVal === 'Completed' || (paymentChannel === 'Smart Ordering' && !isDineIn);
@@ -1638,6 +1867,8 @@ async function createOrder(req, res) {
     const resolvedPayment = await resolvePaymentMethod(rawPaymentInput, {
       channel: isDineIn ? 'POS' : paymentChannel,
       strict: strictPayment,
+      businessId,
+      locationId: orderLocationId,
     });
     if (!resolvedPayment.ok) {
       return res.status(400).json({
@@ -1646,23 +1877,6 @@ async function createOrder(req, res) {
       });
     }
     const paymentVal = resolvedPayment.name;
-
-    // For QuickSale, floor/table must always be NULL
-    const fId = (typeVal === 'DineIn' && floor_id != null) ? parseInt(floor_id, 10) : null;
-    const fName = (typeVal === 'DineIn' && floor_name) ? String(floor_name).trim() : null;
-    const tId = (typeVal === 'DineIn' && table_id != null) ? parseInt(table_id, 10) : null;
-    const tName = (typeVal === 'DineIn' && table_name) ? String(table_name).trim() : null;
-    const paxParsed = (pax != null && !isNaN(parseInt(pax, 10))) ? parseInt(pax, 10) : null;
-    const paxVal = (paxParsed != null && paxParsed > 0) ? paxParsed : (typeVal === 'DineIn' ? 1 : 0);
-
-    // Who placed this, and from where.
-    const rawTermId = terminal_id ?? req.headers['x-terminal-id'];
-    const terminal = await resolveTerminal(rawTermId, businessId);
-    let termId = terminal?.id ?? null;
-    let termName = terminal?.terminal_name ?? null;
-    let termType = terminal?.terminal_type ?? null;
-    const userId = req.user?.id ?? null;
-    const userName = req.user?.username ?? null;
 
     const isSmartOrderRequest = paymentChannel === 'Smart Ordering' ||
       (req.body && (req.body.channel === 'Smart Ordering' || req.body.order_source === 'Smart Ordering'));
@@ -1702,13 +1916,13 @@ async function createOrder(req, res) {
     const clientShiftId = req.body?.shift_id ? parseInt(req.body.shift_id, 10) : null;
     let cashShiftId = null;
     if (clientShiftId && clientShiftId > 0) {
-      const cached = getActiveShiftFromCache(businessId);
+      const cached = getActiveShiftFromCache(businessId, orderLocationId);
       if (cached && cached === clientShiftId) {
         cashShiftId = clientShiftId;
       }
     }
     if (!cashShiftId) {
-      cashShiftId = await findOpenCashShiftId(businessId);
+      cashShiftId = await findOpenCashShiftId(businessId, db, orderLocationId);
     }
     const isPosTerminal = termType === 'Primary' || termType === 'Sub';
 
@@ -1752,7 +1966,7 @@ async function createOrder(req, res) {
       businessId,
       items,
       normalizedItems,
-      { existingOrderId: peekExistingOrderId, isSmartOrder: isSmartOrderRequest }
+      { existingOrderId: peekExistingOrderId, isSmartOrder: isSmartOrderRequest, locationId: orderLocationId }
     );
     if (!modifierResolution.ok) {
       await conn.rollback();
@@ -1769,6 +1983,7 @@ async function createOrder(req, res) {
       customerPhone: customer_phone,
       authCustomer: req.customer,
       businessId,
+      locationId: orderLocationId,
     });
     const resolvedCustomerId = resolvedCustomer.customerId;
     const customerVal = resolvedCustomer.customerName;
@@ -1782,6 +1997,7 @@ async function createOrder(req, res) {
       const validation = await validateCouponsForCart({
         runner: conn,
         businessId,
+        locationId: orderLocationId,
         couponsInput: rawCouponsInput,
         subtotal: serverSubtotal,
         totalQuantity: serverTotalQty,
@@ -1795,10 +2011,11 @@ async function createOrder(req, res) {
       appliedCouponEntries = validation.appliedCoupons || [];
     }
 
-    // Resolve business/cart-level Tax Group (or fallback default tax rate when none is active).
+    // Resolve business/location-level Tax Group (or fallback default tax rate when none is active).
     const hasExplicitTaxGroup = Object.prototype.hasOwnProperty.call(req.body || {}, 'tax_group_id');
     const bizTaxCfg = await getBusinessTaxConfig(conn, businessId, {
       overrideTaxGroupId: hasExplicitTaxGroup ? req.body.tax_group_id : undefined,
+      locationId: orderLocationId,
     });
     const effectiveFallbackTaxPct =
       req.body?.tax_percentage !== undefined && req.body?.tax_percentage !== null
@@ -1838,7 +2055,7 @@ async function createOrder(req, res) {
     const appliedCouponCode = primaryAppliedCoupon ? primaryAppliedCoupon.coupon_code : null;
 
     // Apply Round-Off matching POS calculation
-    const roundOffSettings = await getBusinessRoundOffSettings(conn, businessId);
+    const roundOffSettings = await getBusinessRoundOffSettings(conn, businessId, orderLocationId);
     let originalAmountVal = totalVal;
     let roundOffAmountVal = 0.0;
     let payableAmountVal = totalVal;
@@ -1860,6 +2077,7 @@ async function createOrder(req, res) {
     // Validate payments (both single method and split payments) & handle credit/point deductions
     const paymentValidation = await validateOrderPayments(conn, {
       businessId,
+      locationId: orderLocationId,
       paymentMethod: paymentVal,
       rawSplitPayments: split_payments,
       payableAmount: payableAmountVal,
@@ -1926,6 +2144,7 @@ async function createOrder(req, res) {
             split_payments = ?,
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
+            location_id = COALESCE(location_id, ?),
             user_id = COALESCE(user_id, ?), username = COALESCE(username, ?),
             cash_shift_id = COALESCE(cash_shift_id, ?)
            WHERE id = ?`,
@@ -1937,7 +2156,7 @@ async function createOrder(req, res) {
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponBeforeGstAmt, couponAfterGstAmt, couponDeductionMode, appliedCouponsJson,
             paxVal, paxVal,
             resolvedCustomerId, finalPaymentMethod, splitJson,
-            termId, termName, termType, userId, userName,
+            termId, termName, termType, orderLocationId, userId, userName,
             cashShiftId,
             orderId,
           ]
@@ -1966,6 +2185,7 @@ async function createOrder(req, res) {
       const { insertId } = await insertUnifiedOrderRow(conn, targetTable, {
         order_number: finalOrderNum,
         business_id: businessId,
+        location_id: orderLocationId,
         subtotal: subtotalVal,
         discount_type: discountTypeVal,
         discount_value: discountVal,
@@ -2020,11 +2240,13 @@ async function createOrder(req, res) {
       const resolvedMods = Array.isArray(item.resolved_modifiers) ? item.resolved_modifiers : [];
       const [insItem] = await conn.execute(
         `INSERT INTO order_items
-           (order_id, product_id, product_name, quantity, price, total, tax_breakdown,
+           (order_id, business_id, location_id, product_id, product_name, quantity, price, total, tax_breakdown,
             product_type, base_price, modifiers_total, combo_items_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
+          businessId,
+          orderLocationId,
           item.product_id,
           item.product_name,
           item.quantity,
@@ -2045,7 +2267,8 @@ async function createOrder(req, res) {
         insertedItemId,
         businessId,
         item.quantity,
-        resolvedMods
+        resolvedMods,
+        orderLocationId
       );
       item.modifiers = resolvedMods.map((m) => ({
         ...m,
@@ -2062,6 +2285,7 @@ async function createOrder(req, res) {
         orderId,
         orderNumber: finalOrderNum,
         businessId,
+        locationId: orderLocationId,
         cashShiftId,
         terminalId: termId,
         paymentMethod: finalPaymentMethod,
@@ -2078,6 +2302,7 @@ async function createOrder(req, res) {
       const redeemRes = await redeemAndSnapshotCoupons(conn, {
         orderId,
         businessId,
+        locationId: orderLocationId,
         appliedEntries: totals.applied_coupons,
       });
       if (!redeemRes.ok) {
@@ -2101,6 +2326,7 @@ async function createOrder(req, res) {
     if (statusVal === 'Completed' && resolvedCustomerId) {
       const pointsCompletionRes = await applyOrderPointsOnCompletion(conn, {
         businessId,
+        locationId: orderLocationId,
         customerId: resolvedCustomerId,
         orderStatus: statusVal,
         isCompletingNow: true,
@@ -2151,10 +2377,11 @@ async function createOrder(req, res) {
 
           await conn.execute(
             `INSERT INTO stock_movements 
-              (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               businessId,
+              orderLocationId,
               prodId,
               termId,
               userId,
@@ -2185,10 +2412,11 @@ async function createOrder(req, res) {
     }
 
     let commissionResult = null;
-    if (statusVal === 'Completed' && (await shouldRunOrderCommission(conn, businessId, req.body))) {
+    if (statusVal === 'Completed' && (await shouldRunOrderCommission(conn, businessId, req.body, orderLocationId))) {
       commissionResult = await calculateAndPersistOrderCommission(conn, {
         orderId,
         businessId,
+        locationId: orderLocationId,
         userId,
         username: userName,
         orderTotal: finalGrandTotalVal,
@@ -2201,6 +2429,7 @@ async function createOrder(req, res) {
       try {
         emitToBusiness(businessId, 'stock.updated', {
           business_id: businessId,
+          location_id: orderLocationId,
           updates: stockUpdatesToBroadcast,
         });
       } catch (stockEmitErr) {
@@ -2217,6 +2446,7 @@ async function createOrder(req, res) {
         );
         emitToBusiness(businessId, 'table.updated', {
           business_id: businessId,
+          location_id: orderLocationId,
           table_id: tId,
           status: 'Reserved',
         });
@@ -2260,6 +2490,7 @@ async function createOrder(req, res) {
         orderNumber: finalOrderNum,
         orderType: typeVal,
         businessId,
+        locationId: orderLocationId,
         tableId: tId,
         tableName: tName,
         customerName: customerVal,
@@ -2272,6 +2503,7 @@ async function createOrder(req, res) {
         orderNumber: finalOrderNum,
         orderType: typeVal,
         businessId,
+        locationId: orderLocationId,
         tableId: null,
         tableName: null,
         customerName: customerVal,
@@ -2286,6 +2518,7 @@ async function createOrder(req, res) {
         order_id: orderId,
         order_number: finalOrderNum,
         business_id: businessId,
+        location_id: orderLocationId,
         terminal_id: termId,
         terminal_name: termName,
         terminal_type: termType,
@@ -2330,6 +2563,7 @@ async function createOrder(req, res) {
       order_id: orderId,
       order_number: finalOrderNum,
       business_id: businessId,
+      location_id: orderLocationId,
       subtotal: subtotalVal,
       discount_type: discountTypeVal,
       discount_value: discountVal,
@@ -2377,6 +2611,7 @@ async function createOrder(req, res) {
         id: orderId,
         order_number: finalOrderNum,
         business_id: businessId,
+        location_id: orderLocationId,
         subtotal: subtotalVal,
         discount_type: discountTypeVal,
         discount_value: discountVal,
@@ -2473,6 +2708,10 @@ async function getOrders(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 40);
     const offset = (pageNum - 1) * limitNum;
 
+    const ordLocFilter = buildLocationFilterSql('location_id', req);
+    const txLocFilter = buildLocationFilterSql('t.location_id', req);
+    const outerLocFilter = buildLocationFilterSql('o.location_id', req);
+
     let fromClause;
     const fromParams = [];
     if (status === 'ongoing' || status === 'Pending' || status === 'KitchenIn') {
@@ -2484,21 +2723,33 @@ async function getOrders(req, res) {
       const preBizId = (req.user && req.user.business_id)
         ? String(req.user.business_id).trim()
         : (reqBizCheck ? String(reqBizCheck).trim() : (req.headers && req.headers['x-business-id'] ? String(req.headers['x-business-id']).trim() : null));
-      const ordSubWhere = preBizId && preBizId !== 'all' ? ' WHERE business_id = ?' : '';
-      const txSubWhere = preBizId && preBizId !== 'all'
-        ? ' WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)'
-        : ' WHERE NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)';
+      const ordConds = [];
+      const txConds = [];
       if (preBizId && preBizId !== 'all') {
-        fromParams.push(preBizId, preBizId);
+        ordConds.push('business_id = ?');
+        fromParams.push(preBizId);
+        txConds.push('t.business_id = ?');
       }
+      ordConds.push(ordLocFilter.clause);
+      fromParams.push(...ordLocFilter.params);
+
+      if (preBizId && preBizId !== 'all') {
+        fromParams.push(preBizId);
+      }
+      txConds.push(txLocFilter.clause);
+      txConds.push('NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)');
+      fromParams.push(...txLocFilter.params);
+
+      const ordSubWhere = ` WHERE ${ordConds.join(' AND ')}`;
+      const txSubWhere = ` WHERE ${txConds.join(' AND ')}`;
       fromClause = `FROM (SELECT * FROM orders${ordSubWhere} UNION ALL SELECT t.* FROM transactions t${txSubWhere}) o LEFT JOIN customers c ON o.customer_id = c.id`;
     }
 
     let sql = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
                  ${fromClause}`;
     let countSql = `SELECT COUNT(*) as total ${fromClause}`;
-    const whereClauses = [];
-    const params = [];
+    const whereClauses = [outerLocFilter.clause];
+    const params = [...outerLocFilter.params];
 
     const reqBizId = business_id || req.query.businessId;
     const resolvedBizId = (req.user && req.user.business_id)
@@ -2604,7 +2855,8 @@ async function getOrders(req, res) {
     await attachCouponDetails(orders);
     await attachOrderItemModifiersAndCombos(db, orders);
     const listBizId = resolvedBizId && resolvedBizId !== 'all' ? resolvedBizId : (orders[0]?.business_id || null);
-    const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId) : null;
+    const listLocId = req.locationScope === 'all' ? null : (req.locationId || null);
+    const listRoSettings = listBizId ? await getBusinessRoundOffSettings(db, listBizId, listLocId) : null;
     attachRefundSummaries(orders, listRoSettings);
     await attachOrderPointsDetails(orders, db);
     await attachOrderRefundDetails(orders, db);
@@ -2639,22 +2891,25 @@ async function getOrderStats(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
+    const ordLocFilter = buildLocationFilterSql('location_id', req);
+    const txLocFilter = buildLocationFilterSql('t.location_id', req);
+
     const [[ordStats]] = await db.execute(
       `SELECT COUNT(*) AS all_cnt,
               COUNT(CASE WHEN order_status = 'Completed' THEN 1 END) AS comp_cnt,
               COUNT(CASE WHEN order_status IN ('Cancelled', 'Canceled') THEN 1 END) AS canc_cnt
          FROM orders
-        WHERE business_id = ?`,
-      [resolvedBizId]
+        WHERE business_id = ? AND ${ordLocFilter.clause}`,
+      [resolvedBizId, ...ordLocFilter.params]
     );
     const [[txStats]] = await db.execute(
       `SELECT COUNT(*) AS tx_all_cnt,
               COUNT(CASE WHEN order_status = 'Pending' THEN 1 END) AS pend_cnt,
               COUNT(CASE WHEN order_status = 'KitchenIn' THEN 1 END) AS kit_cnt
          FROM transactions t
-        WHERE t.business_id = ?
+        WHERE t.business_id = ? AND ${txLocFilter.clause}
           AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)`,
-      [resolvedBizId]
+      [resolvedBizId, ...txLocFilter.params]
     );
 
     const completed = parseInt(ordStats?.comp_cnt, 10) || 0;
@@ -2666,6 +2921,7 @@ async function getOrderStats(req, res) {
     return res.status(200).json({
       success: true,
       business_id: resolvedBizId,
+      location_id: req.locationScope === 'all' ? 'all' : (req.locationId || null),
       stats: {
         all,
         completed,
@@ -2691,13 +2947,14 @@ async function deleteCancelledOrders(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
+    const locFilter = buildLocationFilterSql('location_id', req);
     const [cancOrd] = await db.execute(
-      'SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?',
-      [resolvedBizId]
+      `SELECT id FROM orders WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ? AND ${locFilter.clause}`,
+      [resolvedBizId, ...locFilter.params]
     );
     const [cancTx] = await db.execute(
-      'SELECT id FROM transactions WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ?',
-      [resolvedBizId]
+      `SELECT id FROM transactions WHERE order_status IN ("Cancelled", "Canceled") AND business_id = ? AND ${locFilter.clause}`,
+      [resolvedBizId, ...locFilter.params]
     );
 
     const allIds = [...new Set([...cancOrd.map((o) => o.id), ...cancTx.map((o) => o.id)])];
@@ -2791,6 +3048,12 @@ async function deleteOrderById(req, res) {
     }
 
     const order = rows[0];
+    if (!authorizeOrderReadLocation(order.location_id, req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to delete an order from another location.',
+      });
+    }
     const actualBusinessId = order.business_id || businessId;
     order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
 
@@ -2842,6 +3105,7 @@ async function deleteOrderById(req, res) {
         try {
           emitToBusiness(actualBusinessId, 'table.updated', {
             business_id: actualBusinessId,
+            location_id: order.location_id || null,
             table_id: order.table_id,
             status: 'Available',
           });
@@ -2872,6 +3136,7 @@ async function deleteOrderById(req, res) {
           order_number: order.order_number,
           order_type: order.order_type,
           business_id: actualBusinessId,
+          location_id: order.location_id || null,
           table_id: order.table_id,
           table_name: order.table_name,
           customer_name: order.customer_name,
@@ -2889,11 +3154,13 @@ async function deleteOrderById(req, res) {
     try {
       emitToBusiness(actualBusinessId, 'order:deleted', {
         business_id: actualBusinessId,
+        location_id: order.location_id || null,
         orderId,
         orderNumber: order.order_number,
       });
       emitToBusiness(actualBusinessId, 'order:changed', {
         business_id: actualBusinessId,
+        location_id: order.location_id || null,
         action: 'delete',
         orderId,
       });
@@ -2981,12 +3248,34 @@ async function updateOrderStatus(req, res) {
       });
     }
 
+    const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
+    const reqTermIdParsed = parseTerminalId(reqTermIdRaw);
+    const actingTermOnUpdate = reqTermIdParsed
+      ? await resolveTerminal(reqTermIdParsed, orderBusinessId, conn)
+      : null;
+
+    const orderLocCheck = await resolveOrderLocation(req, orderBusinessId, conn, {
+      terminalRow: actingTermOnUpdate,
+      existingOrderRow: orderRow,
+      requireActive: false,
+    });
+    if (!orderLocCheck.valid) {
+      await conn.rollback();
+      return res.status(orderLocCheck.statusCode || 400).json({
+        success: false,
+        message: orderLocCheck.message,
+      });
+    }
+    const orderLocationId = orderLocCheck.locationId;
+
     let nextPaymentMethod = null;
     if (payment_method !== undefined && String(payment_method).trim() !== '') {
       const resolvedPayment = await resolvePaymentMethod(payment_method, {
         channel: 'POS',
         strict: order_status === 'Completed',
         runner: conn,
+        businessId: orderBusinessId,
+        locationId: orderLocationId,
       });
       if (!resolvedPayment.ok) {
         await conn.rollback();
@@ -2997,12 +3286,6 @@ async function updateOrderStatus(req, res) {
       }
       nextPaymentMethod = resolvedPayment.name;
     }
-
-    const reqTermIdRaw = req.body?.terminal_id || req.headers['x-terminal-id'];
-    const reqTermIdParsed = parseTerminalId(reqTermIdRaw);
-    const actingTermOnUpdate = reqTermIdParsed
-      ? await resolveTerminal(reqTermIdParsed, orderBusinessId, conn)
-      : null;
 
     // Terminal-based product synchronization guard on status transitions
     // (e.g., Dine-In Complete Order, KitchenIn, or Pending confirmation).
@@ -3036,13 +3319,13 @@ async function updateOrderStatus(req, res) {
       const clientShiftId = req.body?.shift_id ? parseInt(req.body.shift_id, 10) : null;
       let openShiftId = null;
       if (clientShiftId && clientShiftId > 0) {
-        const cached = getActiveShiftFromCache(orderBusinessId);
+        const cached = getActiveShiftFromCache(orderBusinessId, orderLocationId);
         if (cached && cached === clientShiftId) {
           openShiftId = clientShiftId;
         }
       }
       if (!openShiftId) {
-        openShiftId = await findOpenCashShiftId(orderBusinessId, conn);
+        openShiftId = await findOpenCashShiftId(orderBusinessId, conn, orderLocationId);
       }
 
       // Block POS terminals from moving orders into Pending / KitchenIn / Completed
@@ -3055,15 +3338,19 @@ async function updateOrderStatus(req, res) {
       if (order_status === 'Completed' && orderRow.order_status !== 'Completed') {
         let needsActiveShift = !attachShiftId;
         if (attachShiftId) {
-          const activeShift = getActiveShiftFromCache(orderBusinessId);
+          const activeShift = getActiveShiftFromCache(orderBusinessId, orderLocationId);
           if (activeShift && activeShift === attachShiftId) {
             needsActiveShift = false;
           } else {
             const [linkedShifts] = await conn.execute(
-              'SELECT status FROM cash_shifts WHERE id = ? LIMIT 1',
+              'SELECT status, location_id FROM cash_shifts WHERE id = ? LIMIT 1',
               [attachShiftId]
             );
-            if (linkedShifts.length === 0 || linkedShifts[0].status !== 'Open') {
+            if (
+              linkedShifts.length === 0 ||
+              linkedShifts[0].status !== 'Open' ||
+              (linkedShifts[0].location_id && Number(linkedShifts[0].location_id) !== orderLocationId)
+            ) {
               needsActiveShift = true;
             }
           }
@@ -3200,6 +3487,7 @@ async function updateOrderStatus(req, res) {
         const validation = await validateCouponsForCart({
           runner: conn,
           businessId: orderBusinessId,
+          locationId: orderLocationId,
           couponsInput: couponInputsToValidate,
           subtotal: effectiveSubtotal,
           totalQuantity: effectiveTotalQty,
@@ -3220,6 +3508,7 @@ async function updateOrderStatus(req, res) {
       if (shouldRecalculateTotals) {
         const updateBizTaxCfg = await getBusinessTaxConfig(conn, orderBusinessId, {
           overrideTaxGroupId: orderRow.tax_group_id != null ? orderRow.tax_group_id : undefined,
+          locationId: orderLocationId,
         });
         let taxGroupForCalc = updateBizTaxCfg.activeTaxGroup;
         if (!taxGroupForCalc && orderRow.tax_group_id != null) {
@@ -3298,7 +3587,7 @@ async function updateOrderStatus(req, res) {
     let updateRoStepVal = orderRow.round_off_value ?? null;
 
     if (order_status === 'Completed') {
-      const roundOffSettings = await getBusinessRoundOffSettings(conn, orderBusinessId);
+      const roundOffSettings = await getBusinessRoundOffSettings(conn, orderBusinessId, orderLocationId);
       updateRoEnabledFlag = roundOffSettings.enabled ? 1 : 0;
       updateRoTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
       updateRoStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
@@ -3317,6 +3606,8 @@ async function updateOrderStatus(req, res) {
         customerId: req.body?.customer_id,
         customerName: req.body?.customer_name,
         customerPhone: req.body?.customer_phone,
+        businessId: orderBusinessId,
+        locationId: orderLocationId,
       });
       resolvedUpdateCustomerId = resolvedCustomer.customerId;
     }
@@ -3343,6 +3634,7 @@ async function updateOrderStatus(req, res) {
 
     const paymentValidation = await validateOrderPayments(conn, {
       businessId: orderBusinessId,
+      locationId: orderLocationId,
       paymentMethod: paymentMethodToValidate,
       rawSplitPayments: rawSplitToValidate,
       payableAmount,
@@ -3383,6 +3675,7 @@ async function updateOrderStatus(req, res) {
 
     if (shouldTransferToOrders) {
       await transferTransactionToOrders(conn, orderRow, {
+        location_id: orderRow.location_id ?? orderLocationId,
         order_status,
         payment_status: order_status === 'Completed' ? 'Paid' : 'Cancelled',
         payment_method: effectivePaymentMethod,
@@ -3423,6 +3716,7 @@ async function updateOrderStatus(req, res) {
       await conn.execute(
         `UPDATE \`${destTable}\`
             SET order_status = ?,
+                location_id = COALESCE(location_id, ?),
                 payment_method = ?,
                 split_payments = ?,
                 pax = CASE WHEN ? > 0 THEN ? ELSE pax END,
@@ -3457,6 +3751,7 @@ async function updateOrderStatus(req, res) {
           WHERE id = ?`,
         [
           order_status,
+          orderLocationId,
           effectivePaymentMethod,
           splitJson,
           parsedUpdatePax,
@@ -3498,6 +3793,7 @@ async function updateOrderStatus(req, res) {
       const redeemRes = await redeemAndSnapshotCoupons(conn, {
         orderId: orderIdNum,
         businessId: orderBusinessId,
+        locationId: orderLocationId,
         appliedEntries: deferredRedeemCoupons,
       });
       if (!redeemRes.ok) {
@@ -3525,6 +3821,7 @@ async function updateOrderStatus(req, res) {
         orderId: orderIdNum,
         orderNumber: orderRow.order_number,
         businessId: orderBusinessId,
+        locationId: orderLocationId,
         cashShiftId: attachShiftId,
         terminalId: actingTermOnUpdate?.id ?? orderRow.terminal_id,
         paymentMethod: effectivePaymentMethod,
@@ -3540,6 +3837,7 @@ async function updateOrderStatus(req, res) {
     if (isCompletingNow && targetCustId) {
       const ptsCompletionRes = await applyOrderPointsOnCompletion(conn, {
         businessId: orderBusinessId,
+        locationId: orderLocationId,
         customerId: targetCustId,
         orderStatus: order_status,
         isCompletingNow,
@@ -3581,10 +3879,11 @@ async function updateOrderStatus(req, res) {
 
           await conn.execute(
             `INSERT INTO stock_movements 
-              (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-             VALUES (?, ?, ?, ?, ?, 'Cancellation', ?, ?, ?, ?)`,
+              (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, ?, ?, 'Cancellation', ?, ?, ?, ?)`,
             [
               orderBusinessId,
+              orderLocationId,
               prodId,
               actingTermOnUpdate?.id ?? null,
               req.user?.id ?? null,
@@ -3607,10 +3906,11 @@ async function updateOrderStatus(req, res) {
     }
 
     let commissionResult = null;
-    if (isCompletingNow && (await shouldRunOrderCommission(conn, orderBusinessId, req.body))) {
+    if (isCompletingNow && (await shouldRunOrderCommission(conn, orderBusinessId, req.body, orderLocationId))) {
       commissionResult = await calculateAndPersistOrderCommission(conn, {
         orderId: orderIdNum,
         businessId: orderBusinessId,
+        locationId: orderLocationId,
         userId: orderRow.user_id ?? (req.user?.id ?? null),
         username: orderRow.username ?? (req.user?.username ?? null),
         orderTotal: nextGrandTotal,
@@ -3623,6 +3923,7 @@ async function updateOrderStatus(req, res) {
       try {
         emitToBusiness(orderBusinessId, 'stock.updated', {
           business_id: orderBusinessId,
+          location_id: orderLocationId,
           updates: stockUpdatesOnStatusChange,
         });
       } catch (stockEmitErr) {
@@ -3673,6 +3974,7 @@ async function updateOrderStatus(req, res) {
                   await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
                   emitToBusiness(bId, 'table.updated', {
                     business_id: bId,
+                    location_id: orderLocationId,
                     table_id: ord.table_id,
                     status: 'Available',
                   });
@@ -3713,6 +4015,7 @@ async function updateOrderStatus(req, res) {
                     orderNumber: ord.order_number,
                     orderType: ord.order_type,
                     businessId: ord.business_id,
+                    locationId: ord.location_id ?? orderLocationId,
                     tableId: ord.table_id,
                     tableName: ord.table_name,
                     customerName: ord.customer_name,
@@ -3746,6 +4049,7 @@ async function updateOrderStatus(req, res) {
 
             const eventPayload = {
               business_id: bId,
+              location_id: orderLocationId,
               order_id: orderIdNum,
               order_number: ord.order_number,
               table_id: ord.table_id,
@@ -3788,6 +4092,7 @@ async function updateOrderStatus(req, res) {
               if (ord.table_id) {
                 emitToTable(ord.table_id, 'table_order.completed', {
                   business_id: bId,
+                  location_id: orderLocationId,
                   order_id: orderIdNum,
                   order_number: ord.order_number,
                   table_id: ord.table_id,
@@ -3835,6 +4140,7 @@ async function updateOrderStatus(req, res) {
         return res.status(200).json({
           success: true,
           message: `Order status updated to ${order_status}.`,
+          location_id: orderLocationId,
           payment_method: effectivePaymentMethod,
           split_payments: splitLines.length > 0 ? splitLines : (splitJson ? parseSplitPayments(splitJson) : null),
           subtotal: nextSubtotal,
@@ -3886,6 +4192,9 @@ async function claimKitchenPrint(req, res) {
         const found = await findOrderAcrossTables(db, id);
         if (!found) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
+        }
+        if (found.row && !authorizeOrderReadLocation(found.row.location_id, req)) {
+          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
         }
 
         const [result] = await db.execute(
@@ -4026,7 +4335,7 @@ async function claimKitchenPrint(req, res) {
         await conn.beginTransaction();
 
         let [orderRows] = await conn.execute(
-          `SELECT o.id, o.order_number, o.order_type, o.order_status, o.table_name,
+          `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
               c.name AS customer_name, c.phone AS customer_phone,
               o.terminal_name, o.created_at
          FROM transactions o
@@ -4036,7 +4345,7 @@ async function claimKitchenPrint(req, res) {
         );
         if (orderRows.length === 0) {
           [orderRows] = await conn.execute(
-            `SELECT o.id, o.order_number, o.order_type, o.order_status, o.table_name,
+            `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
                 c.name AS customer_name, c.phone AS customer_phone,
                 o.terminal_name, o.created_at
            FROM orders o
@@ -4048,6 +4357,10 @@ async function claimKitchenPrint(req, res) {
         if (orderRows.length === 0) {
           await conn.rollback();
           return res.status(404).json({ success: false, message: 'Order not found.' });
+        }
+        if (!authorizeOrderReadLocation(orderRows[0].location_id, req)) {
+          await conn.rollback();
+          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
         }
 
         await conn.execute(
@@ -4096,8 +4409,8 @@ async function claimKitchenPrint(req, res) {
           : null;
 
         const [inserted] = await conn.execute(
-          'INSERT INTO kitchen_print_batches (order_id, terminal_id, status, payload) VALUES (?, ?, ?, ?)',
-          [orderId, terminalId, 'Claimed', payload]
+          'INSERT INTO kitchen_print_batches (order_id, business_id, location_id, terminal_id, status, payload) VALUES (?, ?, ?, ?, ?, ?)',
+          [orderId, orderRows[0].business_id || null, orderRows[0].location_id || null, terminalId, 'Claimed', payload]
         );
 
         await conn.commit();
@@ -4249,6 +4562,9 @@ async function claimKitchenPrint(req, res) {
         if (!foundOrder) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
         }
+        if (foundOrder.row && !authorizeOrderReadLocation(foundOrder.row.location_id, req)) {
+          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
+        }
 
         const current = await readCurrentKitchenLines(db, orderId);
         const sent = await readSentKitchenLines(db, orderId);
@@ -4331,20 +4647,22 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Business ID is required.' });
         }
 
+        const locFilter = buildLocationFilterSql('o.location_id', req);
+
         let [rows] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
          FROM transactions o
          LEFT JOIN customers c ON o.customer_id = c.id
-        WHERE o.id = ? AND o.business_id = ?`,
-          [id, businessId]
+        WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
+          [id, businessId, ...locFilter.params]
         );
         if (rows.length === 0) {
           [rows] = await db.execute(
             `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
            FROM orders o
            LEFT JOIN customers c ON o.customer_id = c.id
-          WHERE o.id = ? AND o.business_id = ?`,
-            [id, businessId]
+          WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
+            [id, businessId, ...locFilter.params]
           );
         }
 
@@ -4374,7 +4692,7 @@ async function claimKitchenPrint(req, res) {
         await attachKitchenVoidItems([order]);
         await attachCouponDetails([order]);
         await attachOrderItemModifiersAndCombos(db, [order]);
-        const orderRoSettings = await getBusinessRoundOffSettings(db, businessId);
+        const orderRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
         attachRefundSummaries([order], orderRoSettings);
         await attachOrderPointsDetails([order], db);
 
@@ -4438,6 +4756,11 @@ async function claimKitchenPrint(req, res) {
         if (suppliedBiz) {
           query += ' AND (o.business_id = ? OR t.business_id = ?)';
           params.push(String(suppliedBiz).trim(), String(suppliedBiz).trim());
+        }
+        if (req.user || extractRawLocationId(req) !== null) {
+          const tblLocFilter = buildLocationFilterSql('t.location_id', req);
+          query += ` AND ${tblLocFilter.clause}`;
+          params.push(...tblLocFilter.params);
         }
 
         query += ' ORDER BY o.created_at DESC LIMIT 1';
@@ -4618,12 +4941,33 @@ async function claimKitchenPrint(req, res) {
           });
         }
 
+        const bId = (req.user && req.user.business_id)
+          ? String(req.user.business_id).trim()
+          : (order.business_id
+            ? String(order.business_id).trim()
+            : validatedBiz);
+
+        const appendLocCheck = await resolveOrderLocation(req, bId, db, {
+          tableRow: tableRecord,
+          existingOrderRow: order,
+          requireActive: true,
+        });
+        if (!appendLocCheck.valid) {
+          return res.status(appendLocCheck.statusCode || 400).json({
+            success: false,
+            message: appendLocCheck.message,
+          });
+        }
+        const orderLocationId = appendLocCheck.locationId;
+
         // For Dine-In table orders, payment is settled at POS/counter upon completion (non-strict)
         const resolvedAppendPayment = await resolvePaymentMethod(
           req.body.payment_method !== undefined ? req.body.payment_method : (order.payment_method || 'Cash'),
           {
             channel: 'POS',
             strict: false,
+            businessId: bId,
+            locationId: orderLocationId,
           }
         );
         if (!resolvedAppendPayment.ok) {
@@ -4638,12 +4982,6 @@ async function claimKitchenPrint(req, res) {
           'SELECT * FROM order_items WHERE order_id = ?',
           [orderId]
         );
-
-        const bId = (req.user && req.user.business_id)
-          ? String(req.user.business_id).trim()
-          : (order.business_id
-            ? String(order.business_id).trim()
-            : validatedBiz);
 
         const normalizedAppendItems = items.map((newItem) => {
           const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
@@ -4664,7 +5002,7 @@ async function claimKitchenPrint(req, res) {
           bId,
           items,
           normalizedAppendItems,
-          { isSmartOrder: false }
+          { isSmartOrder: false, locationId: orderLocationId }
         );
         if (!appendModRes.ok) {
           return res.status(400).json({
@@ -4708,11 +5046,13 @@ async function claimKitchenPrint(req, res) {
           } else {
             const [insertRes] = await db.execute(
               `INSERT INTO order_items
-                 (order_id, product_id, product_name, quantity, price, total,
+                 (order_id, business_id, location_id, product_id, product_name, quantity, price, total,
                   product_type, base_price, modifiers_total, combo_items_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 orderId,
+                bId,
+                orderLocationId,
                 prodId,
                 prodName,
                 qty,
@@ -4730,7 +5070,8 @@ async function claimKitchenPrint(req, res) {
               insertRes.insertId,
               bId,
               qty,
-              newItem.resolved_modifiers || []
+              newItem.resolved_modifiers || [],
+              orderLocationId
             );
             existingItems.push({
               id: insertRes.insertId,
@@ -4774,6 +5115,7 @@ async function claimKitchenPrint(req, res) {
           : 0;
         const appendBizTaxCfg = await getBusinessTaxConfig(db, bId, {
           overrideTaxGroupId: order.tax_group_id != null ? order.tax_group_id : undefined,
+          locationId: orderLocationId,
         });
         const taxPct = appendBizTaxCfg.fallbackTaxPercentage;
 
@@ -4792,6 +5134,7 @@ async function claimKitchenPrint(req, res) {
             const v = await validateCouponForCart({
               runner: db,
               businessId: bId,
+              locationId: orderLocationId,
               couponId: item.coupon_id,
               couponCode: item.coupon_code,
               quantity: Math.max(1, parseInt(item.quantity ?? 1, 10) || 1),
@@ -4839,7 +5182,7 @@ async function claimKitchenPrint(req, res) {
         const grandTotal = totals.grand_total;
 
         // Apply Round-Off matching POS calculation
-        const roundOffSettings = await getBusinessRoundOffSettings(db, bId);
+        const roundOffSettings = await getBusinessRoundOffSettings(db, bId, orderLocationId);
         let originalAmt = grandTotal;
         let roundOffAmt = 0.00;
         let payableAmt = grandTotal;
@@ -4876,6 +5219,8 @@ async function claimKitchenPrint(req, res) {
             customerName: customerVal,
             customerPhone: customerPhoneVal,
             authCustomer: req.customer,
+            businessId: bId,
+            locationId: orderLocationId,
           });
           resolvedAppendCustomerId = resolvedCust.customerId || resolvedAppendCustomerId;
           customerVal = resolvedCust.customerName || customerVal;
@@ -4909,6 +5254,7 @@ async function claimKitchenPrint(req, res) {
         customer_id = COALESCE(?, customer_id),
         payment_method = ?,
         business_id = COALESCE(NULLIF(business_id, ''), ?),
+        location_id = COALESCE(location_id, ?),
         order_source = 'Smart Ordering',
         order_status = 'KitchenIn'
        WHERE id = ?`,
@@ -4937,6 +5283,7 @@ async function claimKitchenPrint(req, res) {
             resolvedAppendCustomerId,
             paymentVal,
             bId,
+            orderLocationId,
             orderId,
           ]
         );
@@ -4953,6 +5300,7 @@ async function claimKitchenPrint(req, res) {
         await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
         emitToBusiness(bId, 'table.updated', {
           business_id: bId,
+          location_id: orderLocationId,
           table_id: tId,
           status: 'Reserved',
         });
@@ -4976,6 +5324,7 @@ async function claimKitchenPrint(req, res) {
             orderNumber: order.order_number,
             orderType: 'DineIn',
             businessId: bId,
+            locationId: orderLocationId,
             tableId: tId,
             tableName: order.table_name,
             customerName: customerVal,
@@ -4991,6 +5340,7 @@ async function claimKitchenPrint(req, res) {
           order_id: orderId,
           order_number: order.order_number,
           business_id: bId,
+          location_id: orderLocationId,
           terminal_id: null,
           terminal_name: 'Smart Ordering',
           terminal_type: 'SmartOrdering',
@@ -5094,12 +5444,13 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Business ID is required.' });
         }
 
+        const locFilter = buildLocationFilterSql('o.location_id', req);
         const [orderRows] = await db.execute(
           `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
              FROM orders o
              LEFT JOIN customers c ON o.customer_id = c.id
-            WHERE o.id = ? AND o.business_id = ?`,
-          [orderId, businessId]
+            WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
+          [orderId, businessId, ...locFilter.params]
         );
         if (orderRows.length === 0) {
           return res.status(404).json({ success: false, message: 'Order not found.' });
@@ -5121,7 +5472,7 @@ async function claimKitchenPrint(req, res) {
           [orderId]
         );
 
-        const refundRoSettings = await getBusinessRoundOffSettings(db, businessId);
+        const refundRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
         const snapshot = computeOrderRefundSnapshot(
           { ...order, items },
           { currentRefundSubtotal: 0, roundOffSettings: refundRoSettings }
@@ -5328,6 +5679,21 @@ async function claimKitchenPrint(req, res) {
 
         const order = orderRows[0];
 
+        const terminal = await resolveTerminal(terminal_id, businessId, conn);
+        const refundLocCheck = await resolveOrderLocation(req, businessId, conn, {
+          terminalRow: terminal,
+          existingOrderRow: order,
+          requireActive: false,
+        });
+        if (!refundLocCheck.valid) {
+          await conn.rollback();
+          return res.status(refundLocCheck.statusCode || 400).json({
+            success: false,
+            message: refundLocCheck.message,
+          });
+        }
+        const refundLocationId = refundLocCheck.locationId;
+
         if (order.order_status !== 'Completed') {
           await conn.rollback();
           return res.status(400).json({
@@ -5461,7 +5827,7 @@ async function claimKitchenPrint(req, res) {
           lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
         }
 
-        const refundRoSettings = await getBusinessRoundOffSettings(conn, businessId);
+        const refundRoSettings = await getBusinessRoundOffSettings(conn, businessId, refundLocationId);
         const snapshot = computeOrderRefundSnapshot(
           { ...order, items: dbItems },
           {
@@ -5648,18 +6014,17 @@ async function claimKitchenPrint(req, res) {
 
         // Attribution
 
-        const terminal = await resolveTerminal(terminal_id, businessId, conn);
         const termId = terminal?.id ?? (order.terminal_id || null);
         const termName = terminal?.terminal_name ?? (order.terminal_name || null);
         const termType = terminal?.terminal_type ?? (order.terminal_type || null);
         const userId = req.user?.id ?? null;
         const userName = req.user?.username ?? null;
 
-        // Look up active Primary cash shift for this business
+        // Look up active Primary cash shift for this business location
         let cashShiftId = null;
         const [openShifts] = await conn.execute(
-          `SELECT id FROM cash_shifts WHERE business_id = ? AND status = 'Open' LIMIT 1`,
-          [businessId]
+          `SELECT id FROM cash_shifts WHERE business_id = ? AND location_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1`,
+          [businessId, refundLocationId]
         );
         if (openShifts.length > 0) {
           cashShiftId = openShifts[0].id;
@@ -5679,16 +6044,17 @@ async function claimKitchenPrint(req, res) {
             : null;
         const [refundResult] = await conn.execute(
           `INSERT INTO order_refunds
-        (refund_number, order_id, business_id, customer_id, refund_type, refund_subtotal,
+        (refund_number, order_id, business_id, location_id, customer_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
          refund_tax_amount, refund_tax_breakdown, refund_round_off_amount, refund_total_incl_gst, refund_total_amount,
          refund_reason, refund_payment_method, refund_breakdown, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             refundNumber,
             orderId,
             businessId,
+            refundLocationId,
             order.customer_id || null,
             refund_type,
             grossSubtotalRef,
@@ -5719,13 +6085,14 @@ async function claimKitchenPrint(req, res) {
         for (const alloc of paymentAllocation.active_allocations) {
           await conn.execute(
             `INSERT INTO order_refund_payments
-              (refund_id, order_id, business_id, cash_shift_id, terminal_id, customer_id,
+              (refund_id, order_id, business_id, location_id, cash_shift_id, terminal_id, customer_id,
                source_payment_method, refund_method, amount, refund_status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
             [
               refundId,
               orderId,
               String(businessId).trim(),
+              refundLocationId,
               cashShiftId,
               termId,
               order.customer_id || null,
@@ -5842,10 +6209,11 @@ async function claimKitchenPrint(req, res) {
 
                 await conn.execute(
                   `INSERT INTO stock_movements 
-                (business_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-               VALUES (?, ?, ?, ?, ?, 'Refund', ?, ?, ?, ?)`,
+                (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+               VALUES (?, ?, ?, ?, ?, ?, 'Refund', ?, ?, ?, ?)`,
                   [
                     businessId,
+                    refundLocationId,
                     prodId,
                     termId,
                     userId,
@@ -5874,6 +6242,7 @@ async function claimKitchenPrint(req, res) {
           try {
             emitToBusiness(businessId, 'stock.updated', {
               business_id: businessId,
+              location_id: refundLocationId,
               updates: stockUpdatesOnRefund,
             });
           } catch (stockEmitErr) {
@@ -5885,6 +6254,7 @@ async function claimKitchenPrint(req, res) {
         try {
           emitToBusiness(businessId, 'order.refunded', {
             business_id: businessId,
+            location_id: refundLocationId,
             order_id: orderId,
             order_number: order.order_number,
             refund_id: refundId,
@@ -5909,6 +6279,7 @@ async function claimKitchenPrint(req, res) {
             refund_number: refundNumber,
             order_id: orderId,
             order_number: order.order_number,
+            location_id: refundLocationId,
             refund_type: refund_type,
             refund_subtotal: grossSubtotalRef,
             refund_discount_amount: allocatedDiscountRef,
@@ -5975,13 +6346,14 @@ async function claimKitchenPrint(req, res) {
           return res.status(400).json({ success: false, message: 'Business ID is required.' });
         }
 
+        const locFilter = buildLocationFilterSql('location_id', req);
         const [rows] = await db.execute(
-          'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
-          [orderId, businessId]
+          `SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} ORDER BY created_at DESC`,
+          [orderId, businessId, ...locFilter.params]
         );
         const [orpRows] = await db.execute(
-          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
-          [orderId, businessId]
+          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} AND refund_status = 'Completed' ORDER BY id ASC`,
+          [orderId, businessId, ...locFilter.params]
         );
         const orpByRefund = new Map();
         for (const rp of orpRows) {

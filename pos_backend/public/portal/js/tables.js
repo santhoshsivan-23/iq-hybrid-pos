@@ -51,6 +51,16 @@
   var qrModalCloseBtn = document.getElementById('qr-modal-close');
 
   var currentQRData = null;
+  var tableLocPicker = null;
+  var floorLocPicker = null;
+
+  var addFloorBtn = document.getElementById('add-floor-btn');
+  var floorForm = document.getElementById('floor-form');
+  var floorNameInput = document.getElementById('floor-name-input');
+  var floorModalAlert = document.getElementById('floor-modal-alert');
+  var floorModalSaveBtn = document.getElementById('floor-modal-save');
+  var floorModalCloseBtn = document.getElementById('floor-modal-close');
+  var floorModalCancelBtn = document.getElementById('floor-modal-cancel');
 
   // ── Load Floors and Tables ────────────────────────────
   function loadData() {
@@ -151,11 +161,12 @@
     });
   }
 
-  function renderFloorSelect(selectedId) {
+  function renderFloorSelect(selectedId, customFloors) {
     if (!floorSelect) return;
+    var list = Array.isArray(customFloors) ? customFloors : (tablesState.floors || []);
 
-    if (!tablesState.floors || tablesState.floors.length === 0) {
-      floorSelect.innerHTML = '<option value="" disabled selected>No floors available</option>';
+    if (list.length === 0) {
+      floorSelect.innerHTML = '<option value="" disabled selected>No floors available in this location — add a floor first</option>';
       return;
     }
 
@@ -163,7 +174,7 @@
     var optionsHtml =
       '<option value="" disabled' + (isPlaceholderSelected ? ' selected' : '') + '>Select Floor</option>';
 
-    tablesState.floors.forEach(function (f) {
+    list.forEach(function (f) {
       var isOptionSelected = !isPlaceholderSelected && String(selectedId) === String(f.id);
       optionsHtml +=
         '<option value="' + f.id + '"' + (isOptionSelected ? ' selected' : '') + '>' +
@@ -172,6 +183,22 @@
     });
 
     floorSelect.innerHTML = optionsHtml;
+  }
+
+  function loadFloorsForModalLocation(locId, preselectedFloorId) {
+    if (!locId) {
+      renderFloorSelect(preselectedFloorId, []);
+      return;
+    }
+    var bizQuery = user.business_id ? '?business_id=' + encodeURIComponent(user.business_id) : '';
+    Api.get('/api/floors' + bizQuery, { locationId: locId })
+      .then(function (res) {
+        var list = res.floors || [];
+        renderFloorSelect(preselectedFloorId || (list[0] ? list[0].id : null), list);
+      })
+      .catch(function () {
+        renderFloorSelect(preselectedFloorId, []);
+      });
   }
 
   function renderTables() {
@@ -384,6 +411,13 @@
 
     // Pre-select active floor tab if one is chosen, otherwise show placeholder
     var preselectedFloorId = tablesState.selectedFloorId !== 'all' ? tablesState.selectedFloorId : null;
+    tableLocPicker = Portal.LocationPicker.mount('table-location-picker', {
+      mode: 'single',
+      label: 'Branch Location *',
+      onChange: function (newLocId) {
+        loadFloorsForModalLocation(newLocId, null);
+      },
+    });
     renderFloorSelect(preselectedFloorId);
 
     Portal.openModal('table-modal');
@@ -406,6 +440,17 @@
     if (modalSaveBtn) modalSaveBtn.textContent = 'Save Changes';
     clearModalAlert();
 
+    var floorRow = tablesState.floors.find(function (f) { return String(f.id) === String(table.floor_id); });
+    var tableLocId = table.location_id || (floorRow && floorRow.location_id) || undefined;
+    tableLocPicker = Portal.LocationPicker.mount('table-location-picker', {
+      mode: 'single',
+      includeInactive: true,
+      selectedId: tableLocId,
+      label: 'Branch Location *',
+      onChange: function (newLocId) {
+        loadFloorsForModalLocation(newLocId, null);
+      },
+    });
     renderFloorSelect(table.floor_id);
     tableNameInput.value = table.table_name || '';
     if (tablePaxInput) tablePaxInput.value = (table.pax !== undefined && table.pax !== null) ? table.pax : 0;
@@ -461,7 +506,14 @@
         }
       }
 
+      var selectedLocId = tableLocPicker ? tableLocPicker.getSelectedId() : null;
+      if (!selectedLocId) {
+        showModalAlert('Please select a location.');
+        return;
+      }
+
       var payload = {
+        location_id: selectedLocId,
         floor_id: fid,
         table_name: nameVal,
         status: statusVal,
@@ -475,8 +527,8 @@
       modalSaveBtn.textContent = isEdit ? 'Saving…' : 'Creating…';
 
       var req = isEdit
-        ? Api.put('/api/tables/' + tablesState.editingTableId, payload)
-        : Api.post('/api/tables', payload);
+        ? Api.put('/api/tables/' + tablesState.editingTableId, payload, { locationId: selectedLocId })
+        : Api.post('/api/tables', payload, { locationId: selectedLocId });
 
       req
         .then(function (res) {
@@ -1130,7 +1182,70 @@
     });
   }
 
+  function openFloorModal() {
+    if (floorModalAlert) {
+      floorModalAlert.textContent = '';
+      floorModalAlert.className = 'alert alert-error';
+      floorModalAlert.style.display = 'none';
+    }
+    if (floorNameInput) floorNameInput.value = '';
+    floorLocPicker = Portal.LocationPicker.mount('floor-location-picker', {
+      mode: 'single',
+      label: 'Branch Location *',
+    });
+    Portal.openModal('floor-modal');
+    if (floorNameInput) floorNameInput.focus();
+  }
+
+  function closeFloorModal() {
+    Portal.closeModal('floor-modal');
+  }
+
+  if (addFloorBtn) addFloorBtn.addEventListener('click', openFloorModal);
+  if (floorModalCloseBtn) floorModalCloseBtn.addEventListener('click', closeFloorModal);
+  if (floorModalCancelBtn) floorModalCancelBtn.addEventListener('click', closeFloorModal);
+  Portal.bindModalDismiss('floor-modal', closeFloorModal);
+
+  if (floorForm) {
+    floorForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var name = floorNameInput ? floorNameInput.value.trim() : '';
+      var locId = floorLocPicker ? floorLocPicker.getSelectedId() : null;
+      if (!locId) {
+        if (floorModalAlert) { floorModalAlert.textContent = 'Please select a location.'; floorModalAlert.style.display = 'block'; }
+        return;
+      }
+      if (!name) {
+        if (floorModalAlert) { floorModalAlert.textContent = 'Floor name is required.'; floorModalAlert.style.display = 'block'; }
+        return;
+      }
+      if (floorModalSaveBtn) { floorModalSaveBtn.disabled = true; floorModalSaveBtn.textContent = 'Saving…'; }
+      Api.post('/api/floors', { name: name, location_id: locId, business_id: user.business_id }, { locationId: locId })
+        .then(function () {
+          closeFloorModal();
+          toast('Floor "' + name + '" created.');
+          return loadData();
+        })
+        .catch(function (err) {
+          if (floorModalAlert) {
+            floorModalAlert.textContent = err.message || 'Failed to create floor.';
+            floorModalAlert.className = 'alert alert-error show';
+            floorModalAlert.style.display = 'block';
+          }
+        })
+        .finally(function () {
+          if (floorModalSaveBtn) { floorModalSaveBtn.disabled = false; floorModalSaveBtn.textContent = 'Create Floor'; }
+        });
+    });
+  }
+
   // Initial Load
   loadData();
+
+  window.addEventListener('portal:location-change', function () {
+    tablesState.selectedFloorId = 'all';
+    tablesState.page = 1;
+    loadData();
+  });
 })();
 

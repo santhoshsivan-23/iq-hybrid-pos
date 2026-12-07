@@ -8,6 +8,18 @@ const {
 const { toDateString, isExpired, daysRemaining } = require('../utils/license');
 const { passwordFingerprint } = require('./authController');
 const { deactivateSalesCommissionConfig } = require('../services/commissionService');
+const {
+  resolveWriteLocationIds,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+async function resolveAccountLocationId(req, businessId) {
+  if (req?.locationScope === 'single' && req.locationId) {
+    return Number(req.locationId);
+  }
+  const defLoc = await getDefaultLocationForBusiness(businessId, db);
+  return defLoc ? Number(defLoc.id) : null;
+}
 
 // ─────────────────────────────────────────
 // The only columns ever sent back to a client. `password` is deliberately
@@ -188,10 +200,16 @@ async function getAccount(req, res) {
       module_sales_commission: Boolean(account.module_sales_commission),
     };
 
-    const [posRows] = await db.execute(
-      'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
-      [account.business_id]
-    );
+    const accountLocationId = await resolveAccountLocationId(req, account.business_id);
+    const [posRows] = accountLocationId
+      ? await db.execute(
+          'SELECT * FROM pos_modules WHERE business_id = ? AND location_id = ? LIMIT 1',
+          [account.business_id, accountLocationId]
+        )
+      : await db.execute(
+          'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
+          [account.business_id]
+        );
 
     let customerSelections = {
       module_dine_in: false,
@@ -232,6 +250,7 @@ async function getAccount(req, res) {
       module_sales_commission: superAdmin.module_sales_commission && customerSelections.module_sales_commission,
     };
 
+    account.location_id = accountLocationId || null;
     account.super_admin_permissions = superAdmin;
     account.customer_selections = customerSelections;
     account.effective_modules = effectiveModules;
@@ -543,11 +562,17 @@ async function getBusinessModules(req, res) {
       module_sales_commission: Boolean(b.module_sales_commission),
     };
 
-    // 2. Fetch Customer Admin module selections from pos_modules
-    const [posRows] = await db.execute(
-      'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
-      [bizId]
-    );
+    // 2. Fetch Customer Admin module selections from pos_modules for active location
+    const moduleLocationId = await resolveAccountLocationId(req, bizId);
+    const [posRows] = moduleLocationId
+      ? await db.execute(
+          'SELECT * FROM pos_modules WHERE business_id = ? AND location_id = ? LIMIT 1',
+          [bizId, moduleLocationId]
+        )
+      : await db.execute(
+          'SELECT * FROM pos_modules WHERE business_id = ? LIMIT 1',
+          [bizId]
+        );
 
     let customerSelections;
     if (posRows.length === 0) {
@@ -597,6 +622,7 @@ async function getBusinessModules(req, res) {
 
     return res.status(200).json({
       success: true,
+      location_id: moduleLocationId,
       expiration_date: expDateStr,
       business_expiration_date: expDateStr,
       renewal_date: renewalDateStr,
@@ -650,6 +676,15 @@ async function updateBusinessModules(req, res) {
         message: 'No business associated with this account.',
       });
     }
+
+    const locCheck = await resolveWriteLocationIds(req, { multi: false, requireActive: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const targetLocationId = locCheck.locationIds[0];
 
     // 1. Fetch Super Admin permissions from businesses table (with fallback to users)
     let bizRows = [];
@@ -771,10 +806,11 @@ async function updateBusinessModules(req, res) {
     const smartOrdering = superAdmin.module_smart_ordering && toBool(req.body.module_smart_ordering) ? 1 : 0;
     const salesCommission = superAdmin.module_sales_commission && toBool(req.body.module_sales_commission) ? 1 : 0;
 
-    // 2. Upsert into pos_modules (unique business_id, no duplicates)
+    // 2. Upsert into pos_modules (unique business_id + location_id)
     await db.execute(
       `INSERT INTO pos_modules (
         business_id,
+        location_id,
         module_dine_in,
         module_quick_sale,
         module_analytics_dashboard,
@@ -784,7 +820,7 @@ async function updateBusinessModules(req, res) {
         module_stock_management,
         module_smart_ordering,
         module_sales_commission
-      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         module_dine_in = VALUES(module_dine_in),
         module_quick_sale = 1,
@@ -796,7 +832,7 @@ async function updateBusinessModules(req, res) {
         module_smart_ordering = VALUES(module_smart_ordering),
         module_sales_commission = VALUES(module_sales_commission),
         updated_at = CURRENT_TIMESTAMP`,
-      [bizId, dineIn, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission]
+      [bizId, targetLocationId, dineIn, analytics, printers, barcode, emailConfig, stock, smartOrdering, salesCommission]
     );
 
     const customerSelections = {
@@ -823,15 +859,16 @@ async function updateBusinessModules(req, res) {
       module_sales_commission: superAdmin.module_sales_commission && customerSelections.module_sales_commission,
     };
 
-    // When Sales Commission module is turned off effectively, turn OFF Business Sales Commission config too
+    // When Sales Commission module is turned off effectively, turn OFF Sales Commission config for that location too
     if (!effectiveModules.module_sales_commission) {
-      await deactivateSalesCommissionConfig(db, bizId);
+      await deactivateSalesCommissionConfig(db, bizId, targetLocationId);
     }
 
     return res.status(200).json({
       success: true,
       message: 'Business module configuration saved successfully.',
       business_id: bizId,
+      location_id: targetLocationId,
       super_admin_permissions: superAdmin,
       customer_selections: customerSelections,
       effective_modules: effectiveModules,

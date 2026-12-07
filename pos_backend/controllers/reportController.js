@@ -34,8 +34,17 @@ async function executeReportRequest(req, res, calculator, failureMessage) {
       });
     }
 
-    const payload = await calculator(businessId, range);
-    return res.status(200).json(payload);
+    const locOpts = {
+      locationId: req.locationId || null,
+      allowedLocationIds: Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : null,
+      locationName: req.location?.name || (req.locationScope === 'all' ? 'All Locations' : null),
+    };
+    const payload = await calculator(businessId, range, locOpts);
+    return res.status(200).json({
+      ...payload,
+      business_id: businessId,
+      location_id: req.locationId ?? null,
+    });
   } catch (error) {
     console.error(`${failureMessage}:`, error);
     return res.status(500).json({

@@ -222,7 +222,7 @@ async function ensureTerminalPortalSchema() {
           updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                           ON UPDATE CURRENT_TIMESTAMP,
           primary_guard CHAR(3) GENERATED ALWAYS AS
-                          (IF(terminal_type = 'Primary', business_id, NULL)) VIRTUAL,
+                          (IF(terminal_type = 'Primary', business_id, NULL)) STORED,
           UNIQUE KEY uq_terminals_business_code (business_id, terminal_code),
           UNIQUE KEY uq_terminals_single_primary (primary_guard),
           KEY idx_terminals_business (business_id)
@@ -490,47 +490,49 @@ async function ensureCustomerSchema() {
       console.log('🛠️  Created table settings');
     }
 
-    // Seed default settings if missing
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('register_with_password', 'false') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+    // Seed default settings if missing (only before per-location migration; location seeding handles per-location rows afterwards)
+    if (!(await columnExists('settings', 'location_id'))) {
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('register_with_password', 'false') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
 
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('smart_ordering_base_url', 'http://localhost:5173') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('smart_ordering_base_url', 'http://localhost:5173') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
 
-    // Delivery / Smart Ordering module toggle — OFF by default so pure-POS
-    // installs never open customer-facing table sockets until an admin
-    // explicitly enables the feature in the Management Portal.
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('enable_delivery_module', 'false') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+      // Delivery / Smart Ordering module toggle — OFF by default so pure-POS
+      // installs never open customer-facing table sockets until an admin
+      // explicitly enables the feature in the Management Portal.
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('enable_delivery_module', 'false') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
 
-    // Product Grid Image visibility — ON by default ('true')
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('show_product_images', 'true') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+      // Product Grid Image visibility — ON by default ('true')
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('show_product_images', 'true') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
 
-    // Customer Credits & Customer Points POS payment toggles — ON by default ('true')
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('customer_credits_enabled', 'true') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+      // Customer Credits & Customer Points POS payment toggles — ON by default ('true')
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('customer_credits_enabled', 'true') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
 
-    await db.query(`
-      INSERT INTO settings (setting_key, setting_value) 
-      VALUES ('customer_points_enabled', 'true') 
-      ON DUPLICATE KEY UPDATE setting_key = setting_key
-    `);
+      await db.query(`
+        INSERT INTO settings (setting_key, setting_value) 
+        VALUES ('customer_points_enabled', 'true') 
+        ON DUPLICATE KEY UPDATE setting_key = setting_key
+      `);
+    }
 
     // Create customers table
     if (!(await tableExists('customers'))) {
@@ -1609,7 +1611,7 @@ async function ensureRoundOffSchema() {
       } catch (_) { }
     }
 
-    if (await tableExists('settings')) {
+    if (await tableExists('settings') && !(await columnExists('settings', 'location_id'))) {
       const defaultSettings = [
         { key: 'round_off_enabled', value: 'false' },
         { key: 'round_off_type', value: 'Round Up' },
@@ -1685,15 +1687,19 @@ async function ensurePrintersSchema() {
       await ensureColumn('printers', 'printer_group_id', 'INT NULL');
       await ensureColumn('printers', 'printer_group_ids', 'JSON NULL');
       await ensureIndex('printers', 'idx_printers_business', 'business_id');
-      try {
-        const [idxRows] = await db.execute(
-          `SELECT COUNT(*) AS cnt FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'printers' AND INDEX_NAME = 'uq_business_lan_ip_port'`
-        );
-        if (!(idxRows[0] && idxRows[0].cnt > 0)) {
-          await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
-        }
-      } catch (_) { }
+      if (await columnExists('printers', 'location_id')) {
+        await ensureUniqueIndex('printers', 'uq_location_lan_ip_port', 'business_id, location_id, ip_address, port');
+      } else {
+        try {
+          const [idxRows] = await db.execute(
+            `SELECT COUNT(*) AS cnt FROM information_schema.STATISTICS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'printers' AND INDEX_NAME = 'uq_business_lan_ip_port'`
+          );
+          if (!(idxRows[0] && idxRows[0].cnt > 0)) {
+            await db.execute('ALTER TABLE printers ADD UNIQUE KEY uq_business_lan_ip_port (business_id, ip_address, port)');
+          }
+        } catch (_) { }
+      }
     }
   } catch (error) {
     console.error('⚠️  ensurePrintersSchema failed:', error.message);
@@ -1955,20 +1961,22 @@ async function ensureSmartOrderAssetsSchema() {
     }
 
     // Default Smart Ordering Headline settings in `settings` table
-    const defaultSmartOrderSettings = [
-      { key: 'smart_order_heading_1', value: 'Good Food,' },
-      { key: 'smart_order_color_1', value: '#111827' },
-      { key: 'smart_order_heading_2', value: 'Great Mood' },
-      { key: 'smart_order_color_2', value: '#16a34a' },
-    ];
+    if (!(await columnExists('settings', 'location_id'))) {
+      const defaultSmartOrderSettings = [
+        { key: 'smart_order_heading_1', value: 'Good Food,' },
+        { key: 'smart_order_color_1', value: '#111827' },
+        { key: 'smart_order_heading_2', value: 'Great Mood' },
+        { key: 'smart_order_color_2', value: '#16a34a' },
+      ];
 
-    for (const s of defaultSmartOrderSettings) {
-      await db.execute(
-        `INSERT INTO settings (setting_key, setting_value)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE setting_key = setting_key`,
-        [s.key, s.value]
-      );
+      for (const s of defaultSmartOrderSettings) {
+        await db.execute(
+          `INSERT INTO settings (setting_key, setting_value)
+           VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE setting_key = setting_key`,
+          [s.key, s.value]
+        );
+      }
     }
   } catch (error) {
     console.error('⚠️  ensureSmartOrderAssetsSchema failed:', error.message);
@@ -2052,11 +2060,16 @@ async function ensureBusinessModulesSchema() {
         module_smart_ordering,
         module_sales_commission
       )
-      SELECT business_id, 0, 1, 0, 0, 0, 0, 0, 0, 0
-      FROM users
-      WHERE (role = 'Admin' OR company_name IS NOT NULL)
-        AND business_id IS NOT NULL
-        AND business_id != ''
+      SELECT DISTINCT u.business_id, 0, 1, 0, 0, 0, 0, 0, 0, 0
+      FROM users u
+      WHERE (u.role = 'Admin' OR u.company_name IS NOT NULL)
+        AND u.business_id IS NOT NULL
+        AND u.business_id != ''
+        AND NOT EXISTS (
+          SELECT 1
+            FROM pos_modules pm
+           WHERE CONVERT(pm.business_id USING utf8mb4) COLLATE utf8mb4_general_ci = u.business_id
+        )
     `);
 
     // Ensure Quick Sale remains 1 in pos_modules
@@ -2174,8 +2187,16 @@ async function ensureMandatoryBusinessIdSchema() {
         INDEX idx_businesses_biz (business_id),
         INDEX idx_businesses_status (status),
         INDEX idx_businesses_expiration (expiration_date)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
     `);
+
+    const [bizColRows] = await db.execute(
+      `SELECT TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'businesses' LIMIT 1`
+    );
+    if (bizColRows[0]?.TABLE_COLLATION && bizColRows[0].TABLE_COLLATION !== 'utf8mb4_general_ci') {
+      await db.query('ALTER TABLE businesses CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci');
+    }
 
     // Ensure columns on businesses if table already existed
     await ensureColumn('businesses', 'company_name', 'VARCHAR(255) NULL');
@@ -2298,21 +2319,23 @@ async function ensureQrOrderTypeSchema() {
     }
 
     // Seed default Dynamic QR (0) for every business missing a qr_order_type row.
-    if (await tableExists('businesses')) {
-      await db.execute(
-        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
-         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
-           FROM businesses
-          WHERE business_id IS NOT NULL AND business_id != ''`
-      );
-    }
-    if (await tableExists('users')) {
-      await db.execute(
-        `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
-         SELECT DISTINCT business_id, 'qr_order_type', '0', 0
-           FROM users
-          WHERE business_id IS NOT NULL AND business_id != ''`
-      );
+    if (!(await columnExists('settings', 'location_id'))) {
+      if (await tableExists('businesses')) {
+        await db.execute(
+          `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+           SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+             FROM businesses
+            WHERE business_id IS NOT NULL AND business_id != ''`
+        );
+      }
+      if (await tableExists('users')) {
+        await db.execute(
+          `INSERT IGNORE INTO settings (business_id, setting_key, setting_value, order_type)
+           SELECT DISTINCT business_id, 'qr_order_type', '0', 0
+             FROM users
+            WHERE business_id IS NOT NULL AND business_id != ''`
+        );
+      }
     }
 
     console.log('🛠️  Ensured settings.order_type schema & business defaults (0 = Dynamic QR)');
@@ -2451,6 +2474,12 @@ async function ensureCustomerPointsSchema() {
     for (const r of b2Rows) bizSet.add(String(r.business_id).trim());
 
     const { getBusinessPointsConfig, saveBusinessPointsConfig, DEFAULT_POINTS_VALUE, DEFAULT_POINTS_MIN_ORDER_AMOUNT, DEFAULT_POINTS_REDEEM_AMOUNT } = require('../utils/pointsHelper');
+
+    const hasSettingsLoc = await columnExists('settings', 'location_id');
+    if (hasSettingsLoc) {
+      // Per-location points defaults are seeded by ensureLocationSchema / locationController
+      return;
+    }
 
     for (const bizId of bizSet) {
       if (!bizId) continue;
@@ -3072,7 +3101,11 @@ async function ensureSalesCommissionSchema() {
       await ensureColumn('sales_commission_configs', 'fixed_commission_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
       await ensureColumn('sales_commission_configs', 'commission_percentage', 'DECIMAL(5,2) NOT NULL DEFAULT 0.00');
       await ensureColumn('sales_commission_configs', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
-      await ensureUniqueIndex('sales_commission_configs', 'uq_scc_biz', 'business_id');
+      if (await columnExists('sales_commission_configs', 'location_id')) {
+        await ensureUniqueIndex('sales_commission_configs', 'uq_scc_biz_loc', 'business_id, location_id');
+      } else {
+        await ensureUniqueIndex('sales_commission_configs', 'uq_scc_biz', 'business_id');
+      }
 
       if (addedEnabledFlag) {
         // Preserve active status for existing businesses that already configured commission rules
@@ -3275,6 +3308,799 @@ async function ensureSalesCommissionSchema() {
   }
 }
 
+/**
+ * Ensures multi-location schema across the entire database:
+ *  1. Creates master `locations` table + adds `businesses.default_location_id`
+ *  2. Seeds a default 'Main Location' (`MAIN`) for every business
+ *  3. Adds `location_id` + indexes across single-location operational, hardware & report tables
+ *  4. Safely refactors legacy global/business-only unique constraints to location-aware keys
+ *  5. Creates the 13 `*_locations` multi-location assignment junction tables & backfills mappings
+ *  6. Backfills `location_id` across single-location rows and drops duplicate `location_id`
+ *     columns on multi-location parent & commission relation tables
+ */
+async function ensureLocationSchema() {
+  try {
+    // 1. Create `locations` master table
+    if (!(await tableExists('locations'))) {
+      await db.query(`
+        CREATE TABLE locations (
+          id            INT AUTO_INCREMENT PRIMARY KEY,
+          business_id   VARCHAR(50)  NOT NULL,
+          location_code VARCHAR(30)  NOT NULL,
+          name          VARCHAR(150) NOT NULL,
+          email         VARCHAR(255) NULL,
+          phone         VARCHAR(50)  NULL,
+          address       VARCHAR(255) NULL,
+          addr_line1    VARCHAR(255) NULL,
+          addr_line2    VARCHAR(255) NULL,
+          city          VARCHAR(100) NULL,
+          state         VARCHAR(100) NULL,
+          postal_code   VARCHAR(30)  NULL,
+          country       VARCHAR(100) NULL,
+          timezone      VARCHAR(64)  NOT NULL DEFAULT 'UTC',
+          is_default    TINYINT(1)   NOT NULL DEFAULT 0,
+          default_guard VARCHAR(64)  GENERATED ALWAYS AS (IF(is_default = 1, business_id, NULL)) STORED,
+          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_locations_biz_code (business_id, location_code),
+          UNIQUE KEY uq_locations_biz_name (business_id, name),
+          UNIQUE KEY uq_locations_single_default (default_guard),
+          KEY idx_locations_biz_status (business_id, status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+      `);
+      console.log('🛠️  Created table locations');
+    } else {
+      await ensureColumn('locations', 'addr_line1', 'VARCHAR(255) NULL');
+      await ensureColumn('locations', 'addr_line2', 'VARCHAR(255) NULL');
+      await ensureColumn('locations', 'city', 'VARCHAR(100) NULL');
+      await ensureColumn('locations', 'state', 'VARCHAR(100) NULL');
+      await ensureColumn('locations', 'postal_code', 'VARCHAR(30) NULL');
+      await ensureColumn('locations', 'country', 'VARCHAR(100) NULL');
+      await ensureColumn('locations', 'timezone', "VARCHAR(64) NOT NULL DEFAULT 'UTC'");
+      await ensureColumn('locations', 'is_default', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureIndex('locations', 'idx_locations_biz_status', 'business_id, status');
+      // Avoid MariaDB 10.4 InnoDB ER_AUTOINC_READ_FAILED on indexed VIRTUAL columns
+      const [dgCols] = await db.execute(
+        `SELECT EXTRA
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'locations'
+            AND COLUMN_NAME = 'default_guard'
+          LIMIT 1`
+      );
+      if (dgCols.length > 0 && String(dgCols[0].EXTRA || '').toUpperCase().includes('VIRTUAL')) {
+        await dropIndex('locations', 'uq_locations_single_default');
+        await dropColumn('locations', 'default_guard');
+        await db.query(
+          `ALTER TABLE locations
+             ADD COLUMN default_guard VARCHAR(64) GENERATED ALWAYS AS (IF(is_default = 1, business_id, NULL)) STORED`
+        );
+        await ensureUniqueIndex('locations', 'uq_locations_single_default', 'default_guard');
+        console.log('🛠️  Upgraded locations.default_guard from VIRTUAL to STORED');
+      }
+    }
+
+    if (await tableExists('businesses')) {
+      await ensureColumn('businesses', 'default_location_id', 'INT NULL');
+    }
+
+    // 2. Seed one default 'Main Location' per existing business if none exists
+    const defaultLocByBiz = new Map();
+    const businessSources = [];
+    if (await tableExists('businesses')) {
+      const [bRows] = await db.execute(
+        `SELECT business_id, email, phone, address, addr_line1, addr_line2, status
+           FROM businesses
+          WHERE business_id IS NOT NULL AND TRIM(business_id) <> ''`
+      );
+      businessSources.push(...bRows);
+    }
+    if (await tableExists('users')) {
+      const [uRows] = await db.execute(
+        `SELECT DISTINCT business_id, email, phone, address, addr_line1, addr_line2, status
+           FROM users
+          WHERE business_id IS NOT NULL AND TRIM(business_id) <> '' AND role = 'Admin'`
+      );
+      for (const u of uRows) {
+        if (!businessSources.some((b) => String(b.business_id).trim() === String(u.business_id).trim())) {
+          businessSources.push(u);
+        }
+      }
+    }
+
+    for (const biz of businessSources) {
+      const bizId = String(biz.business_id).trim();
+      if (!bizId) continue;
+
+      const [existingLocs] = await db.execute(
+        'SELECT id, is_default, status FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC',
+        [bizId]
+      );
+
+      let defId = null;
+      if (existingLocs.length === 0) {
+        const locStatus = String(biz.status || 'Active') === 'Inactive' ? 'Inactive' : 'Active';
+        const [ins] = await db.execute(
+          `INSERT INTO locations
+             (business_id, location_code, name, email, phone, address, addr_line1, addr_line2, is_default, status)
+           VALUES (?, 'MAIN', 'Main Location', ?, ?, ?, ?, ?, 1, ?)`,
+          [
+            bizId,
+            biz.email || null,
+            biz.phone || null,
+            biz.address || null,
+            biz.addr_line1 || null,
+            biz.addr_line2 || null,
+            locStatus,
+          ]
+        );
+        defId = ins.insertId;
+        console.log(`🛠️  Seeded default Main Location (#${defId}) for business ${bizId}`);
+      } else {
+        const defRow = existingLocs.find((l) => Number(l.is_default) === 1);
+        if (defRow) {
+          defId = defRow.id;
+        } else {
+          const firstActive = existingLocs.find((l) => l.status === 'Active') || existingLocs[0];
+          defId = firstActive.id;
+          await db.execute('UPDATE locations SET is_default = 1 WHERE id = ?', [defId]);
+        }
+      }
+
+      defaultLocByBiz.set(bizId, defId);
+      if (await tableExists('businesses')) {
+        await db.execute(
+          'UPDATE businesses SET default_location_id = ? WHERE business_id = ? AND (default_location_id IS NULL OR default_location_id = 0)',
+          [defId, bizId]
+        );
+      }
+    }
+
+    // 3. Add `location_id` column & composite lookup indexes across existing tables
+    const singleTables = [
+      'terminals',
+      'printers',
+      'floors',
+      'tables',
+      'dynamic_qr_tokens',
+      'settings',
+      'sales_commission_configs',
+      'pos_modules',
+      'orders',
+      'transactions',
+      'order_items',
+      'order_item_modifiers',
+      'order_payments',
+      'order_refunds',
+      'order_refund_payments',
+      'order_commissions',
+      'sales_coupon_details',
+      'order_kitchen_items',
+      'kitchen_print_batches',
+      'kitchen_tickets',
+      'cash_shifts',
+      'cash_float_transactions',
+      'stock_movements',
+      'customer_credit_transactions',
+      'product_sync_tracking',
+    ];
+    const assignableParentTables = [
+      'categories',
+      'products',
+      'modifiers',
+      'modifier_sets',
+      'coupons',
+      'commission_groups',
+      'payment_methods',
+      'taxes',
+      'tax_groups',
+      'printer_groups',
+      'users',
+      'customers',
+      'smart_order_images',
+    ];
+
+    // Child/order tables lacking business_id get business_id for direct scoped queries
+    if (await tableExists('order_items')) {
+      const oiBizAdded = await ensureColumn('order_items', 'business_id', 'VARCHAR(50) NULL');
+      if (oiBizAdded) {
+        await db.query(
+          `UPDATE order_items oi
+             LEFT JOIN orders o ON o.id = oi.order_id
+             LEFT JOIN transactions t ON t.id = oi.order_id
+             SET oi.business_id = COALESCE(o.business_id, t.business_id)
+           WHERE oi.business_id IS NULL`
+        );
+      }
+    }
+    if (await tableExists('kitchen_print_batches')) {
+      const kpbBizAdded = await ensureColumn('kitchen_print_batches', 'business_id', 'VARCHAR(50) NULL');
+      if (kpbBizAdded) {
+        await db.query(
+          `UPDATE kitchen_print_batches kpb
+             LEFT JOIN orders o ON o.id = kpb.order_id
+             LEFT JOIN transactions t ON t.id = kpb.order_id
+             SET kpb.business_id = COALESCE(o.business_id, t.business_id)
+           WHERE kpb.business_id IS NULL`
+        );
+      }
+    }
+
+    for (const tbl of singleTables) {
+      if (!(await tableExists(tbl))) continue;
+      await ensureColumn(tbl, 'location_id', 'INT NULL');
+    }
+
+    // Track whether report job tables just received location_id so we backfill legacy jobs ONCE,
+    // preserving future 'All Locations' (location_id = NULL) jobs across restarts.
+    let legacyReportJobsNewlyAdded = false;
+    let legacyAnalyticsJobsNewlyAdded = false;
+    if (await tableExists('report_generation_jobs')) {
+      legacyReportJobsNewlyAdded = await ensureColumn('report_generation_jobs', 'location_id', 'INT NULL');
+      await ensureIndex('report_generation_jobs', 'idx_rgj_biz_loc_created', 'business_id, location_id, created_at');
+    }
+    if (await tableExists('report_jobs')) {
+      legacyAnalyticsJobsNewlyAdded = await ensureColumn('report_jobs', 'location_id', 'INT NULL');
+      await ensureIndex('report_jobs', 'idx_rj_biz_loc_created', 'business_id, location_id, created_at');
+    }
+
+    // 4. Backfill `location_id` accurately preserving parent relationships
+    if (await tableExists('tables') && await tableExists('floors')) {
+      for (const [bizId, defId] of defaultLocByBiz.entries()) {
+        await db.execute(
+          'UPDATE floors SET location_id = ? WHERE business_id = ? AND (location_id IS NULL OR location_id = 0)',
+          [defId, bizId]
+        );
+      }
+      await db.execute(
+        `UPDATE tables t
+           JOIN floors f ON f.id = t.floor_id
+            SET t.location_id = f.location_id
+          WHERE (t.location_id IS NULL OR t.location_id = 0)
+            AND f.location_id IS NOT NULL AND f.location_id > 0`
+      );
+    }
+
+    if (await tableExists('terminals')) {
+      for (const [bizId, defId] of defaultLocByBiz.entries()) {
+        await db.execute(
+          'UPDATE terminals SET location_id = ? WHERE business_id = ? AND (location_id IS NULL OR location_id = 0)',
+          [defId, bizId]
+        );
+      }
+    }
+
+    if (await tableExists('cash_shifts')) {
+      await db.execute(
+        `UPDATE cash_shifts cs
+           JOIN terminals t ON t.id = cs.terminal_id
+            SET cs.location_id = t.location_id
+          WHERE (cs.location_id IS NULL OR cs.location_id = 0)
+            AND t.location_id IS NOT NULL AND t.location_id > 0`
+      );
+    }
+    if (await tableExists('cash_float_transactions') && await tableExists('cash_shifts')) {
+      await db.execute(
+        `UPDATE cash_float_transactions cft
+           JOIN cash_shifts cs ON cs.id = cft.shift_id
+            SET cft.location_id = cs.location_id
+          WHERE (cft.location_id IS NULL OR cft.location_id = 0)
+            AND cs.location_id IS NOT NULL AND cs.location_id > 0`
+      );
+    }
+    if (await tableExists('product_sync_tracking') && await tableExists('terminals')) {
+      await db.execute(
+        `UPDATE product_sync_tracking pst
+           JOIN terminals t ON t.id = pst.terminal_id
+            SET pst.location_id = t.location_id
+          WHERE (pst.location_id IS NULL OR pst.location_id = 0)
+            AND t.location_id IS NOT NULL AND t.location_id > 0`
+      );
+    }
+
+    // Backfill tables/orders/transactions where linked to terminal or table, then default location
+    for (const ordTbl of ['orders', 'transactions']) {
+      if (!(await tableExists(ordTbl))) continue;
+      if (await tableExists('tables')) {
+        await db.execute(
+          `UPDATE \`${ordTbl}\` o
+             JOIN tables tb ON tb.id = o.table_id
+              SET o.location_id = tb.location_id
+            WHERE (o.location_id IS NULL OR o.location_id = 0)
+              AND o.table_id IS NOT NULL AND tb.location_id IS NOT NULL AND tb.location_id > 0`
+        );
+      }
+      if (await tableExists('terminals')) {
+        await db.execute(
+          `UPDATE \`${ordTbl}\` o
+             JOIN terminals tm ON tm.id = o.terminal_id
+              SET o.location_id = tm.location_id
+            WHERE (o.location_id IS NULL OR o.location_id = 0)
+              AND o.terminal_id IS NOT NULL AND tm.location_id IS NOT NULL AND tm.location_id > 0`
+        );
+      }
+      for (const [bizId, defId] of defaultLocByBiz.entries()) {
+        await db.execute(
+          `UPDATE \`${ordTbl}\` SET location_id = ? WHERE business_id = ? AND (location_id IS NULL OR location_id = 0)`,
+          [defId, bizId]
+        );
+      }
+    }
+
+    // Backfill order child tables directly from orders / transactions
+    for (const ordChild of [
+      'order_items',
+      'order_item_modifiers',
+      'order_payments',
+      'order_refunds',
+      'order_refund_payments',
+      'order_commissions',
+      'order_kitchen_items',
+      'kitchen_print_batches',
+      'kitchen_tickets',
+    ]) {
+      if (!(await tableExists(ordChild))) continue;
+      await db.execute(
+        `UPDATE \`${ordChild}\` c
+           JOIN orders o ON o.id = c.order_id
+            SET c.location_id = o.location_id
+          WHERE (c.location_id IS NULL OR c.location_id = 0)
+            AND o.location_id IS NOT NULL AND o.location_id > 0`
+      );
+      if (await tableExists('transactions')) {
+        await db.execute(
+          `UPDATE \`${ordChild}\` c
+             JOIN transactions t ON t.id = c.order_id
+              SET c.location_id = t.location_id
+            WHERE (c.location_id IS NULL OR c.location_id = 0)
+              AND t.location_id IS NOT NULL AND t.location_id > 0`
+        );
+      }
+    }
+
+    if (await tableExists('sales_coupon_details')) {
+      await db.execute(
+        `UPDATE sales_coupon_details scd
+           JOIN orders o ON o.id = scd.sale_id
+            SET scd.location_id = o.location_id
+          WHERE (scd.location_id IS NULL OR scd.location_id = 0)
+            AND o.location_id IS NOT NULL AND o.location_id > 0`
+      );
+    }
+
+    if (await tableExists('dynamic_qr_tokens') && await tableExists('tables')) {
+      await db.execute(
+        `UPDATE dynamic_qr_tokens dq
+           JOIN tables tb ON tb.id = dq.table_id
+            SET dq.location_id = tb.location_id
+          WHERE (dq.location_id IS NULL OR dq.location_id = 0)
+            AND tb.location_id IS NOT NULL AND tb.location_id > 0`
+      );
+    }
+
+    // Remaining per-business backfill (parameterized per business_id to avoid collation mismatches)
+    const remainingToBackfill = [...singleTables];
+    if (legacyReportJobsNewlyAdded) remainingToBackfill.push('report_generation_jobs');
+    if (legacyAnalyticsJobsNewlyAdded) remainingToBackfill.push('report_jobs');
+
+    for (const tbl of remainingToBackfill) {
+      if (!(await tableExists(tbl))) continue;
+      if (!(await columnExists(tbl, 'business_id'))) continue;
+      for (const [bizId, defId] of defaultLocByBiz.entries()) {
+        await db.execute(
+          `UPDATE \`${tbl}\` SET location_id = ? WHERE business_id = ? AND (location_id IS NULL OR location_id = 0)`,
+          [defId, bizId]
+        );
+      }
+      // Edge case fallback for orphaned rows whose business_id wasn't in `businesses`
+      const firstDefId = defaultLocByBiz.values().next().value;
+      if (firstDefId && tbl !== 'report_generation_jobs' && tbl !== 'report_jobs') {
+        await db.execute(
+          `UPDATE \`${tbl}\` SET location_id = ? WHERE location_id IS NULL OR location_id = 0`,
+          [firstDefId]
+        );
+      }
+    }
+
+    // 5. Refactor global/business-only unique constraints safely -> location-aware keys
+    if (await tableExists('categories')) {
+      await dropUniqueIndexOn('categories', 'name');
+      await ensureUniqueIndex('categories', 'uq_categories_biz_name', 'business_id, name');
+    }
+
+    if (await tableExists('floors')) {
+      await dropUniqueIndexOn('floors', 'name');
+      await db.query('UPDATE floors SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE floors MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      await ensureUniqueIndex('floors', 'uq_floors_loc_name', 'business_id, location_id, name');
+      await ensureIndex('floors', 'idx_floors_biz_loc', 'business_id, location_id');
+    }
+
+    if (await tableExists('payment_methods')) {
+      await dropUniqueIndexOn('payment_methods', 'name');
+      await dropUniqueIndexOn('payment_methods', 'code');
+      await ensureUniqueIndex('payment_methods', 'uq_pm_biz_name', 'business_id, name');
+      await ensureUniqueIndex('payment_methods', 'uq_pm_biz_code', 'business_id, code');
+    }
+
+    if (await tableExists('customers')) {
+      await dropUniqueIndexOn('customers', 'phone');
+      await ensureUniqueIndex('customers', 'uq_customers_biz_phone', 'business_id, phone');
+    }
+
+    if (await tableExists('products')) {
+      await dropUniqueIndexOn('products', 'sku');
+      await dropUniqueIndexOn('products', 'barcode');
+      await ensureUniqueIndex('products', 'uq_products_biz_sku', 'business_id, sku');
+      await ensureUniqueIndex('products', 'uq_products_biz_barcode', 'business_id, barcode');
+    }
+
+    if (await tableExists('printers')) {
+      await db.query('UPDATE printers SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE printers MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      await dropIndex('printers', 'uq_business_lan_ip_port');
+      await ensureUniqueIndex('printers', 'uq_location_lan_ip_port', 'business_id, location_id, ip_address, port');
+      await ensureIndex('printers', 'idx_printers_biz_loc', 'business_id, location_id');
+    }
+
+    if (await tableExists('terminals')) {
+      await db.query('UPDATE terminals SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE terminals MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      const [pgCols] = await db.execute(
+        `SELECT DATA_TYPE, GENERATION_EXPRESSION, EXTRA
+           FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = 'terminals'
+            AND COLUMN_NAME = 'primary_guard'
+          LIMIT 1`
+      );
+      const expr = String(pgCols[0]?.GENERATION_EXPRESSION || '');
+      const isVirtualPg = String(pgCols[0]?.EXTRA || '').toUpperCase().includes('VIRTUAL');
+      if (pgCols.length === 0 || !expr.includes('location_id') || isVirtualPg) {
+        await dropIndex('terminals', 'uq_terminals_single_primary');
+        await dropIndex('terminals', 'uq_terminals_loc_single_primary');
+        await dropIndex('terminals', 'uq_terminals_business_code');
+        await dropColumn('terminals', 'primary_guard');
+        await db.query(
+          `ALTER TABLE terminals
+             ADD COLUMN primary_guard VARCHAR(80) GENERATED ALWAYS AS
+             (IF(terminal_type = 'Primary', CONCAT(business_id, ':', location_id), NULL)) STORED`
+        );
+        console.log('🛠️  Refactored terminals.primary_guard to per-location STORED Primary uniqueness');
+      }
+      await ensureUniqueIndex('terminals', 'uq_terminals_loc_single_primary', 'primary_guard');
+      await ensureUniqueIndex('terminals', 'uq_terminals_loc_code', 'business_id, location_id, terminal_code');
+      await ensureIndex('terminals', 'idx_terminals_biz_loc', 'business_id, location_id');
+    }
+
+    if (await tableExists('settings')) {
+      await db.query('UPDATE settings SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE settings MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      // Deduplicate before adding unique key (keep newest id)
+      await db.query(
+        `DELETE s1 FROM settings s1
+          INNER JOIN settings s2
+             ON s1.business_id = s2.business_id
+            AND s1.location_id = s2.location_id
+            AND s1.setting_key = s2.setting_key
+            AND s1.id < s2.id`
+      );
+      await dropUniqueIndexOn('settings', 'setting_key');
+      await dropIndex('settings', 'uq_settings_biz_key');
+      await ensureUniqueIndex('settings', 'uq_settings_biz_loc_key', 'business_id, location_id, setting_key');
+    }
+
+    if (await tableExists('sales_commission_configs')) {
+      await db.query('UPDATE sales_commission_configs SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE sales_commission_configs MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      await db.query(
+        `DELETE c1 FROM sales_commission_configs c1
+          INNER JOIN sales_commission_configs c2
+             ON c1.business_id = c2.business_id
+            AND c1.location_id = c2.location_id
+            AND c1.id < c2.id`
+      );
+      await dropIndex('sales_commission_configs', 'uq_scc_biz');
+      await ensureUniqueIndex('sales_commission_configs', 'uq_scc_biz_loc', 'business_id, location_id');
+    }
+
+    if (await tableExists('pos_modules')) {
+      await db.query('UPDATE pos_modules SET location_id = 0 WHERE location_id IS NULL');
+      await db.query('ALTER TABLE pos_modules MODIFY COLUMN location_id INT NOT NULL DEFAULT 0');
+      await db.query(
+        `DELETE p1 FROM pos_modules p1
+          INNER JOIN pos_modules p2
+             ON p1.business_id = p2.business_id
+            AND p1.location_id = p2.location_id
+            AND p1.id < p2.id`
+      );
+      await dropUniqueIndexOn('pos_modules', 'business_id');
+      await ensureUniqueIndex('pos_modules', 'uq_pos_modules_biz_loc', 'business_id, location_id');
+    }
+
+    // 6. Create & backfill all 13 `*_locations` multi-location assignment junction tables
+    const junctionDefs = [
+      { table: 'category_locations', parent: 'categories', fk: 'category_id', short: 'cl' },
+      { table: 'product_locations', parent: 'products', fk: 'product_id', short: 'pl' },
+      { table: 'modifier_locations', parent: 'modifiers', fk: 'modifier_id', short: 'ml' },
+      { table: 'modifier_set_locations', parent: 'modifier_sets', fk: 'modifier_set_id', short: 'msl' },
+      { table: 'coupon_locations', parent: 'coupons', fk: 'coupon_id', short: 'cpl' },
+      { table: 'commission_group_locations', parent: 'commission_groups', fk: 'commission_group_id', short: 'cgl' },
+      { table: 'payment_method_locations', parent: 'payment_methods', fk: 'payment_method_id', short: 'pml' },
+      { table: 'tax_locations', parent: 'taxes', fk: 'tax_id', short: 'txl' },
+      { table: 'tax_group_locations', parent: 'tax_groups', fk: 'tax_group_id', short: 'txgl' },
+      { table: 'printer_group_locations', parent: 'printer_groups', fk: 'printer_group_id', short: 'pgl' },
+      { table: 'user_locations', parent: 'users', fk: 'user_id', short: 'ul' },
+      { table: 'customer_locations', parent: 'customers', fk: 'customer_id', short: 'cul' },
+      { table: 'smart_order_image_locations', parent: 'smart_order_images', fk: 'image_id', short: 'soil' },
+    ];
+
+    for (const def of junctionDefs) {
+      if (!(await tableExists(def.parent))) continue;
+      if (!(await tableExists(def.table))) {
+        await db.query(`
+          CREATE TABLE \`${def.table}\` (
+            id            INT AUTO_INCREMENT PRIMARY KEY,
+            business_id   VARCHAR(50) NOT NULL,
+            \`${def.fk}\` INT NOT NULL,
+            location_id   INT NOT NULL,
+            created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY \`uq_${def.short}_loc\` (\`${def.fk}\`, location_id),
+            KEY \`idx_${def.short}_biz_loc\` (business_id, location_id, \`${def.fk}\`),
+            KEY \`idx_${def.short}_location\` (location_id)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+        `);
+        console.log(`🛠️  Created table ${def.table}`);
+      }
+
+      // Safely backfill any legacy rows that still have parent.location_id before dropping the duplicate column
+      if (await columnExists(def.parent, 'location_id')) {
+        await db.query(
+          `INSERT IGNORE INTO \`${def.table}\` (business_id, \`${def.fk}\`, location_id)
+           SELECT p.business_id, p.id, p.location_id
+             FROM \`${def.parent}\` p
+            WHERE p.business_id IS NOT NULL
+              AND TRIM(p.business_id) <> ''
+              AND p.location_id IS NOT NULL AND p.location_id > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM \`${def.table}\` m WHERE m.\`${def.fk}\` = p.id
+              )`
+        );
+        await db.query(
+          `INSERT IGNORE INTO \`${def.table}\` (business_id, \`${def.fk}\`, location_id)
+           SELECT l.business_id, p.id, p.location_id
+             FROM \`${def.parent}\` p
+             INNER JOIN locations l ON l.id = p.location_id
+            WHERE (p.business_id IS NULL OR TRIM(p.business_id) = '')
+              AND p.location_id IS NOT NULL AND p.location_id > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM \`${def.table}\` m WHERE m.\`${def.fk}\` = p.id
+              )`
+        );
+      }
+    }
+
+    // 7. Drop duplicate location_id columns & indexes on multi-location parents & commission relation tables
+    const duplicateLocTables = [
+      ...assignableParentTables,
+      'commission_group_categories',
+      'commission_group_products',
+      'user_commission_groups',
+    ];
+    for (const tbl of duplicateLocTables) {
+      if (!(await tableExists(tbl))) continue;
+      if (!(await columnExists(tbl, 'location_id'))) continue;
+      const [idxRows] = await db.execute(
+        `SELECT DISTINCT INDEX_NAME
+           FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA = DATABASE()
+            AND TABLE_NAME = ?
+            AND COLUMN_NAME = 'location_id'
+            AND INDEX_NAME <> 'PRIMARY'`,
+        [tbl]
+      );
+      for (const r of idxRows) {
+        await dropIndex(tbl, r.INDEX_NAME);
+      }
+      await dropColumn(tbl, 'location_id');
+    }
+
+    // 8. Composite performance indexes for location-isolated queries & reports
+    const perfIndexes = [
+      ['orders', 'idx_orders_biz_loc_status_created', 'business_id, location_id, order_status, created_at'],
+      ['transactions', 'idx_tx_biz_loc_status_created', 'business_id, location_id, order_status, created_at'],
+      ['order_items', 'idx_oi_loc_order', 'location_id, order_id'],
+      ['order_payments', 'idx_op_biz_loc_created', 'business_id, location_id, created_at'],
+      ['order_refunds', 'idx_or_biz_loc_status_created', 'business_id, location_id, refund_status, created_at'],
+      ['order_refund_payments', 'idx_orp_biz_loc_status_created', 'business_id, location_id, refund_status, created_at'],
+      ['order_commissions', 'idx_oc_biz_loc_user_date', 'business_id, location_id, user_id, created_at'],
+      ['cash_shifts', 'idx_cs_biz_loc_status', 'business_id, location_id, status'],
+      ['cash_float_transactions', 'idx_cft_biz_loc_created', 'business_id, location_id, created_at'],
+      ['kitchen_tickets', 'idx_kt_biz_loc_status', 'business_id, location_id, kitchen_ticket_status'],
+      ['stock_movements', 'idx_sm_biz_loc_prod_created', 'business_id, location_id, product_id, created_at'],
+      ['customer_credit_transactions', 'idx_cct_biz_loc_created', 'business_id, location_id, created_at'],
+      ['product_sync_tracking', 'idx_pst_biz_loc_term', 'business_id, location_id, terminal_id'],
+      ['tables', 'idx_tables_biz_loc_floor', 'business_id, location_id, floor_id'],
+    ];
+    for (const [tbl, idxName, cols] of perfIndexes) {
+      if (await tableExists(tbl)) {
+        await ensureIndex(tbl, idxName, cols);
+      }
+    }
+
+    console.log('🛠️  Ensured multi-location schema, unique indexes, and backfills');
+  } catch (error) {
+    console.error('⚠️  ensureLocationSchema failed:', error.message);
+  }
+}
+
+/**
+ * Seeds essential default `settings`, `sales_commission_configs`, and `pos_modules`
+ * rows when creating a new Location for a business.
+ */
+async function seedDefaultSettingsForLocation(businessId, locationId, runner = db) {
+  const bizId = String(businessId || '').trim();
+  const locId = parseInt(locationId, 10);
+  if (!bizId || !Number.isFinite(locId) || locId <= 0) return;
+
+  const kvDefaults = [
+    ['register_with_password', 'false', 0],
+    ['smart_ordering_base_url', 'http://localhost:5173', 0],
+    ['enable_delivery_module', 'false', 0],
+    ['show_product_images', 'true', 0],
+    ['customer_credits_enabled', 'true', 0],
+    ['customer_points_enabled', 'true', 0],
+    ['round_off_enabled', 'false', 0],
+    ['round_off_type', 'Round Up', 0],
+    ['round_off_value', '0.05', 0],
+    ['qr_order_type', '0', 0],
+    ['smart_order_heading_1', 'Good Food,', 0],
+    ['smart_order_color_1', '#111827', 0],
+    ['smart_order_heading_2', 'Great Mood', 0],
+    ['smart_order_color_2', '#16a34a', 0],
+    ['points_value', '100', 0],
+    ['points_min_order_amount', '10.00', 0],
+    ['points_redeem_amount', '1.00', 0],
+  ];
+
+  // Preserve any pre-existing location_id=0 settings before filling remaining defaults
+  const [legacySettings] = await runner.execute(
+    'SELECT setting_key, setting_value, order_type FROM settings WHERE business_id = ? AND location_id = 0',
+    [bizId]
+  );
+  for (const row of legacySettings) {
+    await runner.execute(
+      `INSERT IGNORE INTO settings (business_id, location_id, setting_key, setting_value, order_type)
+       VALUES (?, ?, ?, ?, ?)`,
+      [bizId, locId, row.setting_key, row.setting_value, row.order_type != null ? row.order_type : 0]
+    );
+  }
+
+  for (const [key, val, orderType] of kvDefaults) {
+    await runner.execute(
+      `INSERT IGNORE INTO settings (business_id, location_id, setting_key, setting_value, order_type)
+       VALUES (?, ?, ?, ?, ?)`,
+      [bizId, locId, key, val, orderType]
+    );
+  }
+
+  // Clone module toggles from business default pos_modules when already configured
+  if (await tableExists('pos_modules')) {
+    const [existingPm] = await runner.execute(
+      `SELECT module_dine_in, module_quick_sale, module_analytics_dashboard,
+              module_printers, module_barcode, module_email_configuration,
+              module_stock_management, module_smart_ordering, module_sales_commission
+         FROM pos_modules
+        WHERE business_id = ?
+        ORDER BY location_id ASC LIMIT 1`,
+      [bizId]
+    );
+    if (existingPm.length > 0) {
+      const pm = existingPm[0];
+      await runner.execute(
+        `INSERT IGNORE INTO pos_modules (
+           business_id, location_id, module_dine_in, module_quick_sale,
+           module_analytics_dashboard, module_printers, module_barcode,
+           module_email_configuration, module_stock_management,
+           module_smart_ordering, module_sales_commission
+         ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          bizId,
+          locId,
+          pm.module_dine_in ? 1 : 0,
+          pm.module_analytics_dashboard ? 1 : 0,
+          pm.module_printers ? 1 : 0,
+          pm.module_barcode ? 1 : 0,
+          pm.module_email_configuration ? 1 : 0,
+          pm.module_stock_management ? 1 : 0,
+          pm.module_smart_ordering ? 1 : 0,
+          pm.module_sales_commission ? 1 : 0,
+        ]
+      );
+    }
+  }
+
+  if (await tableExists('sales_commission_configs')) {
+    await runner.execute(
+      `INSERT IGNORE INTO sales_commission_configs
+         (business_id, location_id, is_commission_enabled, commission_type, status)
+       VALUES (?, ?, 0, 'None', 'Active')`,
+      [bizId, locId]
+    );
+  }
+
+  await ensureDefaultPaymentMethodsForLocation(bizId, locId, runner);
+}
+
+/**
+ * Ensures permanent Cash (and baseline defaults for brand-new businesses) exist
+ * and are linked to `locationId` in `payment_method_locations`.
+ */
+async function ensureDefaultPaymentMethodsForLocation(businessId, locationId, runner = db) {
+  const bizId = String(businessId || '').trim();
+  const locId = parseInt(locationId, 10);
+  if (!bizId) return;
+  if (!(await tableExists('payment_methods'))) return;
+
+  try {
+    const [existingMethods] = await runner.execute(
+      'SELECT id, is_permanent, LOWER(code) AS code, LOWER(TRIM(name)) AS name FROM payment_methods WHERE business_id = ?',
+      [bizId]
+    );
+
+    const hasPml = await tableExists('payment_method_locations');
+    if (existingMethods.length === 0) {
+      const defaults = [
+        ['Cash', 'cash', 1, 1, 'Both', 1],
+        ['Card', 'card', 1, 2, 'Both', 0],
+        ['Credits', 'credits', 1, 3, 'POS', 0],
+        ['Points', 'points', 1, 4, 'POS', 0],
+      ];
+      const targetLoc = Number.isFinite(locId) && locId > 0 ? locId : null;
+      for (const [name, code, enabled, ord, avail, perm] of defaults) {
+        await runner.execute(
+          `INSERT IGNORE INTO payment_methods
+             (business_id, name, code, is_enabled, display_order, available_in, is_permanent)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [bizId, name, code, enabled, ord, avail, perm]
+        );
+      }
+      if (hasPml && targetLoc) {
+        const [seeded] = await runner.execute(
+          'SELECT id FROM payment_methods WHERE business_id = ?',
+          [bizId]
+        );
+        for (const m of seeded) {
+          await runner.execute(
+            `INSERT IGNORE INTO payment_method_locations (business_id, payment_method_id, location_id)
+             VALUES (?, ?, ?)`,
+            [bizId, m.id, targetLoc]
+          );
+        }
+      }
+      return;
+    }
+
+    if (hasPml && Number.isFinite(locId) && locId > 0) {
+      const baselineCodes = new Set(['cash', 'card', 'credits', 'points']);
+      for (const m of existingMethods) {
+        if (m.is_permanent === 1 || baselineCodes.has(m.code) || baselineCodes.has(m.name)) {
+          await runner.execute(
+            `INSERT IGNORE INTO payment_method_locations (business_id, payment_method_id, location_id)
+             VALUES (?, ?, ?)`,
+            [bizId, m.id, locId]
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (!err || (err.code !== 'ER_BAD_FIELD_ERROR' && err.code !== 'ER_NO_SUCH_TABLE')) {
+      throw err;
+    }
+  }
+}
+
 module.exports = {
   ensureColumn,
   ensureIndex,
@@ -3311,6 +4137,9 @@ module.exports = {
   ensureTransactionsSchema,
   ensureModifierSetsSchema,
   ensureSalesCommissionSchema,
+  ensureLocationSchema,
+  seedDefaultSettingsForLocation,
+  ensureDefaultPaymentMethodsForLocation,
 };
 
 

@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { hydrateLocationsMap, syncEntityLocations } = require('./locationValidator');
 
 function roundMoney(value) {
   const n = Number(value || 0);
@@ -27,10 +28,13 @@ function parsePositiveIntArray(input) {
   return out;
 }
 
-function formatModifierRow(row) {
+function formatModifierRow(row, locs = []) {
   return {
     id: Number(row.id),
     business_id: String(row.business_id),
+    location_id: locs[0]?.id || null,
+    location_ids: locs.map((l) => l.id),
+    locations: locs,
     name: String(row.name || '').trim(),
     price: roundMoney(row.price),
     status: row.status === 'Inactive' ? 'Inactive' : 'Active',
@@ -119,7 +123,14 @@ function validateModifierSetPayload({
 async function fetchModifiersForBusiness(
   runner = db,
   businessId,
-  { activeOnly = false, search = '', ids = null, includeDeleted = false } = {}
+  {
+    activeOnly = false,
+    search = '',
+    ids = null,
+    includeDeleted = false,
+    locationId = null,
+    allowedLocationIds = null,
+  } = {}
 ) {
   const params = [String(businessId), String(businessId)];
   let sql = `
@@ -146,6 +157,16 @@ async function fetchModifiersForBusiness(
      WHERE m.business_id = ?
   `;
 
+  if (locationId && Number.isFinite(Number(locationId))) {
+    sql += ' AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id = ?)';
+    params.push(Number(locationId));
+  } else if (Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = parsePositiveIntArray(allowedLocationIds);
+    if (cleanAllowed.length === 0) return [];
+    sql += ` AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+    params.push(...cleanAllowed);
+  }
+
   if (!includeDeleted) {
     sql += ' AND m.is_deleted = 0';
   }
@@ -166,13 +187,21 @@ async function fetchModifiersForBusiness(
   sql += ' ORDER BY m.name ASC, m.id ASC';
 
   const [rows] = await runner.execute(sql, params);
-  return rows.map(formatModifierRow);
+  const locMap = await hydrateLocationsMap('modifier_locations', 'modifier_id', rows.map((r) => r.id), runner);
+  return rows.map((r) => formatModifierRow(r, locMap.get(Number(r.id)) || []));
 }
 
 async function fetchModifierSetsForBusiness(
   runner = db,
   businessId,
-  { activeOnly = false, search = '', ids = null, activeModifiersOnly = false } = {}
+  {
+    activeOnly = false,
+    search = '',
+    ids = null,
+    activeModifiersOnly = false,
+    locationId = null,
+    allowedLocationIds = null,
+  } = {}
 ) {
   const biz = String(businessId);
   const params = [biz];
@@ -190,6 +219,16 @@ async function fetchModifierSetsForBusiness(
      WHERE ms.business_id = ?
        AND ms.is_deleted = 0
   `;
+
+  if (locationId && Number.isFinite(Number(locationId))) {
+    sql += ' AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id = ?)';
+    params.push(Number(locationId));
+  } else if (Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = parsePositiveIntArray(allowedLocationIds);
+    if (cleanAllowed.length === 0) return [];
+    sql += ` AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+    params.push(...cleanAllowed);
+  }
 
   if (activeOnly) {
     sql += " AND ms.status = 'Active'";
@@ -306,13 +345,19 @@ async function fetchModifierSetsForBusiness(
     });
   }
 
+  const setLocMap = await hydrateLocationsMap('modifier_set_locations', 'modifier_set_id', setIds, runner);
+
   return setRows.map((ms) => {
     const sid = Number(ms.id);
     const products = productsBySet.get(sid) || [];
     const modifiers = modsBySet.get(sid) || [];
+    const locs = setLocMap.get(sid) || [];
     return {
       id: sid,
       business_id: String(ms.business_id),
+      location_id: locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
       name: ms.name,
       min_selection: Number(ms.min_selection || 0),
       max_selection: Math.max(1, Number(ms.max_selection || 1)),
@@ -332,12 +377,17 @@ async function fetchModifierSetsForBusiness(
  * Batch-load active Modifier Sets (with active non-deleted Modifiers) for a list of product IDs.
  * Returns { [productId]: [{ id, name, min_selection, max_selection, status, display_order, modifiers }] }
  */
-async function getActiveModifierSetsForProductIds(runner = db, businessId, productIds) {
+async function getActiveModifierSetsForProductIds(runner = db, businessId, productIds, locationId = null) {
   const cleanIds = parsePositiveIntArray(productIds);
   if (cleanIds.length === 0) return {};
 
   const biz = String(businessId);
   const ph = cleanIds.map(() => '?').join(', ');
+  const locClause = locationId && Number.isFinite(Number(locationId))
+    ? ' AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id = ?)'
+    : '';
+  const linkParams = [biz, ...cleanIds];
+  if (locationId && Number.isFinite(Number(locationId))) linkParams.push(Number(locationId));
 
   const [setLinks] = await runner.execute(
     `SELECT msp.product_id,
@@ -352,9 +402,9 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
       WHERE msp.business_id = ?
         AND msp.product_id IN (${ph})
         AND ms.is_deleted = 0
-        AND ms.status = 'Active'
+        AND ms.status = 'Active'${locClause}
       ORDER BY msp.product_id ASC, msp.display_order ASC, ms.id ASC`,
-    [biz, ...cleanIds]
+    linkParams
   );
 
   if (setLinks.length === 0) {
@@ -363,6 +413,11 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
 
   const uniqueSetIds = [...new Set(setLinks.map((r) => Number(r.modifier_set_id)))];
   const setPh = uniqueSetIds.map(() => '?').join(', ');
+  const modLocClause = locationId && Number.isFinite(Number(locationId))
+    ? ' AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id = ?)'
+    : '';
+  const modParams = [biz, ...uniqueSetIds];
+  if (locationId && Number.isFinite(Number(locationId))) modParams.push(Number(locationId));
 
   const [modRows] = await runner.execute(
     `SELECT msm.modifier_set_id,
@@ -376,9 +431,9 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
       WHERE msm.business_id = ?
         AND msm.modifier_set_id IN (${setPh})
         AND m.is_deleted = 0
-        AND m.status = 'Active'
+        AND m.status = 'Active'${modLocClause}
       ORDER BY msm.display_order ASC, msm.id ASC`,
-    [biz, ...uniqueSetIds]
+    modParams
   );
 
   const modsBySetId = new Map();
@@ -457,11 +512,12 @@ async function syncLegacyModifiersToProductSet(
   productId,
   productName,
   modifiersList = [],
-  { previousProductName = null } = {}
+  { previousProductName = null, locationIds = null } = {}
 ) {
   const biz = businessId ? String(businessId).trim() : '';
   const pid = parseInt(productId, 10);
   if (!biz || !Number.isFinite(pid) || pid <= 0) return null;
+  const targetLocIds = parsePositiveIntArray(locationIds || []);
 
   const normalized = [];
   const seenKey = new Set();
@@ -546,6 +602,12 @@ async function syncLegacyModifiersToProductSet(
       );
       modId = Number(insMod.insertId);
     }
+    for (const locId of targetLocIds) {
+      await runner.execute(
+        'INSERT IGNORE INTO modifier_locations (business_id, modifier_id, location_id) VALUES (?, ?, ?)',
+        [biz, modId, locId]
+      );
+    }
     resolvedModifierIds.push(modId);
   }
 
@@ -604,6 +666,13 @@ async function syncLegacyModifiersToProductSet(
       );
       setId = Number(insSet.insertId);
     }
+  }
+
+  for (const locId of targetLocIds) {
+    await runner.execute(
+      'INSERT IGNORE INTO modifier_set_locations (business_id, modifier_set_id, location_id) VALUES (?, ?, ?)',
+      [biz, setId, locId]
+    );
   }
 
   await runner.execute(
@@ -922,12 +991,16 @@ async function resolveOrderItemsWithModifiers(
   businessId,
   rawItems,
   normalizedItems,
-  { existingOrderId = null, isSmartOrder = false } = {}
+  { existingOrderId = null, isSmartOrder = false, locationId = null } = {}
 ) {
   const biz = String(businessId);
+  const locIdNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
   const prodIds = parsePositiveIntArray(normalizedItems.map((it) => it.product_id));
   const productById = new Map();
   const comboItemsByComboId = new Map();
+  const locsByProduct = new Map();
 
   if (prodIds.length > 0) {
     const ph = prodIds.map(() => '?').join(', ');
@@ -939,6 +1012,20 @@ async function resolveOrderItemsWithModifiers(
     );
     for (const p of prodRows) {
       productById.set(Number(p.id), p);
+    }
+
+    if (locIdNum) {
+      const [plRows] = await runner.execute(
+        `SELECT product_id, location_id
+           FROM product_locations
+          WHERE product_id IN (${ph})`,
+        prodIds
+      );
+      for (const r of plRows) {
+        const pid = Number(r.product_id);
+        if (!locsByProduct.has(pid)) locsByProduct.set(pid, new Set());
+        locsByProduct.get(pid).add(Number(r.location_id));
+      }
     }
 
     const comboIds = prodRows
@@ -1039,6 +1126,16 @@ async function resolveOrderItemsWithModifiers(
 
     const pType = dbProduct?.product_type || (raw.product_type === 'combo' ? 'combo' : 'normal');
     norm.product_type = pType;
+
+    if (dbProduct && locIdNum && locsByProduct.has(Number(dbProduct.id))) {
+      const allowedSet = locsByProduct.get(Number(dbProduct.id));
+      if (!allowedSet.has(locIdNum)) {
+        return {
+          ok: false,
+          message: `Product "${dbProduct.name}" is not available at the selected location.`,
+        };
+      }
+    }
 
     // Legacy Smart Ordering callers that omit modifiers on a product with no
     // required sets pass cleanly through validation below and resolve modifiers
@@ -1162,11 +1259,15 @@ async function persistOrderItemModifiers(
   orderItemId,
   businessId,
   parentQuantity,
-  resolvedModifiers = []
+  resolvedModifiers = [],
+  locationId = null
 ) {
   if (!Array.isArray(resolvedModifiers) || resolvedModifiers.length === 0) return;
 
   const qtyParent = Math.max(1, parseInt(parentQuantity, 10) || 1);
+  const locIdVal = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
   const placeholders = [];
   const params = [];
 
@@ -1176,11 +1277,12 @@ async function persistOrderItemModifiers(
     const unitPrice = roundMoney(mod.unit_price);
     const totalPrice = roundMoney(unitPrice * totalQty);
 
-    placeholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    placeholders.push('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     params.push(
       orderId,
       orderItemId,
       String(businessId),
+      locIdVal,
       mod.parent_product_id ?? null,
       mod.included_product_id ?? null,
       mod.included_product_name ?? null,
@@ -1198,7 +1300,7 @@ async function persistOrderItemModifiers(
 
   await conn.execute(
     `INSERT INTO order_item_modifiers
-       (order_id, order_item_id, business_id, parent_product_id,
+       (order_id, order_item_id, business_id, location_id, parent_product_id,
         included_product_id, included_product_name, included_product_price,
         modifier_set_id, modifier_set_name, modifier_id, modifier_name,
         unit_price, quantity, total_quantity, total_price)

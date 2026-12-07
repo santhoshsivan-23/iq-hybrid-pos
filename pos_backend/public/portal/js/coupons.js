@@ -246,12 +246,16 @@
 
     var condLine = (minPurchase > 0 ? 'Min ' + formatCurrency(minPurchase) : 'No min spend') +
       ' · Min qty ' + minQty;
+    var locHtml = (c.locations || c.location_ids)
+      ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(c, 2) + '</div>'
+      : '';
 
     return (
       '<tr>' +
         '<td>' +
           '<div class="cell-strong">' + escapeHtml(c.coupon_name) + '</div>' +
           '<div class="cell-sub">ID #' + c.id + '</div>' +
+          locHtml +
         '</td>' +
         '<td><span class="badge-code">' + escapeHtml(c.coupon_code) + '</span></td>' +
         '<td>' + renderTypeBadge(c.coupon_type) + '</td>' +
@@ -387,6 +391,8 @@
     if (modalBody) modalBody.scrollTop = 0;
   }
 
+  var couponLocPicker = null;
+
   function openCreateModal() {
     editingCoupon = null;
     clearModalError();
@@ -413,6 +419,10 @@
 
     updateGstHint();
     updateDiscountTypeUi();
+    couponLocPicker = Portal.LocationPicker.mount('coupon-location-picker', {
+      mode: 'multi',
+      label: 'Valid in Locations *',
+    });
     Portal.openModal('coupon-modal');
     fieldName.focus();
   }
@@ -448,6 +458,12 @@
 
     updateGstHint();
     updateDiscountTypeUi();
+    couponLocPicker = Portal.LocationPicker.mount('coupon-location-picker', {
+      mode: 'multi',
+      includeInactive: true,
+      selectedIds: coupon.location_ids || (coupon.location_id ? [coupon.location_id] : []),
+      label: 'Valid in Locations *',
+    });
     Portal.openModal('coupon-modal');
     fieldName.focus();
   }
@@ -527,6 +543,9 @@
       return showModalError('End Time must be later than Start Time.');
     }
 
+    var locErr = couponLocPicker ? couponLocPicker.validate() : null;
+    if (locErr) return showModalError(locErr);
+
     var payload = {
       coupon_name: couponName,
       coupon_code: couponCode,
@@ -541,6 +560,7 @@
       start_time: startTimeParsed.hms,
       end_time: endTimeParsed.hms,
       status: statusVal,
+      location_ids: couponLocPicker ? couponLocPicker.getSelectedIds() : undefined,
     };
 
     var isEdit = Boolean(editingCoupon);
@@ -671,5 +691,9 @@
   });
 
   loadCoupons();
+
+  window.addEventListener('portal:location-change', function () {
+    loadCoupons();
+  });
 })();
 

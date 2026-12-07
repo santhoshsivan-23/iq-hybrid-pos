@@ -14,6 +14,13 @@
 const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const { isValidEmail, passwordPolicyError } = require('../utils/validators');
+const {
+  resolveWriteLocationIds,
+  buildJunctionLocationFilterSql,
+  hydrateLocationsMap,
+  syncEntityLocations,
+  getEntityLocationIds,
+} = require('../utils/locationValidator');
 
 const STATUSES = ['Active', 'Inactive'];
 const COMMISSION_MODES = ['none', 'user', 'business', 'both'];
@@ -149,16 +156,38 @@ async function hydrateUsersCommissionGroups(usersList, businessId) {
       if (err && err.code !== 'ER_NO_SUCH_TABLE') throw err;
     }
   }
+  const locMap = await hydrateLocationsMap('user_locations', 'user_id', userIds, db);
   return usersList.map((u) => {
     const groups = byUser.get(Number(u.id)) || [];
+    const locs = locMap.get(Number(u.id)) || [];
     return {
       ...u,
+      location_id: locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
       commission_mode:
         u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none'),
       commission_group_ids: groups.map((g) => g.id),
       commission_groups: groups,
     };
   });
+}
+
+async function authorizeTargetUserLocation(existingUser, req) {
+  if (!req || !req.locationScope) return true;
+  if (existingUser.role === 'Admin') return true;
+  const assignedLocs = await getEntityLocationIds(
+    db,
+    'user_locations',
+    'user_id',
+    existingUser.id
+  );
+  if (assignedLocs.length === 0) return true;
+  if (req.locationScope === 'all') {
+    const allowed = Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : [];
+    return assignedLocs.some((lid) => allowed.includes(lid));
+  }
+  return assignedLocs.includes(Number(req.locationId));
 }
 
 /**
@@ -206,47 +235,62 @@ async function getUsers(req, res) {
     const offset = (pageNum - 1) * limitNum;
     const searchTerm = String(search).trim();
 
-    // Build WHERE clause — always scoped to this business
-    const whereParts = ['business_id = ?'];
-    const params = [req.user.business_id];
+    const businessId = req.businessId || req.user.business_id;
+
+    // Build WHERE clause — scoped to business and selected location(s)
+    const whereParts = ['u.business_id = ?'];
+    const params = [businessId];
+
+    const statsWhereParts = ['u.business_id = ?'];
+    const statsParams = [businessId];
+
+    if (req.locationScope) {
+      const jf = buildJunctionLocationFilterSql('user_locations', 'user_id', 'u', req);
+      const locClause = `(u.role = 'Admin' OR ${jf.clause})`;
+      whereParts.push(locClause);
+      params.push(...jf.params);
+      statsWhereParts.push(locClause);
+      statsParams.push(...jf.params);
+    }
 
     if (searchTerm) {
-      whereParts.push('(username LIKE ? OR email LIKE ?)');
+      whereParts.push('(u.username LIKE ? OR u.email LIKE ?)');
       const wildcard = `%${searchTerm}%`;
       params.push(wildcard, wildcard);
     }
 
     const whereStr = 'WHERE ' + whereParts.join(' AND ');
+    const statsWhereStr = 'WHERE ' + statsWhereParts.join(' AND ');
 
     // Total count for pagination
     const [countResult] = await db.execute(
-      `SELECT COUNT(*) AS total FROM users ${whereStr}`,
+      `SELECT COUNT(*) AS total FROM users u ${whereStr}`,
       params
     );
     const total = countResult[0].total;
 
-    // Aggregate stats (across entire business, not just current page)
+    // Aggregate stats (across authorized scope, not just current page)
     const [statsRows] = await db.execute(
       `SELECT
          COUNT(*) AS total_all,
-         SUM(status = 'Active') AS active_count,
-         SUM(status = 'Inactive') AS inactive_count
-       FROM users WHERE business_id = ?`,
-      [req.user.business_id]
+         SUM(u.status = 'Active') AS active_count,
+         SUM(u.status = 'Inactive') AS inactive_count
+       FROM users u ${statsWhereStr}`,
+      statsParams
     );
     const stats = statsRows[0] || { total_all: 0, active_count: 0, inactive_count: 0 };
 
     // Paginated data
     const [users] = await db.execute(
       `SELECT ${PUBLIC_COLUMNS}
-         FROM users
+         FROM users u
          ${whereStr}
-         ORDER BY role = 'Admin' DESC, username ASC
+         ORDER BY u.role = 'Admin' DESC, u.username ASC
          LIMIT ${limitNum} OFFSET ${offset}`,
       params
     );
 
-    const hydratedUsers = await hydrateUsersCommissionGroups(users, req.user.business_id);
+    const hydratedUsers = await hydrateUsersCommissionGroups(users, businessId);
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     return res.status(200).json({
@@ -348,6 +392,15 @@ async function addUser(req, res) {
       return res.status(409).json({ success: false, message: conflict });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
+
     const hashedPassword = await bcrypt.hash(password, 10);
 
     conn = await db.getConnection();
@@ -378,6 +431,8 @@ async function addUser(req, res) {
         nextMode,
       ]
     );
+
+    await syncEntityLocations(conn, 'user_locations', 'user_id', business_id, result.insertId, writeLocationIds);
 
     for (const gid of nextGroupIds) {
       await conn.execute(
@@ -441,6 +496,24 @@ async function updateUser(req, res) {
         success: false,
         message: 'The administrator account cannot be edited here. Use the Account screen.',
       });
+    }
+    if (!(await authorizeTargetUserLocation(existing, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: User is not assigned to the selected location.',
+      });
+    }
+
+    let nextLocationIds = null;
+    if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
     }
 
     if (!username || String(username).trim() === '') {
@@ -559,6 +632,10 @@ async function updateUser(req, res) {
       );
     }
 
+    if (nextLocationIds) {
+      await syncEntityLocations(conn, 'user_locations', 'user_id', business_id, id, nextLocationIds);
+    }
+
     if (!allowsUserRules || groupRes.provided) {
       await conn.execute(
         `DELETE FROM user_commission_groups WHERE business_id = ? AND user_id = ?`,
@@ -634,6 +711,12 @@ async function updateUserStatus(req, res) {
         message: 'The administrator account cannot be deactivated.',
       });
     }
+    if (!(await authorizeTargetUserLocation(existing, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: User is not assigned to the selected location.',
+      });
+    }
 
     await db.execute('UPDATE users SET status = ? WHERE id = ? AND business_id = ?', [
       status,
@@ -678,7 +761,21 @@ async function deleteUser(req, res) {
         message: 'The administrator account cannot be deleted.',
       });
     }
+    if (!(await authorizeTargetUserLocation(existing, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: User is not assigned to the selected location.',
+      });
+    }
 
+    await db.execute('DELETE FROM user_locations WHERE user_id = ? AND business_id = ?', [
+      id,
+      business_id,
+    ]);
+    await db.execute('DELETE FROM user_commission_groups WHERE user_id = ? AND business_id = ?', [
+      id,
+      business_id,
+    ]);
     await db.execute('DELETE FROM users WHERE id = ? AND business_id = ?', [
       id,
       business_id,

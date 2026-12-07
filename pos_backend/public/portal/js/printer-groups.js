@@ -20,6 +20,7 @@
     search: '',
     typeFilter: '',
     editingId: null,
+    locationPicker: null,
     assignmentType: 'Category',
     selectedCategoryIds: new Set(),
     selectedProductIds: new Set(),
@@ -109,6 +110,7 @@
     host.innerHTML =
       '<div class="table-wrap"><table><thead><tr>' +
         '<th>Group Name</th>' +
+        '<th>Locations</th>' +
         '<th>Assignment Type</th>' +
         '<th>Assigned Items (Coverage)</th>' +
         '<th class="actions-col">Actions</th>' +
@@ -167,6 +169,7 @@
             '<div class="cell-strong">' + escapeHtml(g.name) + '</div>' +
             descHtml +
           '</td>' +
+          '<td>' + Portal.renderLocationBadges(g, 2) + '</td>' +
           '<td>' + typeBadge + '</td>' +
           '<td>' + coverageHtml + '</td>' +
           '<td class="actions-col"><div class="row-actions">' +
@@ -323,6 +326,15 @@
 
   // ── Modal Actions ─────────────────────────────────────────
 
+  function mountLocationPicker(selectedIds) {
+    state.locationPicker = Portal.LocationPicker.mount('printer-group-location-picker', {
+      mode: 'multi',
+      selectedIds: selectedIds,
+      label: 'Assign to Locations *',
+      hint: 'Select every location where this printer group can be attached to printers.',
+    });
+  }
+
   function openAddModal() {
     state.editingId = null;
     modalTitle.textContent = 'Add Printer Group';
@@ -330,6 +342,9 @@
     form.reset();
     alertBox.classList.remove('show');
     alertBox.textContent = '';
+
+    var defLoc = Portal.Location.resolveForWrite();
+    mountLocationPicker(defLoc ? [defLoc] : undefined);
 
     state.selectedCategoryIds.clear();
     state.selectedProductIds.clear();
@@ -352,6 +367,11 @@
 
     document.getElementById('group-name').value = group.name || '';
     document.getElementById('group-description').value = group.description || '';
+
+    var locIds = Array.isArray(group.location_ids) && group.location_ids.length > 0
+      ? group.location_ids
+      : (group.location_id ? [group.location_id] : undefined);
+    mountLocationPicker(locIds);
 
     state.selectedCategoryIds = new Set(group.category_ids || []);
     state.selectedProductIds = new Set(group.product_ids || []);
@@ -379,10 +399,21 @@
       return;
     }
 
+    var locCheck = state.locationPicker
+      ? state.locationPicker.validate()
+      : { valid: true, locationIds: [] };
+    if (!locCheck.valid) {
+      alertBox.textContent = locCheck.message;
+      alertBox.classList.add('show');
+      return;
+    }
+
     var payload = {
       name: name,
       description: description || null,
       assignment_type: state.assignmentType,
+      location_ids: locCheck.locationIds,
+      location_id: locCheck.locationIds[0],
       category_ids: state.assignmentType === 'Category' ? Array.from(state.selectedCategoryIds) : [],
       product_ids: state.assignmentType === 'Product' ? Array.from(state.selectedProductIds) : [],
     };
@@ -391,9 +422,12 @@
     submitBtn.textContent = state.editingId ? 'Updating...' : 'Saving...';
     alertBox.classList.remove('show');
 
+    var reqOpts = locCheck.locationIds.length > 1
+      ? { locationId: 'all' }
+      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
     var request = state.editingId
-      ? Api.put('/api/printer-groups/' + state.editingId, payload)
-      : Api.post('/api/printer-groups', payload);
+      ? Api.put('/api/printer-groups/' + state.editingId, payload, reqOpts)
+      : Api.post('/api/printer-groups', payload, reqOpts);
 
     request
       .then(function (res) {
@@ -425,7 +459,10 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.del('/api/printer-groups/' + id)
+      var gLocId = group
+        ? (group.location_id || (Array.isArray(group.location_ids) && group.location_ids[0]))
+        : null;
+      Api.del('/api/printer-groups/' + id, gLocId ? { locationId: gLocId } : undefined)
         .then(function (res) {
           toast(res.message || 'Printer group deleted.');
           loadData();
@@ -598,8 +635,8 @@
   function loadData() {
     Promise.all([
       Api.get('/api/printer-groups'),
-      Api.get('/api/categories?all=true'),
-      Api.get('/api/products?all=true'),
+      Api.get('/api/categories?all=true', { locationId: 'all' }),
+      Api.get('/api/products?all=true', { locationId: 'all' }),
     ])
       .then(function (results) {
         var groupRes = results[0];
@@ -620,6 +657,7 @@
       });
   }
 
+  window.addEventListener('portal:location-change', loadData);
   bindEvents();
-  loadData();
+  Portal.Location.ready().then(loadData);
 })();

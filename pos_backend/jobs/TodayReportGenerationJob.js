@@ -90,6 +90,9 @@ class TodayReportGenerationJob extends Job {
     const {
       reportJobId,
       businessId,
+      locationId = null,
+      allowedLocationIds = null,
+      locationName = null,
       userId = null,
       generatedByName = 'Admin',
       reportType = 'today',
@@ -149,6 +152,8 @@ class TodayReportGenerationJob extends Job {
       };
 
       const calcOptions = {
+        locationId,
+        allowedLocationIds,
         onProgress: onCalcProgress,
         abortSignal: this.abortSignal,
       };
@@ -172,14 +177,23 @@ class TodayReportGenerationJob extends Job {
       const yyyy = String(now.getFullYear());
       const mm = String(now.getMonth() + 1).padStart(2, '0');
       const safeBiz = sanitizeSegment(businessId);
+      const safeLoc = locationId ? `loc_${sanitizeSegment(locationId)}` : 'loc_all';
       const safeType = sanitizeSegment(reportType);
-      const fileName = `${safeType}_report_${range.startDate}_to_${range.endDate}_job_${reportJobId}.pdf`;
+      const fileName = `${safeType}_report_${safeLoc}_${range.startDate}_to_${range.endDate}_job_${reportJobId}.pdf`;
       const relativeFilePath = path
-        .join(`business_${safeBiz}`, yyyy, mm, fileName)
+        .join(`business_${safeBiz}`, safeLoc, yyyy, mm, fileName)
         .replace(/\\/g, '/');
       const absoluteFilePath = path.resolve(GENERATED_REPORTS_ROOT, relativeFilePath);
 
       await this.updateJobProgress(reportJobId, businessId, 86);
+
+      let resolvedLocLabel = locationName || (locationId ? `Location #${locationId}` : 'All Locations');
+      if (locationId && !locationName) {
+        try {
+          const [locRows] = await db.execute('SELECT name FROM locations WHERE id = ? LIMIT 1', [locationId]);
+          if (locRows[0]?.name) resolvedLocLabel = String(locRows[0].name).trim();
+        } catch (_) {}
+      }
 
       const fileSize = await generateReportPdfToFile({
         reportType,
@@ -188,6 +202,7 @@ class TodayReportGenerationJob extends Job {
         meta: {
           reportJobId,
           businessName,
+          locationName: resolvedLocLabel,
           reportType,
           title: getReportTitle(reportType),
           rangeLabel: `${range.startDate} to ${range.endDate}`,

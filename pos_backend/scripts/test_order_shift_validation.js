@@ -53,6 +53,11 @@ async function cleanupTestTenant() {
   await db.execute("DELETE FROM cash_float_transactions WHERE business_id = 'T98'");
   await db.execute("DELETE FROM cash_shifts WHERE business_id = 'T98'");
   await db.execute("DELETE FROM terminals WHERE business_id = 'T98'");
+  await db.execute("DELETE FROM payment_method_locations WHERE business_id = 'T98'").catch(() => {});
+  await db.execute("DELETE FROM payment_methods WHERE business_id = 'T98'").catch(() => {});
+  await db.execute("DELETE FROM settings WHERE business_id = 'T98'").catch(() => {});
+  await db.execute("DELETE FROM locations WHERE business_id = 'T98'").catch(() => {});
+  await db.execute("DELETE FROM businesses WHERE business_id = 'T98'").catch(() => {});
 }
 
 async function runTests() {
@@ -60,6 +65,10 @@ async function runTests() {
   await cleanupTestTenant();
 
   try {
+    await db.execute(
+      `INSERT INTO businesses (business_id, company_name, owner_name, email, status)
+       VALUES ('T98', 'T98 Shift Cafe', 'Owner', 't98@example.com', 'Active')`
+    );
     // Setup Primary & Sub terminals in synthetic tenant T98
     const [primRes] = await db.execute(
       `INSERT INTO terminals (business_id, terminal_name, terminal_code, terminal_type, status)
@@ -83,9 +92,11 @@ async function runTests() {
     );
     const closedShiftId = shift1Res.insertId;
 
-    // Pick enabled POS and Smart Ordering payment methods dynamically from payment_methods
+    // Seed default payment methods for T98 location and pick enabled POS/Smart Ordering methods
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const defLoc = await getDefaultLocationForBusiness('T98');
     const [pmRows] = await db.execute(
-      `SELECT name, available_in FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, id ASC`
+      `SELECT name, available_in FROM payment_methods WHERE business_id = 'T98' AND is_enabled = 1 ORDER BY display_order ASC, id ASC`
     );
     const posMethods = pmRows
       .filter((r) => r.available_in === 'POS' || r.available_in === 'Both')

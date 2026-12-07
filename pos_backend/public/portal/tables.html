@@ -279,7 +279,10 @@
       <div class="card">
         <div class="card-head">
           <h3>Floor & Table List</h3>
-          <div style="display: flex; gap: 10px; align-items: center;">
+          <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+            <button class="btn btn-secondary btn-sm" id="add-floor-btn" style="display: flex; align-items: center; gap: 6px;">
+              <span>+</span><span>Add Floor</span>
+            </button>
             <button class="btn btn-secondary btn-sm" id="open-floor-plan-btn" style="display: flex; align-items: center; gap: 6px;">
               <span>📐</span><span>Floor Plan Editor</span>
             </button>
@@ -310,6 +313,8 @@
       <form id="table-form">
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+
+          <div id="table-location-picker"></div>
 
           <div class="field">
             <label for="table-floor">Floor</label>
@@ -352,6 +357,30 @@
         <div class="modal-foot">
           <button type="button" class="btn btn-secondary" id="modal-cancel">Cancel</button>
           <button type="submit" class="btn btn-primary" id="modal-save">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Create Floor Modal -->
+  <div class="modal-backdrop" id="floor-modal">
+    <div class="modal" style="max-width:440px;">
+      <div class="modal-head">
+        <h3>Add Floor</h3>
+        <button type="button" class="modal-close" id="floor-modal-close">&times;</button>
+      </div>
+      <form id="floor-form">
+        <div class="modal-body">
+          <div class="alert alert-error" id="floor-modal-alert"></div>
+          <div id="floor-location-picker"></div>
+          <div class="field">
+            <label for="floor-name-input">Floor Name *</label>
+            <input type="text" id="floor-name-input" placeholder="e.g. Ground Floor, Rooftop Patio" maxlength="100" required />
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="floor-modal-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="floor-modal-save">Create Floor</button>
         </div>
       </form>
     </div>

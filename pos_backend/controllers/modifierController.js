@@ -12,6 +12,11 @@ const {
   markEntitiesUpdatedForAllTerminals,
   parseTerminalId,
 } = require('../utils/productSyncTracker');
+const {
+  resolveWriteLocationIds,
+  syncEntityLocations,
+  getEntityLocationIds,
+} = require('../utils/locationValidator');
 
 function getOriginTerminalId(req) {
   return (
@@ -64,6 +69,7 @@ async function collectAffectedEntitiesForModifier(runner, businessId, modifierId
 async function markCascadeSync({
   businessId,
   originTerminalId = null,
+  locationIds = null,
   modifiers = [],
   modifierSets = [],
   productIds = [],
@@ -71,10 +77,10 @@ async function markCascadeSync({
 }) {
   const entities = [];
   for (const m of modifiers) {
-    entities.push({ entityType: 'modifier', entityId: m.id, changeType: m.changeType || 'updated' });
+    entities.push({ entityType: 'modifier', entityId: m.id, changeType: m.changeType || 'updated', locationIds });
   }
   for (const ms of modifierSets) {
-    entities.push({ entityType: 'modifier_set', entityId: ms.id, changeType: ms.changeType || 'updated' });
+    entities.push({ entityType: 'modifier_set', entityId: ms.id, changeType: ms.changeType || 'updated', locationIds });
   }
   const allProducts = new Set([...parsePositiveIntArray(productIds), ...parsePositiveIntArray(parentComboIds)]);
   for (const pid of allProducts) {
@@ -84,6 +90,7 @@ async function markCascadeSync({
 
   await markEntitiesUpdatedForAllTerminals(entities, businessId, {
     excludeTerminalId: originTerminalId,
+    locationIds,
   });
 }
 
@@ -100,6 +107,8 @@ exports.getModifiers = async (req, res) => {
     let list = await fetchModifiersForBusiness(db, businessId, {
       activeOnly,
       search: String(search || ''),
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
     });
 
     if (status && ['Active', 'Inactive'].includes(String(status))) {
@@ -147,7 +156,11 @@ exports.getModifierById = async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!id) return res.status(400).json({ success: false, message: 'Invalid modifier id.' });
 
-    const rows = await fetchModifiersForBusiness(db, req.businessId, { ids: [id] });
+    const rows = await fetchModifiersForBusiness(db, req.businessId, {
+      ids: [id],
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
+    });
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Modifier not found.' });
     }
@@ -159,42 +172,60 @@ exports.getModifierById = async (req, res) => {
 };
 
 exports.createModifier = async (req, res) => {
+  const conn = await db.getConnection();
   try {
     const businessId = String(req.businessId);
     const { error, value } = validateModifierPayload(req.body || {});
     if (error) {
+      conn.release();
       return res.status(400).json({ success: false, message: error });
     }
 
+    const locCheck = await resolveWriteLocationIds(req, { multi: true, requireActive: true });
+    if (!locCheck.valid) {
+      conn.release();
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const targetLocationIds = locCheck.locationIds;
+
     // Check duplicate active modifier name in same business
-    const [dupes] = await db.execute(
+    const [dupes] = await conn.execute(
       `SELECT id FROM modifiers WHERE business_id = ? AND is_deleted = 0 AND LOWER(name) = LOWER(?) LIMIT 1`,
       [businessId, value.name]
     );
     if (dupes.length > 0) {
+      conn.release();
       return res.status(409).json({
         success: false,
         message: `A modifier named "${value.name}" already exists.`,
       });
     }
 
-    const [result] = await db.execute(
+    await conn.beginTransaction();
+    const [result] = await conn.execute(
       `INSERT INTO modifiers (business_id, name, price, status, is_deleted)
        VALUES (?, ?, ?, ?, 0)`,
       [businessId, value.name, value.price, value.status]
     );
 
     const createdId = Number(result.insertId);
+    await syncEntityLocations(conn, 'modifier_locations', 'modifier_id', businessId, createdId, targetLocationIds);
+    await conn.commit();
+    conn.release();
+
     const [created] = await fetchModifiersForBusiness(db, businessId, { ids: [createdId] });
 
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: targetLocationIds,
       modifiers: [{ id: createdId, changeType: 'created' }],
     });
 
     emitToBusiness(businessId, 'modifier.created', {
       business_id: businessId,
+      location_id: targetLocationIds[0],
+      location_ids: targetLocationIds,
       modifier_id: createdId,
       modifier: created,
     });
@@ -205,52 +236,83 @@ exports.createModifier = async (req, res) => {
       modifier: created,
     });
   } catch (err) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
     console.error('createModifier error:', err);
     return res.status(500).json({ success: false, message: 'Failed to create modifier.' });
   }
 };
 
 exports.updateModifier = async (req, res) => {
+  const conn = await db.getConnection();
   try {
     const businessId = String(req.businessId);
     const id = parseInt(req.params.id, 10);
-    if (!id) return res.status(400).json({ success: false, message: 'Invalid modifier id.' });
+    if (!id) {
+      conn.release();
+      return res.status(400).json({ success: false, message: 'Invalid modifier id.' });
+    }
 
-    const existingList = await fetchModifiersForBusiness(db, businessId, { ids: [id] });
+    const existingList = await fetchModifiersForBusiness(db, businessId, {
+      ids: [id],
+      ...(req.user?.role === 'Staff' ? { allowedLocationIds: req.allowedLocationIds } : {}),
+    });
     if (existingList.length === 0) {
+      conn.release();
       return res.status(404).json({ success: false, message: 'Modifier not found.' });
     }
+    const oldLocIds = existingList[0].location_ids || [];
 
     const { error, value } = validateModifierPayload(req.body || {});
     if (error) {
+      conn.release();
       return res.status(400).json({ success: false, message: error });
     }
 
-    const [dupes] = await db.execute(
+    let nextLocationIds = oldLocIds;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true, requireActive: false });
+      if (!locCheck.valid) {
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
+
+    const [dupes] = await conn.execute(
       `SELECT id FROM modifiers
         WHERE business_id = ? AND is_deleted = 0 AND LOWER(name) = LOWER(?) AND id <> ? LIMIT 1`,
       [businessId, value.name, id]
     );
     if (dupes.length > 0) {
+      conn.release();
       return res.status(409).json({
         success: false,
         message: `Another modifier named "${value.name}" already exists.`,
       });
     }
 
-    await db.execute(
+    await conn.beginTransaction();
+    await conn.execute(
       `UPDATE modifiers SET name = ?, price = ?, status = ?
         WHERE id = ? AND business_id = ? AND is_deleted = 0`,
       [value.name, value.price, value.status, id, businessId]
     );
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      await syncEntityLocations(conn, 'modifier_locations', 'modifier_id', businessId, id, nextLocationIds);
+    }
+    await conn.commit();
+    conn.release();
 
     const [updated] = await fetchModifiersForBusiness(db, businessId, { ids: [id] });
     const { affectedSetIds, affectedProductIds, parentComboIds } =
       await collectAffectedEntitiesForModifier(db, businessId, id);
 
+    const unionLocIds = [...new Set([...oldLocIds, ...nextLocationIds])];
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: unionLocIds,
       modifiers: [{ id, changeType: 'updated' }],
       modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
       productIds: affectedProductIds,
@@ -259,6 +321,8 @@ exports.updateModifier = async (req, res) => {
 
     emitToBusiness(businessId, 'modifier.updated', {
       business_id: businessId,
+      location_id: nextLocationIds[0] || null,
+      location_ids: nextLocationIds,
       modifier_id: id,
       modifier: updated,
       affected_set_ids: affectedSetIds,
@@ -270,6 +334,8 @@ exports.updateModifier = async (req, res) => {
       modifier: updated,
     });
   } catch (err) {
+    try { await conn.rollback(); } catch (_) {}
+    conn.release();
     console.error('updateModifier error:', err);
     return res.status(500).json({ success: false, message: 'Failed to update modifier.' });
   }
@@ -296,6 +362,12 @@ exports.deleteModifier = async (req, res) => {
       conn.release();
       return res.status(404).json({ success: false, message: 'Modifier not found.' });
     }
+    const oldLocIds = await getEntityLocationIds(conn, 'modifier_locations', 'modifier_id', id);
+    if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({ success: false, message: 'Forbidden: Modifier outside your authorized locations.' });
+    }
 
     const { affectedSetIds, affectedProductIds, parentComboIds } =
       await collectAffectedEntitiesForModifier(conn, businessId, id);
@@ -317,6 +389,7 @@ exports.deleteModifier = async (req, res) => {
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: oldLocIds,
       modifiers: [{ id, changeType: 'deleted' }],
       modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
       productIds: affectedProductIds,
@@ -366,6 +439,8 @@ exports.getModifierSets = async (req, res) => {
     let sets = await fetchModifierSetsForBusiness(db, businessId, {
       activeOnly,
       search: String(search || ''),
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
     });
 
     if (status && ['Active', 'Inactive'].includes(String(status))) {
@@ -412,7 +487,11 @@ exports.getModifierSetById = async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!id) return res.status(400).json({ success: false, message: 'Invalid modifier set id.' });
 
-    const sets = await fetchModifierSetsForBusiness(db, req.businessId, { ids: [id] });
+    const sets = await fetchModifierSetsForBusiness(db, req.businessId, {
+      ids: [id],
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
+    });
     if (sets.length === 0) {
       return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
     }
@@ -432,6 +511,13 @@ exports.createModifierSet = async (req, res) => {
       conn.release();
       return res.status(400).json({ success: false, message: error });
     }
+
+    const locCheck = await resolveWriteLocationIds(req, { multi: true, requireActive: true });
+    if (!locCheck.valid) {
+      conn.release();
+      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    }
+    const targetLocationIds = locCheck.locationIds;
 
     await conn.beginTransaction();
 
@@ -481,6 +567,7 @@ exports.createModifierSet = async (req, res) => {
       [businessId, value.name, value.min_selection, value.max_selection, value.status]
     );
     const setId = Number(ins.insertId);
+    await syncEntityLocations(conn, 'modifier_set_locations', 'modifier_set_id', businessId, setId, targetLocationIds);
 
     for (let i = 0; i < value.product_ids.length; i += 1) {
       await conn.execute(
@@ -511,6 +598,7 @@ exports.createModifierSet = async (req, res) => {
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: targetLocationIds,
       modifierSets: [{ id: setId, changeType: 'created' }],
       productIds: value.product_ids,
       parentComboIds,
@@ -518,6 +606,8 @@ exports.createModifierSet = async (req, res) => {
 
     emitToBusiness(businessId, 'modifier_set.created', {
       business_id: businessId,
+      location_id: targetLocationIds[0],
+      location_ids: targetLocationIds,
       modifier_set_id: setId,
       modifier_set: created,
     });
@@ -561,6 +651,23 @@ exports.updateModifierSet = async (req, res) => {
       await conn.rollback();
       conn.release();
       return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
+    }
+    const oldLocIds = await getEntityLocationIds(conn, 'modifier_set_locations', 'modifier_set_id', id);
+    if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({ success: false, message: 'Forbidden: Modifier Set outside your authorized locations.' });
+    }
+
+    let nextLocationIds = oldLocIds;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true, requireActive: false });
+      if (!locCheck.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      nextLocationIds = locCheck.locationIds;
     }
 
     const [dupes] = await conn.execute(
@@ -616,6 +723,10 @@ exports.updateModifierSet = async (req, res) => {
       [value.name, value.min_selection, value.max_selection, value.status, id, businessId]
     );
 
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      await syncEntityLocations(conn, 'modifier_set_locations', 'modifier_set_id', businessId, id, nextLocationIds);
+    }
+
     await conn.execute(
       `DELETE FROM modifier_set_products WHERE business_id = ? AND modifier_set_id = ?`,
       [businessId, id]
@@ -654,6 +765,7 @@ exports.updateModifierSet = async (req, res) => {
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: [...new Set([...oldLocIds, ...nextLocationIds])],
       modifierSets: [{ id, changeType: 'updated' }],
       productIds: affectedProductsUnion,
       parentComboIds,
@@ -661,6 +773,8 @@ exports.updateModifierSet = async (req, res) => {
 
     emitToBusiness(businessId, 'modifier_set.updated', {
       business_id: businessId,
+      location_id: nextLocationIds[0] || null,
+      location_ids: nextLocationIds,
       modifier_set_id: id,
       modifier_set: updated,
       affected_product_ids: affectedProductsUnion,
@@ -700,6 +814,12 @@ exports.deleteModifierSet = async (req, res) => {
       conn.release();
       return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
     }
+    const oldLocIds = await getEntityLocationIds(conn, 'modifier_set_locations', 'modifier_set_id', id);
+    if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
+      await conn.rollback();
+      conn.release();
+      return res.status(403).json({ success: false, message: 'Forbidden: Modifier Set outside your authorized locations.' });
+    }
 
     const [prodRows] = await conn.execute(
       `SELECT product_id FROM modifier_set_products WHERE business_id = ? AND modifier_set_id = ?`,
@@ -732,6 +852,7 @@ exports.deleteModifierSet = async (req, res) => {
     await markCascadeSync({
       businessId,
       originTerminalId: getOriginTerminalId(req),
+      locationIds: oldLocIds,
       modifierSets: [{ id, changeType: 'deleted' }],
       productIds: previouslyLinkedProductIds,
       parentComboIds,
@@ -769,8 +890,14 @@ exports.getSyncBundle = async (req, res) => {
         ? timeRow.server_time.toISOString()
         : String(timeRow?.server_time || new Date().toISOString());
 
-    const modifiers = await fetchModifiersForBusiness(db, businessId);
-    const modifierSets = await fetchModifierSetsForBusiness(db, businessId);
+    const modifiers = await fetchModifiersForBusiness(db, businessId, {
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
+    });
+    const modifierSets = await fetchModifierSetsForBusiness(db, businessId, {
+      locationId: req.locationId,
+      allowedLocationIds: req.allowedLocationIds,
+    });
 
     const productMappings = [];
     const modifierMappings = [];

@@ -1,28 +1,43 @@
 const db = require('../config/db');
 const { isTransactionStatus, insertUnifiedOrderRow } = require('../utils/orderTransactionsHelper');
+const {
+  buildOptionalLocationFilterSql,
+  buildJunctionLocationFilterSql,
+} = require('../utils/locationValidator');
 
-const COMBINED_ANALYTICS_OVERVIEW_SOURCE = `
-  SELECT
-    'orders' AS source_table,
-    id, business_id, order_status, order_type, subtotal, discount_amount,
-    coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
-    refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
-    grand_total, refunded_tax_amount, total_refunded_amount, created_at
-  FROM orders
-  WHERE business_id = ? AND created_at >= ? AND created_at <= ?
-    AND order_status NOT IN ('Pending', 'KitchenIn')
-  UNION ALL
-  SELECT
-    'transactions' AS source_table,
-    t.id, t.business_id, t.order_status, t.order_type, t.subtotal, t.discount_amount,
-    t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
-    t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
-    t.grand_total, t.refunded_tax_amount, t.total_refunded_amount, t.created_at
-  FROM transactions t
-  WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?
-    AND t.order_status IN ('Pending', 'KitchenIn')
-    AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
-`;
+function buildCombinedAnalyticsSourceSql(req = {}) {
+  const ordLoc = buildOptionalLocationFilterSql('location_id', req);
+  const txLoc = buildOptionalLocationFilterSql('t.location_id', req);
+  const sql = `
+    SELECT
+      'orders' AS source_table,
+      id, business_id, order_status, order_type, subtotal, discount_amount,
+      coupon_discount_amount, refunded_subtotal, refunded_discount_amount,
+      refunded_coupon_amount, tax_amount, applied_coupon_id, tax_percentage,
+      grand_total, refunded_tax_amount, total_refunded_amount, created_at
+    FROM orders
+    WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause}
+      AND order_status NOT IN ('Pending', 'KitchenIn')
+    UNION ALL
+    SELECT
+      'transactions' AS source_table,
+      t.id, t.business_id, t.order_status, t.order_type, t.subtotal, t.discount_amount,
+      t.coupon_discount_amount, t.refunded_subtotal, t.refunded_discount_amount,
+      t.refunded_coupon_amount, t.tax_amount, t.applied_coupon_id, t.tax_percentage,
+      t.grand_total, t.refunded_tax_amount, t.total_refunded_amount, t.created_at
+    FROM transactions t
+    WHERE t.business_id = ? AND t.created_at >= ? AND t.created_at <= ?${txLoc.clause}
+      AND t.order_status IN ('Pending', 'KitchenIn')
+      AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+  `;
+  return {
+    sql,
+    buildParams: (bizId, startDt, endDt) => [
+      bizId, startDt, endDt, ...ordLoc.params,
+      bizId, startDt, endDt, ...txLoc.params,
+    ],
+  };
+}
 
 // Helper to format date as YYYY-MM-DD
 function formatDate(date) {
@@ -70,10 +85,11 @@ async function getAnalyticsData(req, res) {
 
     const startDateTime = `${start_date} 00:00:00`;
     const endDateTime = `${end_date} 23:59:59`;
+    const combinedSrc = buildCombinedAnalyticsSourceSql(req);
+    const ordLoc = buildOptionalLocationFilterSql('location_id', req);
+    const oLoc = buildOptionalLocationFilterSql('o.location_id', req);
 
-    // 1. Fetch Summary Statistics for current date range combining eligible orders
-    //    across `orders` (Completed/Cancelled) and `transactions` (Pending/KitchenIn)
-    //    without duplicate counting.
+    // 1. Fetch Summary Statistics for current date range
     const [statsResult] = await db.execute(
       `SELECT
         COUNT(*) as total_orders,
@@ -98,8 +114,8 @@ async function getAnalyticsData(req, res) {
             ELSE 0 
           END
         ), 0) as total_tax
-      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) combined_orders`,
-      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+      FROM (${combinedSrc.sql}) combined_orders`,
+      combinedSrc.buildParams(businessId, startDateTime, endDateTime)
     );
 
     const summary = statsResult[0] || {
@@ -146,8 +162,8 @@ async function getAnalyticsData(req, res) {
       `SELECT
         COUNT(*) as prev_total_orders,
         COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, GREATEST(0, subtotal - COALESCE(refunded_subtotal, 0)) - GREATEST(0, COALESCE(discount_amount, 0) + COALESCE(coupon_discount_amount, 0) - COALESCE(refunded_discount_amount, 0) - COALESCE(refunded_coupon_amount, 0))) ELSE 0 END), 0) as prev_total_revenue
-      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) prev_combined`,
-      [businessId, prevStartDateTime, prevEndDateTime, businessId, prevStartDateTime, prevEndDateTime]
+      FROM (${combinedSrc.sql}) prev_combined`,
+      combinedSrc.buildParams(businessId, prevStartDateTime, prevEndDateTime)
     );
 
     const prevSummary = prevStatsResult[0] || { prev_total_orders: 0, prev_total_revenue: 0 };
@@ -186,10 +202,10 @@ async function getAnalyticsData(req, res) {
             ELSE 0 
           END
         ), 0) as tax
-      FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) daily_combined
+      FROM (${combinedSrc.sql}) daily_combined
       GROUP BY DATE(created_at)
       ORDER BY order_date ASC`,
-      [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+      combinedSrc.buildParams(businessId, startDateTime, endDateTime)
     );
 
     // Map daily database rows by date key
@@ -254,13 +270,13 @@ async function getAnalyticsData(req, res) {
           COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as total_sales
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
-        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
           AND o.order_status = 'Completed'
         GROUP BY oi.product_name
         HAVING total_quantity > 0
         ORDER BY total_sales DESC
         LIMIT 5`,
-        [businessId, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, ...oLoc.params]
       ),
       // 5. Top 5 Categories (adjusted for refunded quantities)
       db.execute(
@@ -272,13 +288,13 @@ async function getAnalyticsData(req, res) {
         JOIN order_items oi ON o.id = oi.order_id
         LEFT JOIN products p ON oi.product_id = p.id
         LEFT JOIN categories c ON p.category_id = c.id
-        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
           AND o.order_status = 'Completed'
         GROUP BY COALESCE(c.name, 'General')
         HAVING total_sales > 0
         ORDER BY total_sales DESC
         LIMIT 5`,
-        [businessId, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, ...oLoc.params]
       ),
       // 6. Payment Method Breakdown — aggregates itemized tender from order_payments with legacy fallback
       db.execute(
@@ -293,7 +309,7 @@ async function getAnalyticsData(req, res) {
                FROM (
                  SELECT id
                    FROM orders
-                  WHERE business_id = ? AND created_at >= ? AND created_at <= ?
+                  WHERE business_id = ? AND created_at >= ? AND created_at <= ?${ordLoc.clause}
                     AND order_status = 'Completed'
                ) o
                JOIN order_payments op ON op.order_id = o.id
@@ -307,14 +323,14 @@ async function getAnalyticsData(req, res) {
                     COALESCE(SUM(GREATEST(0, o.grand_total - COALESCE(o.total_refunded_amount, 0))), 0) AS total_amount
                FROM orders o
                LEFT JOIN order_payments op ON op.order_id = o.id
-              WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+              WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
                 AND o.order_status = 'Completed'
                 AND op.id IS NULL
               GROUP BY COALESCE(NULLIF(TRIM(o.payment_method), ''), 'Cash')
            ) combined
           GROUP BY pm
           ORDER BY total_amount DESC`,
-        [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, ...ordLoc.params, businessId, startDateTime, endDateTime, ...oLoc.params]
       ),
       // 7. Order Type Breakdown (combined across orders & transactions)
       db.execute(
@@ -322,18 +338,18 @@ async function getAnalyticsData(req, res) {
           COALESCE(order_type, 'QuickSale') as order_type,
           COUNT(*) as order_count,
           COALESCE(SUM(CASE WHEN source_table = 'orders' AND order_status = 'Completed' THEN GREATEST(0, grand_total - COALESCE(total_refunded_amount, 0)) ELSE 0 END), 0) as revenue
-        FROM (${COMBINED_ANALYTICS_OVERVIEW_SOURCE}) ot_combined
+        FROM (${combinedSrc.sql}) ot_combined
         GROUP BY COALESCE(order_type, 'QuickSale')`,
-        [businessId, startDateTime, endDateTime, businessId, startDateTime, endDateTime]
+        combinedSrc.buildParams(businessId, startDateTime, endDateTime)
       ),
       // 8. Total Units Sold (net of refunded_quantity)
       db.execute(
         `SELECT COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as total_units_sold
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
-        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?
+        WHERE o.business_id = ? AND o.created_at >= ? AND o.created_at <= ?${oLoc.clause}
           AND o.order_status = 'Completed'`,
-        [businessId, startDateTime, endDateTime]
+        [businessId, startDateTime, endDateTime, ...oLoc.params]
       ),
     ]);
 
@@ -466,9 +482,12 @@ async function seedSampleData(req, res) {
         const grandTotal = parseFloat((subtotal + taxAmt).toFixed(2));
 
         const targetTable = isTransactionStatus(status) ? 'transactions' : 'orders';
+        const seedBizId = req.businessId || '100';
+        const seedLocId = req.locationId || (Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds[0] : null) || null;
         const insertRes = await insertUnifiedOrderRow(db, targetTable, {
           order_number: orderNum,
-          business_id: '100',
+          business_id: seedBizId,
+          location_id: seedLocId,
           subtotal,
           discount_type: 'none',
           discount_value: 0,
@@ -486,9 +505,9 @@ async function seedSampleData(req, res) {
 
         for (const item of itemsToInsert) {
           await db.execute(
-            `INSERT INTO order_items (order_id, product_name, quantity, price, total)
-             VALUES (?, ?, ?, ?, ?)`,
-            [orderId, item.name, item.qty, item.price, item.lineTotal]
+            `INSERT INTO order_items (business_id, location_id, order_id, product_name, quantity, price, total)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [seedBizId, seedLocId, orderId, item.name, item.qty, item.price, item.lineTotal]
           );
         }
 
@@ -532,7 +551,8 @@ async function getProductAnalysis(req, res) {
     const startDateTime = `${effectiveFromDate} 00:00:00`;
     const endDateTime = `${effectiveToDate} 23:59:59`;
 
-    // 1. Fetch active products from catalog
+    // 1. Fetch active products from catalog scoped to selected/authorized locations
+    const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
     const [catalogProducts] = await db.execute(
       `SELECT
         p.id as product_id,
@@ -542,15 +562,16 @@ async function getProductAnalysis(req, res) {
         COALESCE(p.price, 0) as selling_price
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.business_id = ? AND (p.status = 'Active' OR p.status IS NULL)`,
-      [businessId]
+      WHERE p.business_id = ? AND (p.status = 'Active' OR p.status IS NULL) AND ${prodLocFilter.clause}`,
+      [businessId, ...prodLocFilter.params]
     );
 
     // 2. Fetch order items sold in date range for valid orders
-    const queryParams = [startDateTime, endDateTime];
-    let businessCondition = '';
+    const oLocFilter = buildOptionalLocationFilterSql('o.location_id', req);
+    const queryParams = [startDateTime, endDateTime, ...oLocFilter.params];
+    let businessCondition = oLocFilter.clause;
     if (business_id) {
-      businessCondition = ' AND o.business_id = ?';
+      businessCondition += ' AND o.business_id = ?';
       queryParams.push(business_id);
     }
 
@@ -827,7 +848,9 @@ async function getCategoryAnalysis(req, res) {
     const startDateTime = `${effectiveFromDate} 00:00:00`;
     const endDateTime = `${effectiveToDate} 23:59:59`;
 
-    // 1. Fetch active categories and their product counts & average product price
+    // 1. Fetch active categories and their product counts scoped to location
+    const catLocFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
+    const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
     const [catalogCategories] = await db.execute(
       `SELECT
         c.id as category_id,
@@ -835,17 +858,18 @@ async function getCategoryAnalysis(req, res) {
         COUNT(p.id) as product_count,
         COALESCE(AVG(p.price), 0) as avg_catalog_price
       FROM categories c
-      LEFT JOIN products p ON p.category_id = c.id AND (p.status = 'Active' OR p.status IS NULL)
-      WHERE c.business_id = ? AND (c.status = 'Active' OR c.status IS NULL)
+      LEFT JOIN products p ON p.category_id = c.id AND (p.status = 'Active' OR p.status IS NULL) AND ${prodLocFilter.clause}
+      WHERE c.business_id = ? AND (c.status = 'Active' OR c.status IS NULL) AND ${catLocFilter.clause}
       GROUP BY c.id, c.name`,
-      [businessId]
+      [...prodLocFilter.params, businessId, ...catLocFilter.params]
     );
 
     // 2. Fetch category sales from valid orders in date range
-    const queryParams = [startDateTime, endDateTime];
-    let businessCondition = '';
+    const oLocFilter = buildOptionalLocationFilterSql('o.location_id', req);
+    const queryParams = [startDateTime, endDateTime, ...oLocFilter.params];
+    let businessCondition = oLocFilter.clause;
     if (business_id) {
-      businessCondition = ' AND o.business_id = ?';
+      businessCondition += ' AND o.business_id = ?';
       queryParams.push(business_id);
     }
 
@@ -1109,11 +1133,13 @@ async function createReportJob(req, res) {
     }
 
     const jobId = `RPT-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const jobLocId = req.locationId || null;
+    const jobLocName = req.location?.name || (req.locationScope === 'all' ? 'All Locations' : null);
 
     await db.execute(
-      `INSERT INTO report_jobs (job_id, business_id, start_date, end_date, status, progress)
-       VALUES (?, ?, ?, ?, 'PENDING', 0)`,
-      [jobId, businessId, start_date, end_date]
+      `INSERT INTO report_jobs (job_id, business_id, location_id, start_date, end_date, status, progress)
+       VALUES (?, ?, ?, ?, ?, 'PENDING', 0)`,
+      [jobId, businessId, jobLocId, start_date, end_date]
     );
 
     // Fire and forget — the worker runs in the background
@@ -1121,7 +1147,11 @@ async function createReportJob(req, res) {
       delete require.cache[require.resolve('../services/reportWorker')];
     } catch (_) { }
     const { processReportJob } = require('../services/reportWorker');
-    processReportJob(jobId, start_date, end_date, businessId).catch((err) => {
+    processReportJob(jobId, start_date, end_date, businessId, {
+      locationId: jobLocId,
+      allowedLocationIds: Array.isArray(req.allowedLocationIds) ? req.allowedLocationIds : null,
+      locationName: jobLocName,
+    }).catch((err) => {
       console.error(`Report job ${jobId} failed:`, err.message);
     });
 
@@ -1149,16 +1179,20 @@ async function getLatestReportJob(req, res) {
     if (!businessId) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
-    const [rows] = await db.execute(
-      `SELECT job_id, business_id, start_date, end_date, status, progress,
+    let latestSql = `SELECT job_id, business_id, location_id, start_date, end_date, status, progress,
               file_name, file_path, summary_data, error_message,
               created_at, completed_at
        FROM report_jobs
-       WHERE business_id = ?
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [businessId]
-    );
+       WHERE business_id = ?`;
+    const latestParams = [businessId];
+    if (req.locationId) {
+      latestSql += ' AND location_id = ?';
+      latestParams.push(req.locationId);
+    } else if (req.locationScope === 'all') {
+      latestSql += ' AND location_id IS NULL';
+    }
+    latestSql += ' ORDER BY created_at DESC LIMIT 1';
+    const [rows] = await db.execute(latestSql, latestParams);
 
     if (rows.length === 0) {
       return res.status(200).json({ success: true, job: null });
@@ -1169,6 +1203,7 @@ async function getLatestReportJob(req, res) {
       success: true,
       job: {
         job_id: job.job_id,
+        location_id: job.location_id != null ? Number(job.location_id) : null,
         start_date: job.start_date,
         end_date: job.end_date,
         status: job.status,
@@ -1194,16 +1229,19 @@ async function getReportJobStatus(req, res) {
   try {
     const { id } = req.params;
     const [rows] = await db.execute(
-      `SELECT job_id, start_date, end_date, status, progress,
+      `SELECT job_id, business_id, location_id, start_date, end_date, status, progress,
               file_name, file_path, summary_data, error_message,
               created_at, completed_at
        FROM report_jobs
-       WHERE job_id = ?`,
-      [id]
+       WHERE job_id = ? AND business_id = ?`,
+      [id, req.businessId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Job not found.' });
+    }
+    if (req.user?.role === 'Staff' && rows[0].location_id != null && !(req.allowedLocationIds || []).includes(Number(rows[0].location_id))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Report outside your authorized locations.' });
     }
 
     const job = rows[0];
@@ -1211,6 +1249,7 @@ async function getReportJobStatus(req, res) {
       success: true,
       job: {
         job_id: job.job_id,
+        location_id: job.location_id != null ? Number(job.location_id) : null,
         start_date: job.start_date,
         end_date: job.end_date,
         status: job.status,
@@ -1236,14 +1275,17 @@ async function downloadReportPdf(req, res) {
   try {
     const { id } = req.params;
     const [rows] = await db.execute(
-      `SELECT file_name, file_path, status
+      `SELECT business_id, location_id, file_name, file_path, status
        FROM report_jobs
-       WHERE job_id = ?`,
-      [id]
+       WHERE job_id = ? AND business_id = ?`,
+      [id, req.businessId]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Job not found.' });
+    }
+    if (req.user?.role === 'Staff' && rows[0].location_id != null && !(req.allowedLocationIds || []).includes(Number(rows[0].location_id))) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Report outside your authorized locations.' });
     }
 
     const job = rows[0];

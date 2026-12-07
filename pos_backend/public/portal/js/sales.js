@@ -308,12 +308,17 @@
         totalCell += '<div class="sales-refunded-sub">Ref: - ' + formatMoney(totalRefunded) + '</div>';
       }
 
+      var locHtml = (ord.location_name || ord.location_id)
+        ? '<div style="margin-top:3px;">' + Portal.renderLocationBadges(ord, 1) + '</div>'
+        : '';
+
       return (
         '<tr>' +
           '<td>' +
             '<a href="javascript:void(0)" class="order-num-link" data-action="view" data-id="' + ord.id + '">' +
               '#' + escapeHtml(orderNum) +
             '</a>' +
+            locHtml +
           '</td>' +
           '<td style="color:var(--text-med); font-size:13px;">' +
             escapeHtml(formatDateTime(createdAt)) +
@@ -766,6 +771,10 @@
   // ── Delete Order Action ───────────────────────────────────
   function handleDeleteSale(orderId, orderNum) {
     var displayNum = orderNum || ('ORD-' + orderId);
+    var knownOrd = (state.activeDrawerOrder && Number(state.activeDrawerOrder.id) === Number(orderId))
+      ? state.activeDrawerOrder
+      : state.orders.find(function (o) { return Number(o.id) === Number(orderId); });
+    var orderLocOpts = (knownOrd && knownOrd.location_id) ? { locationId: knownOrd.location_id } : undefined;
 
     confirmAction({
       title: 'Delete Sale Record',
@@ -775,7 +784,7 @@
     }).then(function (confirmed) {
       if (!confirmed) return;
 
-      Api.del('/api/orders/' + orderId)
+      Api.del('/api/orders/' + orderId, orderLocOpts)
         .then(function (res) {
           closeSaleDrawer();
           loadStats();
@@ -1301,10 +1310,13 @@
 
     elements.refundBackdrop.classList.add('show');
 
-    // 1. Load payment methods
-    var pMethodsPromise = (refundState.paymentMethods.length > 0)
-      ? Promise.resolve(refundState.paymentMethods)
-      : Api.get('/api/payment-methods?enabled_only=true&channel=pos')
+    var knownOrd = (state.activeDrawerOrder && Number(state.activeDrawerOrder.id) === Number(orderId))
+      ? state.activeDrawerOrder
+      : state.orders.find(function (o) { return Number(o.id) === Number(orderId); });
+    var orderLocOpts = (knownOrd && knownOrd.location_id) ? { locationId: knownOrd.location_id } : undefined;
+
+    // 1. Load payment methods for this order's location
+    var pMethodsPromise = Api.get('/api/payment-methods?enabled_only=true&channel=pos', orderLocOpts)
           .then(function (res) {
             var rows = Array.isArray(res) ? res : (res && res.payment_methods ? res.payment_methods : (res && res.data ? res.data : []));
             var names = rows
@@ -1319,7 +1331,7 @@
           });
 
     // 2. Load refundable order
-    var orderPromise = Api.get('/api/orders/' + orderId + '/refundable');
+    var orderPromise = Api.get('/api/orders/' + orderId + '/refundable', orderLocOpts);
 
     Promise.all([orderPromise, pMethodsPromise])
       .then(function (results) {
@@ -1557,7 +1569,10 @@
       restock: elements.refundRestockCheck ? elements.refundRestockCheck.checked : true,
     };
 
-    Api.post('/api/orders/' + refundState.order.id + '/refund', payload)
+    var refundLocOpts = (refundState.order && refundState.order.location_id)
+      ? { locationId: refundState.order.location_id }
+      : undefined;
+    Api.post('/api/orders/' + refundState.order.id + '/refund', payload, refundLocOpts)
       .then(function (res) {
         refundState.isSubmitting = false;
         closeConfirmModal();
@@ -1823,6 +1838,15 @@
   // ── Initial Load ──────────────────────────────────────────
   loadStats();
   fetchOrders(1);
+
+  window.addEventListener('portal:location-change', function () {
+    closeConfirmModal();
+    closeRefundModal();
+    closeSaleDrawer();
+    refundState.paymentMethods = [];
+    loadStats();
+    fetchOrders(1);
+  });
 
 })(window);
 

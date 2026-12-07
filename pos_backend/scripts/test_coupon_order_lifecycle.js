@@ -86,6 +86,11 @@ async function cleanupTestTenant() {
   await db.execute('DELETE FROM cash_float_transactions WHERE business_id = ?', [TEST_BIZ]);
   await db.execute('DELETE FROM cash_shifts WHERE business_id = ?', [TEST_BIZ]);
   await db.execute('DELETE FROM terminals WHERE business_id = ?', [TEST_BIZ]);
+  await db.execute('DELETE FROM payment_method_locations WHERE business_id = ?', [TEST_BIZ]).catch(() => {});
+  await db.execute('DELETE FROM payment_methods WHERE business_id = ?', [TEST_BIZ]).catch(() => {});
+  await db.execute('DELETE FROM settings WHERE business_id = ?', [TEST_BIZ]).catch(() => {});
+  await db.execute('DELETE FROM locations WHERE business_id = ?', [TEST_BIZ]).catch(() => {});
+  await db.execute('DELETE FROM businesses WHERE business_id = ?', [TEST_BIZ]).catch(() => {});
 }
 
 async function runTests() {
@@ -94,6 +99,11 @@ async function runTests() {
   await cleanupTestTenant();
 
   try {
+    await db.execute(
+      `INSERT INTO businesses (business_id, company_name, owner_name, email, status)
+       VALUES (?, 'T97 Coupon Cafe', 'Owner', 't97@example.com', 'Active')`,
+      [TEST_BIZ]
+    );
     // ── Setup: Terminal, Open Cash Shift, Floor/Tables, Payment Methods ──
     const [primRes] = await db.execute(
       `INSERT INTO terminals (business_id, terminal_name, terminal_code, terminal_type, status)

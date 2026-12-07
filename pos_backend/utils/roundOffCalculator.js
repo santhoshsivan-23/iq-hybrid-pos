@@ -59,13 +59,31 @@ function computeRoundOff(amount, { enabled = false, type = 'Round Up', value = 0
 /**
  * Reads Round-Off settings from the `settings` database table.
  */
-async function getBusinessRoundOffSettings(conn = db, businessId = null) {
+async function getBusinessRoundOffSettings(conn = db, businessId = null, locationId = null) {
   try {
     let sql = "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('round_off_enabled', 'round_off_type', 'round_off_value')";
     const params = [];
     if (businessId !== undefined && businessId !== null && String(businessId).trim() !== '') {
       sql += ' AND business_id = ?';
       params.push(String(businessId).trim());
+    }
+    if (locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+      const [locRows] = await conn.execute(
+        `${sql} AND location_id = ?`,
+        [...params, Number(locationId)]
+      );
+      if (locRows && locRows.length > 0) {
+        const map = {};
+        locRows.forEach((r) => {
+          map[r.setting_key] = r.setting_value;
+        });
+        const parsedVal = parseFloat(map.round_off_value);
+        return {
+          enabled: map.round_off_enabled === 'true' || map.round_off_enabled === '1',
+          type: map.round_off_type || 'Round Up',
+          value: Number.isFinite(parsedVal) && parsedVal > 0 ? String(parsedVal) : (map.round_off_value || '0.05'),
+        };
+      }
     }
     const [rows] = await conn.execute(sql, params);
     const map = {};

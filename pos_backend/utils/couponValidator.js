@@ -245,7 +245,7 @@ function getLocalDateParts(now = new Date()) {
   };
 }
 
-function formatCouponRow(row) {
+function formatCouponRow(row, locs = null) {
   if (!row) return null;
   const startDate = toYmd(row.start_date);
   const endDate = toYmd(row.end_date);
@@ -253,9 +253,10 @@ function formatCouponRow(row) {
   const endTimeParsed = parseTimeToSeconds(row.end_time);
   const totalQty = parseInt(row.total_quantity, 10) || 0;
   const redeemedQty = parseInt(row.redeemed_quantity, 10) || 0;
-  return {
+  const base = {
     id: row.id,
     business_id: String(row.business_id || '100'),
+    location_id: Array.isArray(locs) && locs[0] ? locs[0].id : null,
     coupon_name: row.coupon_name,
     coupon_code: row.coupon_code,
     coupon_type: row.coupon_type,
@@ -275,6 +276,11 @@ function formatCouponRow(row) {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+  if (Array.isArray(locs)) {
+    base.location_ids = locs.map((l) => l.id);
+    base.locations = locs;
+  }
+  return base;
 }
 
 /**
@@ -641,6 +647,7 @@ function evaluateCouponEligibility({
 async function validateCouponForCart({
   runner = db,
   businessId,
+  locationId = null,
   couponCode = null,
   couponId = null,
   quantity = 1,
@@ -691,6 +698,22 @@ async function validateCouponForCart({
     };
   }
 
+  if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+    const [clRows] = await runner.execute(
+      'SELECT location_id FROM coupon_locations WHERE coupon_id = ?',
+      [rows[0].id]
+    );
+    if (clRows.length > 0 && !clRows.some((r) => Number(r.location_id) === Number(locationId))) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error_code: 'COUPON_LOCATION_MISMATCH',
+        title: 'Coupon Not Valid Here',
+        message: 'This coupon is not valid for the selected location.',
+      };
+    }
+  }
+
   return evaluateCouponEligibility({
     coupon: rows[0],
     enteredCode: cleanCode ? cleanCode : null,
@@ -711,6 +734,7 @@ async function validateCouponForCart({
 async function validateCouponsForCart({
   runner = db,
   businessId,
+  locationId = null,
   couponsInput = [],
   subtotal = 0,
   totalQuantity = 0,
@@ -761,6 +785,7 @@ async function validateCouponsForCart({
     const res = await validateCouponForCart({
       runner,
       businessId,
+      locationId,
       couponCode: item.couponCode,
       couponId: item.couponId,
       quantity: item.quantity,

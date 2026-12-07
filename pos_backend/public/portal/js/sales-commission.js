@@ -99,9 +99,11 @@
     if (!masterToggle.checked) {
       saveBtn.disabled = true;
       saveBtn.textContent = 'Saving…';
+      var offLocId = Portal.Location.resolveForWrite();
       Api.put('/api/sales-commission/config', {
+        location_id: offLocId,
         is_commission_enabled: false,
-      })
+      }, offLocId ? { locationId: offLocId } : undefined)
         .then(function () {
           toast('Sales commission turned OFF.');
           return loadConfig();
@@ -135,14 +137,16 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
+    var onLocId = Portal.Location.resolveForWrite();
     Api.put('/api/sales-commission/config', {
+      location_id: onLocId,
       is_commission_enabled: true,
       commission_type: commissionType,
       minimum_order_amount: minVal,
       fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
       commission_percentage: commissionType === 'Percentage' ? pctVal : 0,
       status: statusSelect.value || 'Active',
-    })
+    }, onLocId ? { locationId: onLocId } : undefined)
       .then(function () {
         toast('Business Sales Commission Configuration saved.');
         return loadConfig();
@@ -157,5 +161,6 @@
       });
   });
 
-  loadConfig();
+  window.addEventListener('portal:location-change', loadConfig);
+  Portal.Location.ready().then(loadConfig);
 })();

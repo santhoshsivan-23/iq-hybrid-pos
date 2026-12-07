@@ -169,37 +169,29 @@
     var type = imageTypeSelect.value;
     var title = imageTitleInput.value.trim();
 
+    var locErr = uploadLocPicker ? uploadLocPicker.validate() : null;
+    if (locErr) {
+      toast(locErr, 'error');
+      return;
+    }
+    var selectedLocIds = uploadLocPicker ? uploadLocPicker.getSelectedIds() : [];
+
     var formData = new FormData();
     formData.append('image', selectedFile);
     formData.append('image_type', type);
     if (title) {
       formData.append('title', title);
     }
+    if (selectedLocIds.length > 0) {
+      formData.append('location_ids', JSON.stringify(selectedLocIds));
+      formData.append('location_id', String(selectedLocIds[0]));
+    }
 
     var originalBtnText = uploadSubmitBtn.innerHTML;
     uploadSubmitBtn.disabled = true;
     uploadSubmitBtn.innerHTML = '<span>⏳</span> Uploading…';
 
-    var token = Portal.Session.token();
-    var headers = {};
-    if (token) {
-      headers.Authorization = 'Bearer ' + token;
-    }
-
-    fetch('/api/smart-order/images', {
-      method: 'POST',
-      headers: headers,
-      body: formData,
-      credentials: 'same-origin',
-    })
-      .then(function (res) {
-        return res.json().then(function (payload) {
-          if (!res.ok || payload.success === false) {
-            throw new Error(payload.message || 'Upload failed');
-          }
-          return payload;
-        });
-      })
+    Portal.Api.uploadFormData('/api/smart-order/images', formData)
       .then(function (data) {
         toast(data.message || 'Image uploaded successfully.', 'success');
         clearSelectedFile();
@@ -343,6 +335,7 @@
                 escapeHtml(img.title || 'Untitled Asset') +
               '</div>' +
               '<div class="image-card-date">' + formatDate(img.created_at) + '</div>' +
+              '<div style="margin-top:6px;">' + Portal.renderLocationBadges(img, 2) + '</div>' +
             '</div>' +
             '<div class="image-card-controls">' +
               '<label class="toggle-wrapper" title="Click to toggle active status">' +
@@ -352,9 +345,12 @@
                 '</span>' +
                 '<span class="toggle-label ' + activeClass + '">' + activeLabel + '</span>' +
               '</label>' +
-              '<button type="button" class="btn btn-secondary btn-sm delete-img-btn" data-id="' + img.id + '" style="color: var(--red); border-color: var(--red-border);">' +
-                '<span>🗑</span> Delete' +
-              '</button>' +
+              '<div style="display:flex; gap:6px; align-items:center;">' +
+                '<button type="button" class="btn btn-secondary btn-sm edit-img-btn" data-id="' + img.id + '">Edit</button>' +
+                '<button type="button" class="btn btn-secondary btn-sm delete-img-btn" data-id="' + img.id + '" style="color: var(--red); border-color: var(--red-border);">' +
+                  '<span>🗑</span> Delete' +
+                '</button>' +
+              '</div>' +
             '</div>' +
           '</div>' +
         '</div>'
@@ -369,11 +365,78 @@
       toggles[i].addEventListener('change', handleToggleStatus);
     }
 
+    // Attach Edit Listeners
+    var editBtns = imageGrid.querySelectorAll('.edit-img-btn');
+    for (var m = 0; m < editBtns.length; m++) {
+      editBtns[m].addEventListener('click', function (ev) {
+        openBannerEditModal(ev.currentTarget.getAttribute('data-id'));
+      });
+    }
+
     // Attach Delete Listeners
     var delBtns = imageGrid.querySelectorAll('.delete-img-btn');
     for (var j = 0; j < delBtns.length; j++) {
       delBtns[j].addEventListener('click', handleDeleteImage);
     }
+  }
+
+  var uploadLocPicker = Portal.LocationPicker.mount('banner-upload-location-picker', {
+    mode: 'multi',
+    label: 'Visible in Locations',
+  });
+  var editLocPicker = null;
+  var editingBannerId = null;
+
+  function openBannerEditModal(id) {
+    var img = allImages.find(function (x) { return String(x.id) === String(id); });
+    if (!img) return;
+    editingBannerId = img.id;
+    var errEl = document.getElementById('banner-edit-alert');
+    if (errEl) { errEl.textContent = ''; errEl.classList.remove('show'); }
+    document.getElementById('banner-edit-title').value = img.title || '';
+    editLocPicker = Portal.LocationPicker.mount('banner-edit-location-picker', {
+      mode: 'multi',
+      includeInactive: true,
+      selectedIds: img.location_ids || (img.location_id ? [img.location_id] : []),
+      label: 'Visible in Locations',
+    });
+    Portal.openModal('banner-edit-modal');
+  }
+
+  var editCloseBtn = document.getElementById('banner-edit-close');
+  var editCancelBtn = document.getElementById('banner-edit-cancel');
+  var editForm = document.getElementById('banner-edit-form');
+  if (editCloseBtn) editCloseBtn.addEventListener('click', function () { Portal.closeModal('banner-edit-modal'); });
+  if (editCancelBtn) editCancelBtn.addEventListener('click', function () { Portal.closeModal('banner-edit-modal'); });
+  Portal.bindModalDismiss('banner-edit-modal');
+  if (editForm) {
+    editForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!editingBannerId) return;
+      var errEl = document.getElementById('banner-edit-alert');
+      var locErr = editLocPicker ? editLocPicker.validate() : null;
+      if (locErr) {
+        if (errEl) { errEl.textContent = locErr; errEl.classList.add('show'); }
+        return;
+      }
+      var saveBtn = document.getElementById('banner-edit-save');
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+      Portal.Api.put('/api/smart-order/images/' + editingBannerId, {
+        title: document.getElementById('banner-edit-title').value.trim() || null,
+        location_ids: editLocPicker ? editLocPicker.getSelectedIds() : undefined,
+      })
+        .then(function () {
+          Portal.closeModal('banner-edit-modal');
+          toast('Image details updated.', 'success');
+          loadAllData();
+        })
+        .catch(function (err) {
+          if (errEl) { errEl.textContent = err.message || 'Failed to update.'; errEl.classList.add('show'); }
+        })
+        .finally(function () {
+          if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Changes'; }
+        });
+    });
   }
 
   // ── Toggle Status Handler ─────────────────────────────────
@@ -448,4 +511,11 @@
   // Initial load
   updateGuidanceTip();
   loadAllData();
+
+  window.addEventListener('portal:location-change', function () {
+    loadAllData();
+    if (uploadLocPicker) {
+      uploadLocPicker.setSelectedIds([Portal.Location.resolveForWrite()].filter(Boolean));
+    }
+  });
 })();

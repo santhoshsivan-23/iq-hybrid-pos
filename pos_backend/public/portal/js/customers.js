@@ -194,17 +194,21 @@
 
       var creditsVal = parseFloat(c.credits || 0);
       var pointsVal = parseInt(c.points || 0, 10) || 0;
+      var locHtml = (c.locations || c.location_ids)
+        ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(c, 2) + '</div>'
+        : '';
 
       return (
         '<tr>' +
           '<td><strong>#' + escapeHtml(String(c.id)) + '</strong></td>' +
-          '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong></td>' +
+          '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong>' + locHtml + '</td>' +
           '<td>' + escapeHtml(c.phone) + '</td>' +
           '<td><strong style="color:var(--green-dark);">₹' + creditsVal.toFixed(2) + '</strong></td>' +
           '<td><strong style="color:#2563eb;">' + pointsVal.toLocaleString() + ' pts</strong></td>' +
           '<td>' + securityBadge + '</td>' +
           '<td><span style="color:var(--text-med);font-size:12px;">' + escapeHtml(dateStr) + '</span></td>' +
           '<td>' +
+            '<button class="btn btn-secondary btn-sm" data-action="edit" data-id="' + c.id + '" style="margin-right: 6px;">Edit</button>' +
             '<a href="customer-credits.html?search=' + encodeURIComponent(c.phone) + '" class="btn btn-sub btn-sm" style="margin-right: 6px; text-decoration: none;">' +
               'Credits' +
             '</a>' +
@@ -232,6 +236,14 @@
         '</thead>' +
         '<tbody>' + rows + '</tbody>' +
       '</table>';
+
+    tableHost.querySelectorAll('[data-action="edit"]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var id = Number(btn.getAttribute('data-id'));
+        var cust = customersState.list.find(function (x) { return Number(x.id) === id; });
+        if (cust) openEditCustomerModal(cust);
+      });
+    });
 
     tableHost.querySelectorAll('[data-action="delete"]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -317,7 +329,108 @@
     }, 300);
   });
 
+  var editingCustomerId = null;
+  var customerLocPicker = null;
+  var addCustBtn = document.getElementById('add-customer-btn');
+  var custForm = document.getElementById('customer-form');
+  var custAlert = document.getElementById('customer-modal-alert');
+  var custSaveBtn = document.getElementById('customer-modal-save');
+
+  function showCustAlert(msg) {
+    if (!custAlert) return;
+    custAlert.textContent = msg;
+    custAlert.classList.add('show');
+  }
+  function clearCustAlert() {
+    if (!custAlert) return;
+    custAlert.textContent = '';
+    custAlert.classList.remove('show');
+  }
+
+  function openAddCustomerModal() {
+    editingCustomerId = null;
+    document.getElementById('customer-modal-title').textContent = 'Add Customer';
+    document.getElementById('cust-name').value = '';
+    document.getElementById('cust-phone').value = '';
+    document.getElementById('cust-status').value = 'Active';
+    clearCustAlert();
+    customerLocPicker = Portal.LocationPicker.mount('customer-location-picker', {
+      mode: 'multi',
+      label: 'Available in Locations',
+    });
+    Portal.openModal('customer-modal');
+    document.getElementById('cust-name').focus();
+  }
+
+  function openEditCustomerModal(c) {
+    editingCustomerId = c.id;
+    document.getElementById('customer-modal-title').textContent = 'Edit Customer';
+    document.getElementById('cust-name').value = c.name || '';
+    document.getElementById('cust-phone').value = c.phone || '';
+    document.getElementById('cust-status').value = c.status || 'Active';
+    clearCustAlert();
+    customerLocPicker = Portal.LocationPicker.mount('customer-location-picker', {
+      mode: 'multi',
+      includeInactive: true,
+      selectedIds: c.location_ids || (c.location_id ? [c.location_id] : []),
+      label: 'Available in Locations',
+    });
+    Portal.openModal('customer-modal');
+    document.getElementById('cust-name').focus();
+  }
+
+  if (addCustBtn) addCustBtn.addEventListener('click', openAddCustomerModal);
+  var cClose = document.getElementById('customer-modal-close');
+  var cCancel = document.getElementById('customer-modal-cancel');
+  if (cClose) cClose.addEventListener('click', function () { Portal.closeModal('customer-modal'); });
+  if (cCancel) cCancel.addEventListener('click', function () { Portal.closeModal('customer-modal'); });
+  Portal.bindModalDismiss('customer-modal');
+
+  if (custForm) {
+    custForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      clearCustAlert();
+      var name = document.getElementById('cust-name').value.trim();
+      var phone = document.getElementById('cust-phone').value.trim();
+      var status = document.getElementById('cust-status').value || 'Active';
+      if (!name) return showCustAlert('Customer name is required.');
+      if (!phone) return showCustAlert('Phone number is required.');
+      var locErr = customerLocPicker ? customerLocPicker.validate() : null;
+      if (locErr) return showCustAlert(locErr);
+
+      var payload = {
+        name: name,
+        phone: phone,
+        status: status,
+        location_ids: customerLocPicker ? customerLocPicker.getSelectedIds() : undefined,
+      };
+      if (custSaveBtn) { custSaveBtn.disabled = true; custSaveBtn.textContent = 'Saving…'; }
+      var req = editingCustomerId
+        ? Api.put('/api/customers/' + editingCustomerId, payload)
+        : Api.post('/api/customers/add', payload);
+
+      req
+        .then(function () {
+          Portal.closeModal('customer-modal');
+          Portal.toast(editingCustomerId ? 'Customer updated.' : 'Customer added.');
+          loadCustomers();
+        })
+        .catch(function (err) {
+          showCustAlert(err.message || 'Failed to save customer.');
+        })
+        .finally(function () {
+          if (custSaveBtn) { custSaveBtn.disabled = false; custSaveBtn.textContent = 'Save Customer'; }
+        });
+    });
+  }
+
   // Initial load
   loadSettings();
   loadCustomers();
+
+  window.addEventListener('portal:location-change', function () {
+    loadSettings();
+    customersState.page = 1;
+    loadCustomers();
+  });
 })();

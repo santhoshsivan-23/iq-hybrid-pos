@@ -147,4 +147,8 @@
 
   renderModules();
   loadCounts();
+
+  window.addEventListener('portal:location-change', function () {
+    loadCounts();
+  });
 })();

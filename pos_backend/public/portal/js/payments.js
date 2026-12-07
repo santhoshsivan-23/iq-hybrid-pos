@@ -5,20 +5,14 @@
   // Guard: redirect to login if not an Admin, draw sidebar.
   if (!Portal.initPage('payments')) return;
 
+  var Api        = Portal.Api;
   var escapeHtml = Portal.escapeHtml;
   var toast      = Portal.toast;
 
   var API_BASE = '/api/payment-methods';
 
-  /** Attach the session Bearer token to mutating requests. */
-  function authHeaders() {
-    var token = Portal.Session.token();
-    var h = { 'Content-Type': 'application/json' };
-    if (token) h.Authorization = 'Bearer ' + token;
-    return h;
-  }
-
   var paymentMethods = [];
+  var paymentLocPicker = null;
 
   var tbody        = document.getElementById('payments-tbody');
   var statTotal    = document.getElementById('stat-total');
@@ -69,8 +63,7 @@
 
   function loadPaymentMethods() {
     tbody.innerHTML = '<tr><td colspan="7" class="table-empty">Loading payment types…</td></tr>';
-    return fetch(API_BASE)
-      .then(function (res) { return res.json(); })
+    return Api.get(API_BASE)
       .then(function (data) {
         if (data.success && Array.isArray(data.payment_methods)) {
           paymentMethods = data.payment_methods;
@@ -82,7 +75,7 @@
       })
       .catch(function (err) {
         console.error(err);
-        tbody.innerHTML = '<tr><td colspan="7" class="table-empty">Network error loading payment types.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="table-empty">' + escapeHtml(err.message || 'Network error loading payment types.') + '</td></tr>';
       });
   }
 
@@ -130,6 +123,7 @@
         '<td><span class="cell-strong" style="color:var(--text-med);">' + m.display_order + '</span></td>' +
         '<td><span class="cell-strong">' + escapeHtml(m.name) + '</span>' +
           (permanent ? '<span class="badge-permanent">Permanent</span>' : '') +
+          ((m.locations || m.location_ids) ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(m, 2) + '</div>' : '') +
         '</td>' +
         '<td><span class="badge-code">' + escapeHtml(m.code) + '</span></td>' +
         '<td>' + renderChannelBadge(m.available_in) + '</td>' +
@@ -189,6 +183,11 @@
     setSelectedAvailableIn('Both');
     setIdentityLock(false);
     clearError();
+    paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
+      mode: 'multi',
+      includeInactive: false,
+      label: 'Enabled in Locations',
+    });
     Portal.openModal('payment-modal');
   }
 
@@ -205,6 +204,12 @@
     setSelectedAvailableIn(method.available_in);
     setIdentityLock(isPermanentCash(method));
     clearError();
+    paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
+      mode: 'multi',
+      includeInactive: true,
+      selectedIds: method.location_ids || (method.location_id ? [method.location_id] : []),
+      label: 'Enabled in Locations',
+    });
     Portal.openModal('payment-modal');
   }
 
@@ -224,38 +229,32 @@
 
     if (!name) { showError('Payment type name is required.'); return; }
     if (!code) { showError('System code is required.'); return; }
+    var locErr = paymentLocPicker ? paymentLocPicker.validate() : null;
+    if (locErr) { showError(locErr); return; }
 
     btnSave.disabled    = true;
     btnSave.textContent = 'Saving…';
     clearError();
 
-    var url    = id ? (API_BASE + '/' + id) : API_BASE;
-    var method = id ? 'PUT' : 'POST';
+    var url     = id ? (API_BASE + '/' + id) : API_BASE;
+    var payload = {
+      name: name,
+      code: code,
+      display_order: displayOrder,
+      is_enabled: isEnabled,
+      available_in: availableIn,
+      location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
+    };
 
-    fetch(url, {
-      method: method,
-      headers: authHeaders(),
-      body: JSON.stringify({
-        name: name,
-        code: code,
-        display_order: displayOrder,
-        is_enabled: isEnabled,
-        available_in: availableIn,
-      }),
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (data.success) {
-          closeModal();
-          toast(id ? 'Payment type updated.' : 'Payment type added.');
-          loadPaymentMethods();
-        } else {
-          showError(data.message || 'Failed to save payment type.');
-        }
+    (id ? Api.put(url, payload) : Api.post(url, payload))
+      .then(function () {
+        closeModal();
+        toast(id ? 'Payment type updated.' : 'Payment type added.');
+        loadPaymentMethods();
       })
       .catch(function (err) {
         console.error(err);
-        showError('Network error saving payment type.');
+        showError(err.message || 'Failed to save payment type.');
       })
       .finally(function () {
         btnSave.disabled    = false;
@@ -266,23 +265,14 @@
   // ── Toggle ────────────────────────────────────────────
 
   function togglePayment(id, isEnabled) {
-    fetch(API_BASE + '/' + id + '/toggle', {
-      method: 'PUT',
-      headers: authHeaders(),
-      body: JSON.stringify({ is_enabled: isEnabled }),
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (data.success) {
-          toast('Payment type ' + (isEnabled ? 'enabled' : 'disabled') + '.');
-        } else {
-          alert(data.message || 'Failed to toggle status.');
-        }
+    Api.put(API_BASE + '/' + id + '/toggle', { is_enabled: isEnabled })
+      .then(function () {
+        toast('Payment type ' + (isEnabled ? 'enabled' : 'disabled') + '.');
         loadPaymentMethods();
       })
       .catch(function (err) {
         console.error(err);
-        alert('Error updating payment type.');
+        toast(err.message || 'Error updating payment type.', 'error');
         loadPaymentMethods();
       });
   }
@@ -302,19 +292,14 @@
       danger: true,
     }).then(function (ok) {
       if (!ok) return;
-      fetch(API_BASE + '/' + id, { method: 'DELETE', headers: authHeaders() })
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
-          if (data.success) {
-            toast('Payment type deleted.');
-            loadPaymentMethods();
-          } else {
-            alert(data.message || 'Failed to delete payment type.');
-          }
+      Api.del(API_BASE + '/' + id)
+        .then(function () {
+          toast('Payment type deleted.');
+          loadPaymentMethods();
         })
         .catch(function (err) {
           console.error(err);
-          alert('Error deleting payment type.');
+          toast(err.message || 'Error deleting payment type.', 'error');
         });
     });
   }
@@ -358,4 +343,8 @@
   });
 
   loadPaymentMethods();
+
+  window.addEventListener('portal:location-change', function () {
+    loadPaymentMethods();
+  });
 })();

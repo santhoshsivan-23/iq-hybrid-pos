@@ -1,6 +1,19 @@
 const db = require('../config/db');
+const {
+  parseLocationIds,
+  getDefaultLocationForBusiness,
+  hydrateLocationsMap,
+} = require('./locationValidator');
 
 const ACTIVE_TAX_GROUP_KEY = 'active_tax_group_id';
+
+async function resolveTaxLocationId(runner, businessId, locationId = null) {
+  if (locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+    return Number(locationId);
+  }
+  const defLoc = await getDefaultLocationForBusiness(businessId, runner);
+  return defLoc ? Number(defLoc.id) : null;
+}
 
 function round2(value) {
   const num = Number(value) || 0;
@@ -25,51 +38,78 @@ function parseJsonField(raw, fallback = null) {
   return fallback;
 }
 
-function normalizeTaxRow(row) {
+function normalizeTaxRow(row, locs = null) {
   if (!row) return null;
-  return {
+  const base = {
     id: Number(row.id),
     tax_id: Number(row.id),
     business_id: row.business_id != null ? String(row.business_id) : null,
+    location_id: Array.isArray(locs) && locs[0] ? locs[0].id : null,
     name: String(row.name || '').trim(),
     percentage: roundPct(row.percentage),
     status: row.status || 'Active',
     created_at: row.created_at || null,
     updated_at: row.updated_at || null,
   };
+  if (Array.isArray(locs)) {
+    base.location_ids = locs.map((l) => l.id);
+    base.locations = locs;
+  }
+  return base;
 }
 
 /**
- * Queries all (or active) individual taxes for a business.
+ * Queries all (or active) individual taxes for a business, optionally filtered by location(s).
  */
-async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = false } = {}) {
+async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = false, locationId = null, allowedLocationIds = null } = {}) {
   const bId = String(businessId || '').trim();
   if (!bId) return [];
-  const statusClause = activeOnly ? " AND status = 'Active'" : '';
-  const [rows] = await runner.execute(
-    `SELECT id, business_id, name, percentage, status, created_at, updated_at
-     FROM taxes
-     WHERE business_id = ?${statusClause}
-     ORDER BY id ASC`,
-    [bId]
-  );
-  return rows.map(normalizeTaxRow);
+  const params = [bId];
+  let sql = `SELECT t.id, t.business_id, t.name, t.percentage, t.status, t.created_at, t.updated_at
+     FROM taxes t
+     WHERE t.business_id = ?`;
+  if (activeOnly) {
+    sql += " AND t.status = 'Active'";
+  }
+  if (locationId && Number.isFinite(Number(locationId))) {
+    sql += ' AND EXISTS (SELECT 1 FROM tax_locations tl WHERE tl.tax_id = t.id AND tl.location_id = ?)';
+    params.push(Number(locationId));
+  } else if (Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = parseLocationIds(allowedLocationIds);
+    if (cleanAllowed.length === 0) return [];
+    sql += ` AND EXISTS (SELECT 1 FROM tax_locations tl WHERE tl.tax_id = t.id AND tl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+    params.push(...cleanAllowed);
+  }
+  sql += ' ORDER BY t.id ASC';
+  const [rows] = await runner.execute(sql, params);
+  const locMap = await hydrateLocationsMap('tax_locations', 'tax_id', rows.map((r) => r.id), runner);
+  return rows.map((r) => normalizeTaxRow(r, locMap.get(Number(r.id)) || []));
 }
 
 /**
- * Queries tax groups with their ordered individual taxes for a business.
+ * Queries tax groups with their ordered individual taxes for a business, optionally filtered by location(s).
  */
-async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly = false } = {}) {
+async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly = false, locationId = null, allowedLocationIds = null } = {}) {
   const bId = String(businessId || '').trim();
   if (!bId) return [];
-  const statusClause = activeOnly ? " AND status = 'Active'" : '';
-  const [groupRows] = await runner.execute(
-    `SELECT id, business_id, name, description, status, created_at, updated_at
-     FROM tax_groups
-     WHERE business_id = ?${statusClause}
-     ORDER BY id ASC`,
-    [bId]
-  );
+  const params = [bId];
+  let sql = `SELECT g.id, g.business_id, g.name, g.description, g.status, g.created_at, g.updated_at
+     FROM tax_groups g
+     WHERE g.business_id = ?`;
+  if (activeOnly) {
+    sql += " AND g.status = 'Active'";
+  }
+  if (locationId && Number.isFinite(Number(locationId))) {
+    sql += ' AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id = ?)';
+    params.push(Number(locationId));
+  } else if (Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = parseLocationIds(allowedLocationIds);
+    if (cleanAllowed.length === 0) return [];
+    sql += ` AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+    params.push(...cleanAllowed);
+  }
+  sql += ' ORDER BY g.id ASC';
+  const [groupRows] = await runner.execute(sql, params);
   if (groupRows.length === 0) return [];
 
   const groupIds = groupRows.map((g) => Number(g.id));
@@ -100,14 +140,20 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
     });
   }
 
+  const groupLocMap = await hydrateLocationsMap('tax_group_locations', 'tax_group_id', groupIds, runner);
+
   return groupRows.map((g) => {
     const taxes = itemsByGroup.get(Number(g.id)) || [];
     const totalPercentage = roundPct(
       taxes.reduce((sum, t) => sum + (Number(t.percentage) || 0), 0)
     );
+    const locs = groupLocMap.get(Number(g.id)) || [];
     return {
       id: Number(g.id),
       business_id: String(g.business_id),
+      location_id: locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
       name: String(g.name || '').trim(),
       description: g.description != null ? String(g.description) : null,
       status: g.status || 'Active',
@@ -121,16 +167,18 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
 }
 
 /**
- * Fetches default tax percentage configured in settings for the business.
+ * Fetches default tax percentage configured in settings for the business location.
  */
-async function getBusinessDefaultTaxPercentage(runner = db, businessId) {
+async function getBusinessDefaultTaxPercentage(runner = db, businessId, locationId = null) {
   const bId = String(businessId || '').trim();
   if (!bId) return 5.0;
   try {
-    const [rows] = await runner.execute(
-      `SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'tax_percentage' LIMIT 1`,
-      [bId]
-    );
+    const resolvedLocId = await resolveTaxLocationId(runner, bId, locationId);
+    const sql = resolvedLocId
+      ? `SELECT setting_value FROM settings WHERE business_id = ? AND location_id = ? AND setting_key = 'tax_percentage' LIMIT 1`
+      : `SELECT setting_value FROM settings WHERE business_id = ? AND setting_key = 'tax_percentage' LIMIT 1`;
+    const params = resolvedLocId ? [bId, resolvedLocId] : [bId];
+    const [rows] = await runner.execute(sql, params);
     if (rows.length > 0) {
       const parsed = parseFloat(rows[0].setting_value);
       if (Number.isFinite(parsed) && parsed >= 0) return parsed;
@@ -142,9 +190,9 @@ async function getBusinessDefaultTaxPercentage(runner = db, businessId) {
 }
 
 /**
- * Validates that a candidate tax_group_id belongs to businessId (or returns null).
+ * Validates that a candidate tax_group_id belongs to businessId (and locationId when given).
  */
-async function resolveValidTaxGroupId(runner = db, businessId, rawTaxGroupId) {
+async function resolveValidTaxGroupId(runner = db, businessId, rawTaxGroupId, locationId = null) {
   if (rawTaxGroupId === undefined || rawTaxGroupId === null || String(rawTaxGroupId).trim() === '') {
     return null;
   }
@@ -154,12 +202,24 @@ async function resolveValidTaxGroupId(runner = db, businessId, rawTaxGroupId) {
     err.status = 400;
     throw err;
   }
-  const [rows] = await runner.execute(
-    'SELECT id FROM tax_groups WHERE id = ? AND business_id = ? LIMIT 1',
-    [gid, String(businessId).trim()]
-  );
+  const locIdNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
+  const sql = locIdNum
+    ? `SELECT tg.id
+         FROM tax_groups tg
+        WHERE tg.id = ? AND tg.business_id = ?
+          AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = tg.id AND tgl.location_id = ?)
+        LIMIT 1`
+    : 'SELECT id FROM tax_groups WHERE id = ? AND business_id = ? LIMIT 1';
+  const params = locIdNum ? [gid, String(businessId).trim(), locIdNum] : [gid, String(businessId).trim()];
+  const [rows] = await runner.execute(sql, params);
   if (rows.length === 0) {
-    const err = new Error('Selected Tax Group does not exist for this business.');
+    const err = new Error(
+      locIdNum
+        ? 'Selected Tax Group does not exist or is not assigned to this location.'
+        : 'Selected Tax Group does not exist for this business.'
+    );
     err.status = 400;
     throw err;
   }
@@ -167,12 +227,12 @@ async function resolveValidTaxGroupId(runner = db, businessId, rawTaxGroupId) {
 }
 
 /**
- * Reads the business-level Tax Configuration (active cart Tax Group + fallback rate).
+ * Reads the business/location-level Tax Configuration (active cart Tax Group + fallback rate).
  * When `overrideTaxGroupId` is provided:
  *   - explicit null/''/0 selects fallback mode (no Tax Group)
  *   - positive integer resolves that group (falling back gracefully if not found/inactive unless strict)
  */
-async function getBusinessTaxConfig(runner = db, businessId, { overrideTaxGroupId = undefined } = {}) {
+async function getBusinessTaxConfig(runner = db, businessId, { overrideTaxGroupId = undefined, locationId = null } = {}) {
   const bId = String(businessId || '').trim();
   if (!bId) {
     return {
@@ -185,14 +245,18 @@ async function getBusinessTaxConfig(runner = db, businessId, { overrideTaxGroupI
 
   let fallbackTaxPercentage = 5.0;
   let storedGroupId = null;
+  const resolvedLocId = await resolveTaxLocationId(runner, bId, locationId);
 
   try {
-    const [rows] = await runner.execute(
-      `SELECT setting_key, setting_value
-       FROM settings
-       WHERE business_id = ? AND setting_key IN ('tax_percentage', ?)`,
-      [bId, ACTIVE_TAX_GROUP_KEY]
-    );
+    const sql = resolvedLocId
+      ? `SELECT setting_key, setting_value
+           FROM settings
+          WHERE business_id = ? AND location_id = ? AND setting_key IN ('tax_percentage', ?)`
+      : `SELECT setting_key, setting_value
+           FROM settings
+          WHERE business_id = ? AND setting_key IN ('tax_percentage', ?)`;
+    const params = resolvedLocId ? [bId, resolvedLocId, ACTIVE_TAX_GROUP_KEY] : [bId, ACTIVE_TAX_GROUP_KEY];
+    const [rows] = await runner.execute(sql, params);
     for (const r of rows) {
       if (r.setting_key === 'tax_percentage') {
         const parsed = parseFloat(r.setting_value);
@@ -218,7 +282,10 @@ async function getBusinessTaxConfig(runner = db, businessId, { overrideTaxGroupI
 
   let activeTaxGroup = null;
   if (targetGroupId) {
-    const activeGroups = await fetchTaxGroupsForBusiness(runner, bId, { activeOnly: true });
+    const activeGroups = await fetchTaxGroupsForBusiness(runner, bId, {
+      activeOnly: true,
+      locationId: resolvedLocId,
+    });
     const found = activeGroups.find((g) => g.id === targetGroupId) || null;
     if (found && Array.isArray(found.taxes) && found.taxes.length > 0) {
       activeTaxGroup = found;
@@ -243,22 +310,28 @@ async function getBusinessTaxConfig(runner = db, businessId, { overrideTaxGroupI
 }
 
 /**
- * Saves or clears the business-level active Tax Group in `settings`.
+ * Saves or clears the location-level active Tax Group in `settings`.
  */
-async function setBusinessActiveTaxGroup(runner = db, businessId, rawTaxGroupId) {
+async function setBusinessActiveTaxGroup(runner = db, businessId, rawTaxGroupId, locationId = null) {
   const bId = String(businessId || '').trim();
   if (!bId) {
     const err = new Error('Business ID is required.');
     err.status = 400;
     throw err;
   }
-  const resolvedId = await resolveValidTaxGroupId(runner, bId, rawTaxGroupId);
+  const resolvedLocId = await resolveTaxLocationId(runner, bId, locationId);
+  if (!resolvedLocId) {
+    const err = new Error('Location ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  const resolvedId = await resolveValidTaxGroupId(runner, bId, rawTaxGroupId, resolvedLocId);
   const valStr = resolvedId ? String(resolvedId) : '';
   await runner.execute(
-    `INSERT INTO settings (setting_key, setting_value, business_id)
-     VALUES (?, ?, ?)
+    `INSERT INTO settings (setting_key, setting_value, business_id, location_id)
+     VALUES (?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-    [ACTIVE_TAX_GROUP_KEY, valStr, bId]
+    [ACTIVE_TAX_GROUP_KEY, valStr, bId, resolvedLocId]
   );
   return resolvedId;
 }

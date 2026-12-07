@@ -6,6 +6,12 @@ const {
   markEntitiesUpdatedForAllTerminals,
 } = require('../utils/productSyncTracker');
 const { emitToBusiness } = require('../socket');
+const {
+  getDefaultLocationForBusiness,
+  getAuthorizedLocationsForUser,
+  parseLocationIds,
+  syncEntityLocations,
+} = require('../utils/locationValidator');
 
 const TEMPLATE_COLUMNS = [
   'Product Name',
@@ -21,6 +27,7 @@ const TEMPLATE_COLUMNS = [
   'Image',
   'Sequence',
   'Label Printer',
+  'Locations',
 ];
 
 const ERROR_EXPORT_COLUMNS = [...TEMPLATE_COLUMNS, 'Error Message'];
@@ -53,6 +60,10 @@ const HEADER_KEY_ALIASES = {
   'label printer enabled': 'label_printer',
   'enable label': 'label_printer',
   label: 'label_printer',
+  locations: 'locations',
+  location: 'locations',
+  'location codes': 'locations',
+  branches: 'locations',
 };
 
 const TEXT_FIELDS = new Set([
@@ -66,6 +77,7 @@ const TEXT_FIELDS = new Set([
   'availability',
   'image',
   'label_printer',
+  'locations',
 ]);
 
 function normalizeHeaderName(raw) {
@@ -141,7 +153,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
 
   const aoa = [TEMPLATE_COLUMNS];
   for (let i = 0; i < parsedCount; i += 1) {
-    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', '', '']);
+    aoa.push(['', '', '', '', '', '', 'disabled', '', 'active', 'instock', '', '', '', '']);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -159,6 +171,7 @@ function generateTemplateWorkbookBuffer(rowCount) {
     { wch: 36 }, // Image
     { wch: 12 }, // Sequence
     { wch: 16 }, // Label Printer
+    { wch: 24 }, // Locations
   ];
 
   const wb = XLSX.utils.book_new();
@@ -187,6 +200,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
       row.image ?? '',
       row.sequence ?? '',
       row.label_printer ?? '',
+      row.locations ?? '',
       row.error_message ?? row.error ?? '',
     ]);
   }
@@ -206,6 +220,7 @@ function generateFailedRowsWorkbookBuffer(failedRows = []) {
     { wch: 32 },
     { wch: 12 },
     { wch: 16 },
+    { wch: 24 },
     { wch: 48 },
   ];
 
@@ -358,6 +373,7 @@ function parseExcelBufferToRawRows(buffer, originalFilename = '') {
       image: '',
       sequence: '',
       label_printer: '',
+      locations: '',
     };
 
     for (const [colIdx, fieldKey] of colIndexToField.entries()) {
@@ -402,7 +418,12 @@ function formatProductError(productName, rowNumber, reason) {
  * Validates parsed rows against strict enums, stock rules, category existence,
  * image rules, and duplicate checks scoped strictly to [businessId].
  */
-async function validateExcelRowsForBusiness({ businessId, rawRows }) {
+async function validateExcelRowsForBusiness({
+  businessId,
+  rawRows,
+  defaultLocationIds = null,
+  allowedLocationIds = null,
+}) {
   const cleanBizId = String(businessId || '').trim();
   if (!cleanBizId) {
     const err = new Error('business_id is required.');
@@ -410,7 +431,38 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
     throw err;
   }
 
-  // Load business categories (comparing normalized title/name)
+  // Resolve business locations & fallback default locationIds
+  const allBizLocs = await getAuthorizedLocationsForUser(cleanBizId, null, db, { includeInactive: false });
+  const allowedSet = Array.isArray(allowedLocationIds) && allowedLocationIds.length > 0
+    ? new Set(allowedLocationIds.map((n) => Number(n)))
+    : null;
+  const selectableLocs = allowedSet
+    ? allBizLocs.filter((l) => allowedSet.has(Number(l.id)))
+    : allBizLocs;
+
+  const locByToken = new Map();
+  for (const loc of selectableLocs) {
+    locByToken.set(String(loc.id), loc);
+    if (loc.location_code) locByToken.set(String(loc.location_code).trim().toLowerCase(), loc);
+    if (loc.name) locByToken.set(String(loc.name).trim().toLowerCase(), loc);
+  }
+
+  let fallbackLocIds = parseLocationIds(defaultLocationIds).filter((lid) =>
+    selectableLocs.some((l) => Number(l.id) === lid)
+  );
+  if (fallbackLocIds.length === 0) {
+    const defLoc = await getDefaultLocationForBusiness(cleanBizId, db);
+    if (defLoc && (!allowedSet || allowedSet.has(Number(defLoc.id)))) {
+      fallbackLocIds = [Number(defLoc.id)];
+    } else if (selectableLocs.length > 0) {
+      fallbackLocIds = [Number(selectableLocs[0].id)];
+    }
+  }
+  const fallbackLocNames = fallbackLocIds
+    .map((id) => selectableLocs.find((l) => Number(l.id) === id)?.name || String(id))
+    .join(', ');
+
+  // Load business categories scoped to business (and accessible locations)
   const [catRows] = await db.execute(
     'SELECT * FROM categories WHERE business_id = ? ORDER BY id ASC',
     [cleanBizId]
@@ -429,8 +481,7 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
   }
   const generalCategory = categoryByNormalizedName.get('general') || null;
 
-  // Search products table using the indexed `sku` column (`uniq_products_sku` /
-  // `idx_products_sku`) for every SKU present in the uploaded batch.
+  // Check existing SKUs strictly within this business (multi-tenant safe)
   const candidateSkus = [];
   const seenCandidateSkus = new Set();
   for (const raw of rawRows) {
@@ -452,21 +503,19 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
     const [skuRows] = await db.execute(
       `SELECT id, business_id, name, sku
          FROM products
-        WHERE sku IN (${placeholders})`,
-      skuChunk
+        WHERE business_id = ? AND sku IN (${placeholders})`,
+      [cleanBizId, ...skuChunk]
     );
     for (const row of skuRows) {
       const skuNorm = normalizeSkuValue(row.sku);
       if (!skuNorm) continue;
       const key = skuNorm.toLowerCase();
-      if (!existingSkuMap.has(key) || String(row.business_id || '').trim() === cleanBizId) {
-        existingSkuMap.set(key, {
-          id: Number(row.id),
-          business_id: row.business_id != null ? String(row.business_id).trim() : '',
-          name: String(row.name || '').trim(),
-          sku: skuNorm,
-        });
-      }
+      existingSkuMap.set(key, {
+        id: Number(row.id),
+        business_id: row.business_id != null ? String(row.business_id).trim() : '',
+        name: String(row.name || '').trim(),
+        sku: skuNorm,
+      });
     }
   }
 
@@ -528,8 +577,48 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
     const rawSequenceStr = raw.sequence !== undefined && raw.sequence !== null ? String(raw.sequence).trim() : '';
     const rawLabelInput = raw.label_printer !== undefined && raw.label_printer !== null ? String(raw.label_printer).trim() : '';
     const normLabel = rawLabelInput.toLowerCase();
+    const rawLocationsStr = raw.locations !== undefined && raw.locations !== null ? String(raw.locations).trim() : '';
 
     const rowErrors = [];
+    let resolvedRowLocIds = [...fallbackLocIds];
+    let resolvedRowLocationsLabel = fallbackLocNames;
+
+    if (rawLocationsStr !== '') {
+      if (rawLocationsStr.toLowerCase() === 'all') {
+        resolvedRowLocIds = selectableLocs.map((l) => Number(l.id));
+        resolvedRowLocationsLabel = selectableLocs.map((l) => l.name).join(', ');
+      } else {
+        const tokens = rawLocationsStr.split(/[,;|]+/).map((t) => t.trim()).filter(Boolean);
+        const matchedLocIds = [];
+        const unknownTokens = [];
+        for (const t of tokens) {
+          const hit = locByToken.get(t.toLowerCase());
+          if (hit) {
+            const lid = Number(hit.id);
+            if (!matchedLocIds.includes(lid)) matchedLocIds.push(lid);
+          } else {
+            unknownTokens.push(t);
+          }
+        }
+        if (unknownTokens.length > 0) {
+          rowErrors.push(
+            formatProductError(
+              trimmedName,
+              rowNumber,
+              `Unknown or unauthorized location(s): "${unknownTokens.join(', ')}".`
+            )
+          );
+        } else if (matchedLocIds.length > 0) {
+          resolvedRowLocIds = matchedLocIds;
+          resolvedRowLocationsLabel = matchedLocIds
+            .map((id) => selectableLocs.find((l) => Number(l.id) === id)?.name || String(id))
+            .join(', ');
+        }
+      }
+    }
+    if (resolvedRowLocIds.length === 0) {
+      rowErrors.push(formatProductError(trimmedName, rowNumber, 'No valid location selected for product.'));
+    }
     let categoryNotFoundError = null;
 
     // 1. Product Name
@@ -834,6 +923,8 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
       sequence: parsedSequence !== null ? parsedSequence : rawSequenceStr,
       label_printer: normLabel === 'enable' ? 'enable' : rawLabelInput,
       label_printer_enabled: resolvedLabelPrinter === 1,
+      locations: rawLocationsStr !== '' ? rawLocationsStr : resolvedRowLocationsLabel,
+      location_ids: resolvedRowLocIds,
       validation_status: validationStatus,
       error_message: combinedError,
       category_not_found: Boolean(categoryNotFoundError),
@@ -841,6 +932,8 @@ async function validateExcelRowsForBusiness({ businessId, rawRows }) {
         validationStatus === 'valid'
           ? {
               business_id: cleanBizId,
+              location_id: resolvedRowLocIds[0] || null,
+              location_ids: resolvedRowLocIds,
               name: trimmedName,
               subtitle: rawSubtitleStr || null,
               category_id: resolvedCategoryId,
@@ -890,6 +983,8 @@ function toPublicPreviewRow(r) {
     sequence: r.sequence,
     label_printer: r.label_printer ?? '',
     label_printer_enabled: Boolean(r.label_printer_enabled),
+    locations: r.locations ?? '',
+    location_ids: Array.isArray(r.location_ids) ? r.location_ids : [],
     validation_status: r.validation_status,
     error_message: r.error_message,
     category_not_found: r.category_not_found,
@@ -905,15 +1000,22 @@ async function importValidatedExcelRows({
   rawRows,
   userId = null,
   originTerminalId = null,
+  defaultLocationIds = null,
+  allowedLocationIds = null,
 }) {
-  const validation = await validateExcelRowsForBusiness({ businessId, rawRows });
+  const validation = await validateExcelRowsForBusiness({
+    businessId,
+    rawRows,
+    defaultLocationIds,
+    allowedLocationIds,
+  });
   const validRows = validation.rows.filter((r) => r.validation_status === 'valid' && r.db_payload);
   const failedRows = validation.rows.filter((r) => r.validation_status === 'invalid');
   const skippedRows = validation.rows.filter((r) => r.validation_status === 'skipped');
 
   const insertedIds = [];
   const runtimeStockMovements = [];
-  const runtimeCreatedIds = [];
+  const runtimeCreatedEntries = [];
 
   for (let i = 0; i < validRows.length; i += BATCH_INSERT_SIZE) {
     const chunk = validRows.slice(i, i + BATCH_INSERT_SIZE);
@@ -968,12 +1070,21 @@ async function importValidatedExcelRows({
       for (let idx = 0; idx < chunk.length; idx += 1) {
         const insertedRow = fetchedChunk[idx];
         const pid = insertedRow ? Number(insertedRow.id) : firstId + idx;
-        insertedIds.push(pid);
-        runtimeCreatedIds.push(pid);
         const payload = chunk[idx].db_payload;
+        await syncEntityLocations(
+          conn,
+          'product_locations',
+          'product_id',
+          businessId,
+          pid,
+          payload.location_ids
+        );
+        insertedIds.push(pid);
+        runtimeCreatedEntries.push({ id: pid, locationIds: payload.location_ids });
         if (payload.track_stock === 1 && payload.stock > 0) {
           runtimeStockMovements.push({
             businessId,
+            locationId: payload.location_id,
             productId: pid,
             userId: userId || null,
             stock: payload.stock,
@@ -1015,11 +1126,13 @@ async function importValidatedExcelRows({
             ]
           );
           const pid = Number(singleRes.insertId);
+          await syncEntityLocations(conn, 'product_locations', 'product_id', businessId, pid, p.location_ids);
           insertedIds.push(pid);
-          runtimeCreatedIds.push(pid);
+          runtimeCreatedEntries.push({ id: pid, locationIds: p.location_ids });
           if (p.track_stock === 1 && p.stock > 0) {
             runtimeStockMovements.push({
               businessId,
+              locationId: p.location_id,
               productId: pid,
               userId: userId || null,
               stock: p.stock,
@@ -1071,15 +1184,15 @@ async function importValidatedExcelRows({
     const smChunk = runtimeStockMovements.slice(i, i + BATCH_INSERT_SIZE);
     try {
       const smPlaceholders = smChunk
-        .map(() => "(?, ?, ?, 'Initial', ?, 0, ?, 'Product created via Excel import')")
+        .map(() => "(?, ?, ?, ?, 'Initial', ?, 0, ?, 'Product created via Excel import')")
         .join(', ');
       const smValues = [];
       for (const sm of smChunk) {
-        smValues.push(sm.businessId, sm.productId, sm.userId, sm.stock, sm.stock);
+        smValues.push(sm.businessId, sm.locationId || null, sm.productId, sm.userId, sm.stock, sm.stock);
       }
       await db.execute(
         `INSERT INTO stock_movements
-          (business_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+          (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
          VALUES ${smPlaceholders}`,
         smValues
       );
@@ -1089,12 +1202,14 @@ async function importValidatedExcelRows({
   }
 
   // Record pending terminal synchronization in one batched call
-  if (runtimeCreatedIds.length > 0) {
+  if (runtimeCreatedEntries.length > 0) {
     try {
-      const syncEntities = runtimeCreatedIds.map((pid) => ({
+      const runtimeCreatedIds = runtimeCreatedEntries.map((e) => e.id);
+      const syncEntities = runtimeCreatedEntries.map((e) => ({
         entityType: 'product',
-        entityId: pid,
+        entityId: e.id,
         changeType: 'created',
+        locationIds: e.locationIds,
       }));
       const syncTrack = await markEntitiesUpdatedForAllTerminals(
         syncEntities,

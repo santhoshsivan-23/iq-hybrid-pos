@@ -138,4 +138,8 @@
 
   // Initial load with default dropdown value
   loadQRCode(modeSelect ? modeSelect.value : 'signup');
+
+  window.addEventListener('portal:location-change', function () {
+    loadQRCode(modeSelect ? modeSelect.value : 'signup');
+  });
 })();

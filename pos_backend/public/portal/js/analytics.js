@@ -616,5 +616,15 @@
   // ── Initial Load ──────────────────────────────────────────
   loadOverview();
 
+  window.addEventListener('portal:location-change', function () {
+    if (state.currentTab === 'overview') {
+      loadOverview();
+    } else if (state.currentTab === 'productAnalysis') {
+      loadProductAnalysis();
+    } else if (state.currentTab === 'categoryAnalysis') {
+      loadCategoryAnalysis();
+    }
+  });
+
 })(window);
 

@@ -474,4 +474,8 @@
 
     // Initialize
     loadConfig();
+
+    window.addEventListener('portal:location-change', function () {
+      loadConfig();
+    });
   })();

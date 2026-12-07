@@ -213,9 +213,14 @@ function drawDocumentBanner(doc, meta) {
     .fillColor('#cbd5e1')
     .font('Helvetica')
     .fontSize(9)
-    .text(`Date Range: ${meta.rangeLabel}`, startX + 14, boxY + 46, {
-      width: usableWidth * 0.68,
-    });
+    .text(
+      `Date Range: ${meta.rangeLabel}${meta.locationName ? `  |  Location: ${meta.locationName}` : ''}`,
+      startX + 14,
+      boxY + 46,
+      {
+        width: usableWidth * 0.68,
+      }
+    );
 
   const rightX = startX + usableWidth * 0.56;
   const rightW = usableWidth * 0.44 - 14;

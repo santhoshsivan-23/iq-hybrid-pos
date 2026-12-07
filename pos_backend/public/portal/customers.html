@@ -187,14 +187,56 @@
       <div class="card">
         <div class="card-head">
           <h3>Customer Directory</h3>
-          <div class="search-box">
-            <input type="text" id="search" placeholder="Search customer name or phone…" />
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="add-customer-btn">
+              <span>+</span><span>Add Customer</span>
+            </button>
+            <div class="search-box">
+              <input type="text" id="search" placeholder="Search customer name or phone…" />
+            </div>
           </div>
         </div>
         <div id="table-host"></div>
         <div id="pagination-host"></div>
       </div>
     </main>
+  </div>
+
+  <!-- Add / Edit Customer & Locations Modal -->
+  <div class="modal-backdrop" id="customer-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="customer-modal-title">Add Customer</h3>
+        <button type="button" class="modal-close" id="customer-modal-close">&times;</button>
+      </div>
+      <form id="customer-form">
+        <div class="modal-body">
+          <div class="alert alert-error" id="customer-modal-alert"></div>
+          <div class="field">
+            <label for="cust-name">Customer Name *</label>
+            <input type="text" id="cust-name" placeholder="Full name" maxlength="120" required />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cust-phone">Phone Number *</label>
+              <input type="text" id="cust-phone" placeholder="Mobile number" maxlength="30" required />
+            </div>
+            <div class="field">
+              <label for="cust-status">Status</label>
+              <select id="cust-status">
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+            </div>
+          </div>
+          <div id="customer-location-picker"></div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="customer-modal-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="customer-modal-save">Save Customer</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script src="js/api.js"></script>

@@ -8,6 +8,49 @@ const {
   normalizeQrOrderType,
   saveBusinessQrOrderType,
 } = require('../utils/qrOrderTypeHelper');
+const {
+  extractRawLocationId,
+  buildJunctionLocationFilterSql,
+  resolveWriteLocationIds,
+  hydrateLocationsMap,
+  syncEntityLocations,
+  getDefaultLocationForBusiness,
+} = require('../utils/locationValidator');
+
+async function resolveImageReadLocationId(req, businessId) {
+  if (req?.locationScope === 'single' && req.locationId) return Number(req.locationId);
+  const rawTableId = req?.query?.tableId || req?.query?.table_id || null;
+  if (rawTableId && businessId && !isNaN(parseInt(rawTableId, 10))) {
+    const [tRows] = await db.execute(
+      'SELECT location_id FROM tables WHERE id = ? AND business_id = ? LIMIT 1',
+      [parseInt(rawTableId, 10), businessId]
+    );
+    if (tRows.length > 0 && tRows[0].location_id) return Number(tRows[0].location_id);
+  }
+  if (businessId) {
+    const def = await getDefaultLocationForBusiness(businessId, db);
+    if (def) return Number(def.id);
+  }
+  return null;
+}
+
+async function authorizeSmartOrderImageAccess(imageRow, businessId, req) {
+  if (!imageRow) return false;
+  if (businessId && imageRow.business_id && String(imageRow.business_id).trim() !== String(businessId).trim()) {
+    return false;
+  }
+  if (!req || !req.locationScope) return true;
+  const [locRows] = await db.execute(
+    'SELECT location_id FROM smart_order_image_locations WHERE image_id = ?',
+    [imageRow.id]
+  );
+  if (locRows.length === 0) return true;
+  const imgLocs = locRows.map((r) => Number(r.location_id));
+  if (req.locationScope === 'all') {
+    return Array.isArray(req.locationIds) && imgLocs.some((id) => req.locationIds.includes(id));
+  }
+  return imgLocs.includes(Number(req.locationId));
+}
 
 // Ensure uploads directory exists
 const uploadDir = path.join(__dirname, '../uploads');
@@ -100,7 +143,7 @@ function isValidHexColor(color) {
 /**
  * Formats database row into client-friendly image object
  */
-function formatImageRow(row, req) {
+function formatImageRow(row, req, locs = []) {
   if (!row) return null;
   const protocol = req ? (req.protocol || 'http') : 'http';
   const host = req ? (req.get('host') || 'localhost:5000') : 'localhost:5000';
@@ -112,6 +155,9 @@ function formatImageRow(row, req) {
 
   return {
     id: Number(row.id),
+    location_id: locs[0]?.id || null,
+    location_ids: locs.map((l) => l.id),
+    locations: locs,
     image_type: row.image_type,
     image_url: rawUrl,
     full_url: fullUrl,
@@ -126,7 +172,7 @@ function formatImageRow(row, req) {
 /**
  * Helper to fetch current headline & color config (plus QR order type) from settings table
  */
-async function fetchHeadlineConfig(businessId = null) {
+async function fetchHeadlineConfig(businessId = null, locationId = null) {
   let sql = `SELECT setting_key, setting_value, order_type FROM settings 
      WHERE setting_key IN(
     'smart_order_heading_1',
@@ -140,6 +186,10 @@ async function fetchHeadlineConfig(businessId = null) {
   if (businessId) {
     sql += ' AND business_id = ?';
     params.push(businessId);
+  }
+  if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+    sql += ' AND location_id = ?';
+    params.push(Number(locationId));
   }
 
   const [rows] = await db.query(sql, params);
@@ -181,45 +231,62 @@ async function getDisplayAssets(req, res) {
     const requestedType = type ? normalizeImageType(type) : null;
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
+    const locId = await resolveImageReadLocationId(req, bizId);
+    const imgLocClause = locId
+      ? ' AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id = ?)'
+      : '';
 
-    // 1. Fetch active Landing Image (scoped to business if specified)
+    // 1. Fetch active Landing Image (scoped to business & location if specified)
     const landingSql = bizId
-      ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'landing' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
-         ORDER BY(business_id = ?) DESC, id DESC LIMIT 1`
-      : `SELECT * FROM smart_order_images 
-         WHERE image_type = 'landing' AND is_active = 1 
-         ORDER BY id DESC LIMIT 1`;
-    const landingParams = bizId ? [bizId, bizId] : [];
+      ? `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'landing' AND soi.is_active = 1 AND(soi.business_id = ? OR soi.business_id IS NULL)${imgLocClause}
+         ORDER BY(soi.business_id = ?) DESC, soi.id DESC LIMIT 1`
+      : `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'landing' AND soi.is_active = 1${imgLocClause}
+         ORDER BY soi.id DESC LIMIT 1`;
+    const landingParams = bizId
+      ? [...(locId ? [bizId, locId] : [bizId]), bizId]
+      : (locId ? [locId] : []);
     const [landingRows] = await db.query(landingSql, landingParams);
-    const landingImage = landingRows.length > 0 ? formatImageRow(landingRows[0], req) : null;
 
-    // 2. Fetch active Logo (scoped to business if specified)
+    // 2. Fetch active Logo (scoped to business & location if specified)
     const logoSql = bizId
-      ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'logo' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
-         ORDER BY(business_id = ?) DESC, id DESC LIMIT 1`
-      : `SELECT * FROM smart_order_images 
-         WHERE image_type = 'logo' AND is_active = 1 
-         ORDER BY id DESC LIMIT 1`;
-    const logoParams = bizId ? [bizId, bizId] : [];
+      ? `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'logo' AND soi.is_active = 1 AND(soi.business_id = ? OR soi.business_id IS NULL)${imgLocClause}
+         ORDER BY(soi.business_id = ?) DESC, soi.id DESC LIMIT 1`
+      : `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'logo' AND soi.is_active = 1${imgLocClause}
+         ORDER BY soi.id DESC LIMIT 1`;
+    const logoParams = bizId
+      ? [...(locId ? [bizId, locId] : [bizId]), bizId]
+      : (locId ? [locId] : []);
     const [logoRows] = await db.query(logoSql, logoParams);
-    const logo = logoRows.length > 0 ? formatImageRow(logoRows[0], req) : null;
 
-    // 3. Fetch active Banner Images (scoped to business if specified)
+    // 3. Fetch active Banner Images (scoped to business & location if specified)
     const bannerSql = bizId
-      ? `SELECT * FROM smart_order_images 
-         WHERE image_type = 'banner' AND is_active = 1 AND(business_id = ? OR business_id IS NULL)
-         ORDER BY(business_id = ?) DESC, display_order ASC, id DESC`
-      : `SELECT * FROM smart_order_images 
-         WHERE image_type = 'banner' AND is_active = 1 
-         ORDER BY display_order ASC, id DESC`;
-    const bannerParams = bizId ? [bizId, bizId] : [];
+      ? `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'banner' AND soi.is_active = 1 AND(soi.business_id = ? OR soi.business_id IS NULL)${imgLocClause}
+         ORDER BY(soi.business_id = ?) DESC, soi.display_order ASC, soi.id DESC`
+      : `SELECT soi.* FROM smart_order_images soi
+         WHERE soi.image_type = 'banner' AND soi.is_active = 1${imgLocClause}
+         ORDER BY soi.display_order ASC, soi.id DESC`;
+    const bannerParams = bizId
+      ? [...(locId ? [bizId, locId] : [bizId]), bizId]
+      : (locId ? [locId] : []);
     const [bannerRows] = await db.query(bannerSql, bannerParams);
-    const bannerImages = bannerRows.map((r) => formatImageRow(r, req));
+
+    const allAssetIds = [
+      ...landingRows.map((r) => r.id),
+      ...logoRows.map((r) => r.id),
+      ...bannerRows.map((r) => r.id),
+    ];
+    const assetLocMap = await hydrateLocationsMap('smart_order_image_locations', 'image_id', allAssetIds, db);
+    const landingImage = landingRows.length > 0 ? formatImageRow(landingRows[0], req, assetLocMap.get(Number(landingRows[0].id)) || []) : null;
+    const logo = logoRows.length > 0 ? formatImageRow(logoRows[0], req, assetLocMap.get(Number(logoRows[0].id)) || []) : null;
+    const bannerImages = bannerRows.map((r) => formatImageRow(r, req, assetLocMap.get(Number(r.id)) || []));
 
     // 4. Fetch Headline & Color configuration
-    const config = await fetchHeadlineConfig(bizId);
+    const config = await fetchHeadlineConfig(bizId, locId);
 
     // If caller filtered by a specific type (e.g. ?type=banner or ?type=landing)
     let images = [];
@@ -240,6 +307,7 @@ async function getDisplayAssets(req, res) {
     return res.status(200).json({
       success: true,
       business_id: bizId,
+      location_id: locId,
       landing_image: landingImage,
       logo,
       banner_images: bannerImages,
@@ -267,28 +335,31 @@ async function getAllImages(req, res) {
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
 
-    let sql = 'SELECT * FROM smart_order_images WHERE 1=1';
-    const params = [];
+    const locFilter = buildJunctionLocationFilterSql('smart_order_image_locations', 'image_id', 'soi', req);
+
+    let sql = `SELECT soi.* FROM smart_order_images soi WHERE ${locFilter.clause}`;
+    const params = [...locFilter.params];
 
     if (bizId) {
-      sql += ' AND (business_id = ? OR business_id IS NULL)';
+      sql += ' AND (soi.business_id = ? OR soi.business_id IS NULL)';
       params.push(bizId);
     }
 
     if (requestedType) {
-      sql += ' AND image_type = ?';
+      sql += ' AND soi.image_type = ?';
       params.push(requestedType);
     }
 
-    sql += ' ORDER BY image_type ASC, display_order ASC, id DESC';
+    sql += ' ORDER BY soi.image_type ASC, soi.display_order ASC, soi.id DESC';
 
     const [rows] = await db.query(sql, params);
+    const locMap = await hydrateLocationsMap('smart_order_image_locations', 'image_id', rows.map((r) => r.id), db);
 
     return res.status(200).json({
       success: true,
       business_id: bizId,
       count: rows.length,
-      images: rows.map((r) => formatImageRow(r, req)),
+      images: rows.map((r) => formatImageRow(r, req, locMap.get(Number(r.id)) || [])),
     });
   } catch (error) {
     console.error('getAllImages error:', error);
@@ -341,27 +412,55 @@ async function uploadImage(req, res) {
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
 
-    // Apply single-active exclusivity rules (scoped to business if specified)
+    const locCheck = await resolveWriteLocationIds(req, { multi: true });
+    if (!locCheck.valid) {
+      const filePath = path.join(uploadDir, req.file.filename);
+      if (fs.existsSync(filePath)) {
+        try { fs.unlinkSync(filePath); } catch (e) {}
+      }
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const writeLocationIds = locCheck.locationIds;
+    const locPlaceholders = writeLocationIds.map(() => '?').join(', ');
+
+    // Apply single-active exclusivity rules (scoped to business & selected locations)
     if (normType === 'landing') {
       if (bizId) {
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing' AND business_id = ?",
-          [bizId]
+          `UPDATE smart_order_images soi
+              SET soi.is_active = 0
+            WHERE soi.image_type = 'landing' AND soi.business_id = ?
+              AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id IN (${locPlaceholders}))`,
+          [bizId, ...writeLocationIds]
         );
       } else {
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing'"
+          `UPDATE smart_order_images soi
+              SET soi.is_active = 0
+            WHERE soi.image_type = 'landing'
+              AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id IN (${locPlaceholders}))`,
+          writeLocationIds
         );
       }
     } else if (normType === 'logo') {
       if (bizId) {
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo' AND business_id = ?",
-          [bizId]
+          `UPDATE smart_order_images soi
+              SET soi.is_active = 0
+            WHERE soi.image_type = 'logo' AND soi.business_id = ?
+              AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id IN (${locPlaceholders}))`,
+          [bizId, ...writeLocationIds]
         );
       } else {
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo'"
+          `UPDATE smart_order_images soi
+              SET soi.is_active = 0
+            WHERE soi.image_type = 'logo'
+              AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id IN (${locPlaceholders}))`,
+          writeLocationIds
         );
       }
     }
@@ -372,16 +471,18 @@ async function uploadImage(req, res) {
   VALUES(?, ?, ?, ?, 1, ?)`,
       [bizId, normType, relativeUrl, title, displayOrder]
     );
+    await syncEntityLocations(db, 'smart_order_image_locations', 'image_id', bizId, result.insertId, writeLocationIds);
 
     const [newRows] = await db.query(
       'SELECT * FROM smart_order_images WHERE id = ?',
       [result.insertId]
     );
+    const locMap = await hydrateLocationsMap('smart_order_image_locations', 'image_id', [result.insertId], db);
 
     return res.status(201).json({
       success: true,
       message: `${ normType.charAt(0).toUpperCase() + normType.slice(1) } image uploaded successfully.`,
-      image: formatImageRow(newRows[0], req),
+      image: formatImageRow(newRows[0], req, locMap.get(Number(result.insertId)) || []),
     });
   } catch (error) {
     console.error('uploadImage error:', error);
@@ -411,6 +512,8 @@ async function toggleImageStatus(req, res) {
       });
     }
 
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
     const [rows] = await db.query(
       'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
       [id]
@@ -424,6 +527,12 @@ async function toggleImageStatus(req, res) {
     }
 
     const current = rows[0];
+    if (!(await authorizeSmartOrderImageAccess(current, bizId, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to modify this image for the selected location.',
+      });
+    }
     let newStatus;
     if (req.body && req.body.is_active !== undefined) {
       newStatus = Boolean(req.body.is_active);
@@ -431,17 +540,23 @@ async function toggleImageStatus(req, res) {
       newStatus = !Boolean(current.is_active);
     }
 
-    // If activating, enforce single-active rule for landing and logo
-    if (newStatus) {
-      if (current.image_type === 'landing') {
+    // If activating, enforce single-active rule for landing and logo within this image's locations
+    if (newStatus && (current.image_type === 'landing' || current.image_type === 'logo')) {
+      const [curLocRows] = await db.query('SELECT location_id FROM smart_order_image_locations WHERE image_id = ?', [id]);
+      const curLocIds = curLocRows.map((r) => Number(r.location_id));
+      if (curLocIds.length > 0) {
+        const lph = curLocIds.map(() => '?').join(', ');
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing' AND id != ?",
-          [id]
+          `UPDATE smart_order_images soi
+              SET soi.is_active = 0
+            WHERE soi.image_type = ? AND soi.id != ?
+              AND EXISTS (SELECT 1 FROM smart_order_image_locations soil WHERE soil.image_id = soi.id AND soil.location_id IN (${lph}))`,
+          [current.image_type, id, ...curLocIds]
         );
-      } else if (current.image_type === 'logo') {
+      } else {
         await db.query(
-          "UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'logo' AND id != ?",
-          [id]
+          'UPDATE smart_order_images SET is_active = 0 WHERE image_type = ? AND business_id = ? AND id != ?',
+          [current.image_type, current.business_id, id]
         );
       }
     }
@@ -455,11 +570,12 @@ async function toggleImageStatus(req, res) {
       'SELECT * FROM smart_order_images WHERE id = ?',
       [id]
     );
+    const locMap = await hydrateLocationsMap('smart_order_image_locations', 'image_id', [id], db);
 
     return res.status(200).json({
       success: true,
       message: `Image ${ newStatus ? 'activated' : 'deactivated' } successfully.`,
-      image: formatImageRow(updatedRows[0], req),
+      image: formatImageRow(updatedRows[0], req, locMap.get(id) || []),
     });
   } catch (error) {
     console.error('toggleImageStatus error:', error);
@@ -484,6 +600,8 @@ async function updateImageDetails(req, res) {
       });
     }
 
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
     const [rows] = await db.query(
       'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
       [id]
@@ -497,6 +615,25 @@ async function updateImageDetails(req, res) {
     }
 
     const current = rows[0];
+    if (!(await authorizeSmartOrderImageAccess(current, bizId, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to edit this image for the selected location.',
+      });
+    }
+
+    let nextLocationIds = null;
+    if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({
+          success: false,
+          message: locCheck.message,
+        });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
+
     const title = req.body.title !== undefined ? String(req.body.title).trim() : current.title;
     const displayOrder =
       req.body.display_order !== undefined
@@ -507,16 +644,20 @@ async function updateImageDetails(req, res) {
       'UPDATE smart_order_images SET title = ?, display_order = ? WHERE id = ?',
       [title, displayOrder, id]
     );
+    if (nextLocationIds) {
+      await syncEntityLocations(db, 'smart_order_image_locations', 'image_id', current.business_id || bizId, id, nextLocationIds);
+    }
 
     const [updatedRows] = await db.query(
       'SELECT * FROM smart_order_images WHERE id = ?',
       [id]
     );
+    const locMap = await hydrateLocationsMap('smart_order_image_locations', 'image_id', [id], db);
 
     return res.status(200).json({
       success: true,
       message: 'Image updated successfully.',
-      image: formatImageRow(updatedRows[0], req),
+      image: formatImageRow(updatedRows[0], req, locMap.get(id) || []),
     });
   } catch (error) {
     console.error('updateImageDetails error:', error);
@@ -541,6 +682,8 @@ async function deleteImage(req, res) {
       });
     }
 
+    const rawBiz = resolveBusinessIdFromReq(req);
+    const bizId = rawBiz ? String(rawBiz).trim() : null;
     const [rows] = await db.query(
       'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
       [id]
@@ -554,8 +697,15 @@ async function deleteImage(req, res) {
     }
 
     const image = rows[0];
+    if (!(await authorizeSmartOrderImageAccess(image, bizId, req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to delete this image for the selected location.',
+      });
+    }
 
-    // Delete record from database
+    // Delete junction rows and record from database
+    await db.query('DELETE FROM smart_order_image_locations WHERE image_id = ?', [id]);
     await db.query('DELETE FROM smart_order_images WHERE id = ?', [id]);
 
     // Remove file from disk if stored locally in /uploads
@@ -592,9 +742,11 @@ async function getConfig(req, res) {
   try {
     const rawBiz = req.businessId || resolveBusinessIdFromReq(req);
     const businessId = rawBiz ? String(rawBiz).trim() : null;
-    const config = await fetchHeadlineConfig(businessId);
+    const locId = await resolveImageReadLocationId(req, businessId);
+    const config = await fetchHeadlineConfig(businessId, locId);
     return res.status(200).json({
       success: true,
+      location_id: locId,
       config,
     });
   } catch (error) {
@@ -621,6 +773,15 @@ async function saveConfig(req, res) {
       });
     }
     const businessId = String(rawBiz).trim();
+    const locCheck = await resolveWriteLocationIds(req, { multi: false, requireActive: false });
+    if (!locCheck.valid) {
+      return res.status(locCheck.statusCode || 400).json({
+        success: false,
+        message: locCheck.message,
+      });
+    }
+    const targetLocationId = locCheck.locationIds[0];
+
     const body = req.body.config || req.body;
     const { heading_1, color_1, heading_2, color_2, product_layout, order_type, qr_order_type } = body;
 
@@ -655,24 +816,25 @@ async function saveConfig(req, res) {
 
     for (const u of updates) {
       await db.execute(
-        `INSERT INTO settings(business_id, setting_key, setting_value)
-  VALUES(?, ?, ?)
+        `INSERT INTO settings(business_id, location_id, setting_key, setting_value)
+  VALUES(?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE setting_value = ? `,
-        [businessId, u.key, u.val, u.val]
+        [businessId, targetLocationId, u.key, u.val, u.val]
       );
     }
 
     const rawOrderType = order_type !== undefined ? order_type : qr_order_type;
     if (rawOrderType !== undefined) {
-      await saveBusinessQrOrderType(businessId, rawOrderType);
+      await saveBusinessQrOrderType(businessId, rawOrderType, targetLocationId);
     }
 
-    const currentConfig = await fetchHeadlineConfig(businessId);
+    const currentConfig = await fetchHeadlineConfig(businessId, targetLocationId);
 
     return res.status(200).json({
       success: true,
       message: 'Configuration saved successfully.',
       business_id: businessId,
+      location_id: targetLocationId,
       order_type: currentConfig.order_type,
       config: currentConfig,
     });

@@ -107,8 +107,11 @@
         '<th class="actions-col">Actions</th>' +
       '</tr></thead><tbody>' +
       modifiers.map(function (mod) {
+        var locMeta = (mod.locations || mod.location_ids)
+          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(mod, 2) + '</div>'
+          : '';
         return '<tr>' +
-          '<td><div class="cell-strong">' + escapeHtml(mod.name) + '</div></td>' +
+          '<td><div class="cell-strong">' + escapeHtml(mod.name) + '</div>' + locMeta + '</td>' +
           '<td><span class="mod-chip price-chip">+' + escapeHtml(formatMoney(mod.price)) + '</span></td>' +
           '<td>' + (Number(mod.modifier_set_count) || 0) + ' set(s)</td>' +
           '<td>' + statusBadge(mod.status) + '</td>' +
@@ -156,6 +159,8 @@
     alertBox.className = 'alert alert-error';
   }
 
+  var modLocPicker = null;
+
   function openModal(mod) {
     editingId = mod ? mod.id : null;
     document.getElementById('modal-title').textContent = mod ? 'Edit Modifier' : 'Add Modifier';
@@ -164,6 +169,12 @@
     document.getElementById('mod_price').value = mod ? (Number(mod.price || 0).toFixed(2)) : '0.00';
     document.getElementById('mod_status').value = mod && mod.status === 'Inactive' ? 'Inactive' : 'Active';
     clearAlert();
+    modLocPicker = Portal.LocationPicker.mount('modifier-location-picker', {
+      mode: 'multi',
+      includeInactive: Boolean(mod),
+      selectedIds: mod ? (mod.location_ids || (mod.location_id ? [mod.location_id] : [])) : undefined,
+      label: 'Visible in Locations *',
+    });
     Portal.openModal('modifier-modal');
     document.getElementById('mod_name').focus();
   }
@@ -190,6 +201,11 @@
       showAlert('Modifier Price must be a valid non-negative number.');
       return;
     }
+    var locErr = modLocPicker ? modLocPicker.validate() : null;
+    if (locErr) {
+      showAlert(locErr);
+      return;
+    }
 
     var saveBtn = document.getElementById('modal-save');
     saveBtn.disabled = true;
@@ -199,6 +215,7 @@
       name: cleanName,
       price: Number(numericPrice.toFixed(2)),
       status: statusVal,
+      location_ids: modLocPicker ? modLocPicker.getSelectedIds() : undefined,
     };
 
     var req = editingId
@@ -281,4 +298,9 @@
   });
 
   load();
+
+  window.addEventListener('portal:location-change', function () {
+    state.page = 1;
+    load();
+  });
 })();

@@ -32,6 +32,7 @@ function attachUser(req, res, next) {
       business_id: payload.business_id ? String(payload.business_id).trim() : null,
       username: payload.username ?? null,
       role: payload.role ?? null,
+      location_id: payload.location_id ?? null,
     };
   } catch (error) {
     // An expired token is treated exactly like no token: the request proceeds

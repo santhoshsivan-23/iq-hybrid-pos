@@ -51,13 +51,26 @@ function buildDynamicTableQrUrl(baseUrl, tableId, businessId, token) {
  * Generates and stores a new unique Dynamic QR token for a Dine-In table.
  * Associates the token with `businessId`, `tableId`, and any active order on that table.
  */
-async function createDynamicQrToken({ businessId, tableId, orderId = null, runner = db }) {
+async function createDynamicQrToken({ businessId, tableId, orderId = null, locationId = null, runner = db }) {
   await ensureDynamicQrTable();
 
   const cleanBizId = String(businessId || '').trim();
   const parsedTableId = parseInt(tableId, 10);
   if (!cleanBizId || !Number.isFinite(parsedTableId) || parsedTableId <= 0) {
     throw new Error('Valid businessId and tableId are required to create a dynamic QR token.');
+  }
+
+  let resolvedLocId = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
+  if (!resolvedLocId) {
+    const [tblRows] = await runner.execute(
+      'SELECT location_id FROM tables WHERE id = ? LIMIT 1',
+      [parsedTableId]
+    );
+    if (tblRows.length > 0 && tblRows[0].location_id) {
+      resolvedLocId = Number(tblRows[0].location_id);
+    }
   }
 
   let resolvedOrderId = null;
@@ -94,15 +107,16 @@ async function createDynamicQrToken({ businessId, tableId, orderId = null, runne
   const token = crypto.randomBytes(24).toString('base64url');
 
   const [result] = await runner.execute(
-    `INSERT INTO dynamic_qr_tokens (token, business_id, table_id, order_id, status)
-     VALUES (?, ?, ?, ?, 'Active')`,
-    [token, cleanBizId, parsedTableId, resolvedOrderId]
+    `INSERT INTO dynamic_qr_tokens (token, business_id, location_id, table_id, order_id, status)
+     VALUES (?, ?, ?, ?, ?, 'Active')`,
+    [token, cleanBizId, resolvedLocId, parsedTableId, resolvedOrderId]
   );
 
   return {
     id: result.insertId,
     token,
     business_id: cleanBizId,
+    location_id: resolvedLocId,
     table_id: parsedTableId,
     order_id: resolvedOrderId,
     status: 'Active',
@@ -212,7 +226,7 @@ async function validateDynamicQrToken({ token, businessId = null, tableId = null
 
   // Verify table exists for this business
   const [tableRows] = await runner.execute(
-    `SELECT t.id, t.table_name, t.status, t.floor_id, t.business_id, f.name AS floor_name
+    `SELECT t.id, t.table_name, t.status, t.floor_id, t.business_id, t.location_id, f.name AS floor_name
        FROM tables t
        LEFT JOIN floors f ON t.floor_id = f.id
       WHERE t.id = ? AND t.business_id = ?
