@@ -1,35 +1,29 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
 import '../utils/sales_commission_helpers.dart';
 import 'app_dropdown.dart';
 import 'date_range_picker_popup.dart';
 
-/// Design tokens matching the Sales Commission Group and Staff Details designs.
+/// Shared palette and Printer-Settings-consistent typography helpers for
+/// both Sales Commission and Staff Sales Commission screens.
 abstract final class SalesCommissionColors {
-  static const Color pageBg = Color(0xFFFFFFFF);
-  static const Color textPrimary = Color(0xFF172033);
-  static const Color textNavy = Color(0xFF101B3C);
-  static const Color textMuted = Color(0xFF64748B);
-  static const Color border = Color(0xFFE2E8F0);
-  static const Color borderCool = Color(0xFFDCE3ED);
-  static const Color rowDivider = Color(0xFFE9EDF2);
+  static const Color pageBg = AppConstants.posBackground;
+  static const Color cardBg = Colors.white;
+  static const Color textPrimary = AppConstants.posTextDark;
+  static const Color textMuted = AppConstants.posTextMedium;
+  static const Color textLight = AppConstants.posTextLight;
+  static const Color border = AppConstants.posBorderMedium;
+  static const Color rowDivider = Color(0xFFF1F5F9);
   static const Color cellBorder = Color(0xFFE5E7EB);
 
-  static const Color greenPrimary = Color(0xFF16A34A);
-  static const Color greenValue = Color(0xFF159447);
-  static const Color greenDarkText = Color(0xFF15803D);
-  static const Color greenDeepText = Color(0xFF166534);
-  static const Color greenBar = Color(0xFF4ADE80);
-  static const Color greenBorder = Color(0xFF86EFAC);
-  static const Color greenLightDot = Color(0xFFA7F3BD);
-  static const Color greenSoftBg = Color(0xFFE8F9ED);
-  static const Color greenMintBg = Color(0xFFECFDF1);
-  static const Color greenMintBorder = Color(0xFFD1FAD9);
-  static const Color greenCircleBg = Color(0xFFDCFCE7);
-  static const Color greenAvatarBg = Color(0xFFE5F9EB);
-  static const Color greenButtonBg = Color(0xFFF0FDF4);
-  static const Color greenCardBorder = Color(0xFFBBF7D0);
+  static const Color greenPrimary = AppConstants.posGreen;
+  static const Color greenDark = AppConstants.posGreenDark;
+  static const Color greenSoftBg = AppConstants.posGreenLight;
+  static const Color greenBorder = AppConstants.posGreenBorder;
+  static const Color greenLightDot = Color(0xFF86EFAC);
 
-  // Colored summary card accents
+  // Colored KPI accents for the Specific Staff summary cards
   static const Color blueBg = Color(0xFFEFF6FF);
   static const Color blueBorder = Color(0xFFBFDBFE);
   static const Color blueText = Color(0xFF1D4ED8);
@@ -41,9 +35,12 @@ abstract final class SalesCommissionColors {
   static const Color purpleBg = Color(0xFFFAF0FF);
   static const Color purpleBorder = Color(0xFFE9C5FF);
   static const Color purpleText = Color(0xFF9333EA);
+
+  static const Color greenCardBg = Color(0xFFEDF8EF);
 }
 
-/// Opens [CompactDateRangePickerPopup] and returns the picked [DateTimeRange].
+/// Opens the app's existing [CompactDateRangePickerPopup] and returns the
+/// selected [DateTimeRange], or null if dismissed.
 Future<DateTimeRange?> showCommissionDateRangeDialog(
   BuildContext context, {
   required DateTimeRange? currentRange,
@@ -64,119 +61,157 @@ Future<DateTimeRange?> showCommissionDateRangeDialog(
       child: CompactDateRangePickerPopup(
         initialStartDate: initialStart,
         initialEndDate: initialEnd,
+        singleDateOnly: false,
       ),
     ),
   );
 }
 
-/// Shared date preset selector + Apply / Refresh action group.
+/// Reuses the app's existing Quick-Range Dropdown + Date-Range Trigger UI
+/// pattern from Reports / Cash Shifts / Sales History, restricted strictly to:
+/// Today, Yesterday, Last 7 Days, and Custom Date.
 class SalesCommissionFilterControls extends StatelessWidget {
   const SalesCommissionFilterControls({
     super.key,
     required this.selectedFilter,
     required this.customRange,
-    required this.onFilterSelected,
-    required this.onApply,
+    required this.onFilterChanged,
+    required this.onOpenCustomDatePicker,
     required this.onRefresh,
     this.isLoading = false,
-    this.dropdownWidth = 265,
-    this.showApplyButton = true,
     this.showRefreshButton = true,
   });
 
   final CommissionDateFilter selectedFilter;
   final DateTimeRange? customRange;
-  final ValueChanged<CommissionDateFilter> onFilterSelected;
-  final VoidCallback onApply;
+  final ValueChanged<CommissionDateFilter> onFilterChanged;
+  final VoidCallback onOpenCustomDatePicker;
   final VoidCallback onRefresh;
   final bool isLoading;
-  final double dropdownWidth;
-  final bool showApplyButton;
   final bool showRefreshButton;
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final triggerLabel = formatCommissionDateTriggerLabel(
+      selectedFilter,
+      customRange: customRange,
+    );
+    final isCustomActive = selectedFilter == CommissionDateFilter.customDate;
+
     return Wrap(
-      spacing: 12,
+      spacing: 10,
       runSpacing: 10,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         AppDropdown<CommissionDateFilter>(
+          key: const ValueKey('commission_date_filter_dropdown'),
           value: selectedFilter,
-          hint: 'Select Date Range',
-          icon: Icons.calendar_today_outlined,
-          width: dropdownWidth,
-          height: 48,
+          hint: 'Select Range',
+          icon: Icons.today_rounded,
+          width: 170,
+          height: 44,
+          maxVisibleItems: CommissionDateFilter.values.length,
           items: CommissionDateFilter.values
               .map(
-                (filter) => AppDropdownItem<CommissionDateFilter>(
-                  value: filter,
-                  label: formatCommissionDropdownOptionLabel(
-                    filter,
-                    now: now,
-                    customRange: customRange,
-                  ),
+                (f) => AppDropdownItem<CommissionDateFilter>(
+                  value: f,
+                  label: f.label,
                 ),
               )
               .toList(growable: false),
-          onChanged: onFilterSelected,
+          onChanged: onFilterChanged,
         ),
-        if (showApplyButton)
-          ElevatedButton.icon(
-            onPressed: isLoading ? null : onApply,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: SalesCommissionColors.greenPrimary,
-              foregroundColor: Colors.white,
-              disabledBackgroundColor:
-                  SalesCommissionColors.greenPrimary.withValues(alpha: 0.6),
-              disabledForegroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-              minimumSize: const Size(0, 48),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(
-                  color: SalesCommissionColors.greenPrimary,
+        MouseRegion(
+          cursor:
+              isLoading ? SystemMouseCursors.basic : SystemMouseCursors.click,
+          child: GestureDetector(
+            key: const ValueKey('commission_date_range_trigger'),
+            onTap: isLoading ? null : onOpenCustomDatePicker,
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              decoration: BoxDecoration(
+                color: isCustomActive
+                    ? AppConstants.posGreenLight
+                    : AppConstants.posSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isCustomActive
+                      ? AppConstants.posGreen
+                      : AppConstants.posGreenBorder,
+                  width: isCustomActive ? 1.4 : 1.0,
                 ),
               ),
-              textStyle: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.date_range_rounded,
+                    size: 17,
+                    color: AppConstants.posGreenDark,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    triggerLabel,
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppConstants.posTextDark,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: AppConstants.posGreenDark,
+                  ),
+                ],
               ),
             ),
-            icon: const Icon(Icons.check_rounded, size: 18),
-            label: const Text('Apply'),
           ),
+        ),
         if (showRefreshButton)
-          SalesCommissionSecondaryButton(
-            label: 'Refresh',
-            icon: Icons.refresh_rounded,
-            onPressed: isLoading ? null : onRefresh,
-            height: 48,
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-            borderRadius: 14,
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
+          SizedBox(
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: isLoading ? null : onRefresh,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: Text(
+                'Refresh',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.posGreenDark,
+                backgroundColor: AppConstants.posGreenLight,
+                side: const BorderSide(color: AppConstants.posGreenBorder),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
           ),
       ],
     );
   }
 }
 
-/// Outlined soft-green button matching `.refresh-btn`, `.sales-commission-view-btn`,
-/// and `.view-btn`.
+/// Outlined soft-green button styled consistently with Printer Settings row actions.
 class SalesCommissionSecondaryButton extends StatelessWidget {
   const SalesCommissionSecondaryButton({
     super.key,
     required this.label,
     required this.icon,
     required this.onPressed,
-    this.borderColor = SalesCommissionColors.greenBorder,
-    this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
-    this.borderRadius = 12,
-    this.fontSize = 14,
-    this.fontWeight = FontWeight.w600,
+    this.borderColor = AppConstants.posGreenBorder,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    this.borderRadius = 8,
+    this.fontSize = 12.5,
+    this.fontWeight = FontWeight.w700,
     this.height,
   });
 
@@ -195,8 +230,8 @@ class SalesCommissionSecondaryButton extends StatelessWidget {
     return OutlinedButton.icon(
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
-        backgroundColor: SalesCommissionColors.greenButtonBg,
-        foregroundColor: SalesCommissionColors.greenDarkText,
+        backgroundColor: AppConstants.posGreenLight,
+        foregroundColor: AppConstants.posGreenDark,
         elevation: 0,
         padding: padding,
         minimumSize: height != null ? Size(0, height!) : Size.zero,
@@ -205,7 +240,7 @@ class SalesCommissionSecondaryButton extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(borderRadius),
         ),
-        textStyle: TextStyle(
+        textStyle: GoogleFonts.inter(
           fontSize: fontSize,
           fontWeight: fontWeight,
         ),
@@ -216,20 +251,16 @@ class SalesCommissionSecondaryButton extends StatelessWidget {
   }
 }
 
-/// Green pill role badge used on both Sales Commission screens.
+/// Compact pill role badge sized consistently with Printer Settings status chips.
 class SalesCommissionRoleBadge extends StatelessWidget {
   const SalesCommissionRoleBadge({
     super.key,
     required this.role,
     this.showBorder = false,
-    this.fontSize = 14,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
   });
 
   final String role;
   final bool showBorder;
-  final double fontSize;
-  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
@@ -238,29 +269,28 @@ class SalesCommissionRoleBadge extends StatelessWidget {
         ? 'Staff'
         : '${trimmed[0].toUpperCase()}${trimmed.substring(1)}';
     return Container(
-      constraints: const BoxConstraints(minWidth: 90),
-      padding: padding,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: SalesCommissionColors.greenSoftBg,
-        borderRadius: BorderRadius.circular(25),
+        color: AppConstants.posGreenLight,
+        borderRadius: BorderRadius.circular(20),
         border: showBorder
-            ? Border.all(color: SalesCommissionColors.greenBorder)
+            ? Border.all(color: AppConstants.posGreenBorder)
             : null,
       ),
       child: Text(
         label,
         textAlign: TextAlign.center,
-        style: TextStyle(
-          color: SalesCommissionColors.greenDarkText,
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
+        style: GoogleFonts.inter(
+          color: AppConstants.posGreenDark,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
   }
 }
 
-/// Two-dot chart legend row (`Commission Amount` + `Commission %`).
+/// Two-dot chart legend row.
 class SalesCommissionChartLegend extends StatelessWidget {
   const SalesCommissionChartLegend({
     super.key,
@@ -274,11 +304,11 @@ class SalesCommissionChartLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Wrap(
-      spacing: 18,
+      spacing: 14,
       runSpacing: 6,
       children: [
         _LegendDotItem(
-          color: SalesCommissionColors.greenPrimary,
+          color: AppConstants.posGreen,
           label: primaryLabel,
         ),
         _LegendDotItem(
@@ -302,17 +332,17 @@ class _LegendDotItem extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 12,
-          height: 12,
+          width: 10,
+          height: 10,
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
-        const SizedBox(width: 7),
+        const SizedBox(width: 6),
         Text(
           label,
-          style: const TextStyle(
-            fontSize: 12,
+          style: GoogleFonts.inter(
+            fontSize: 11.5,
             fontWeight: FontWeight.w500,
-            color: SalesCommissionColors.textPrimary,
+            color: AppConstants.posTextDark,
           ),
         ),
       ],
@@ -320,7 +350,7 @@ class _LegendDotItem extends StatelessWidget {
   }
 }
 
-/// Inline retryable error banner for Sales Commission screens.
+/// Inline retryable error banner.
 class SalesCommissionErrorBanner extends StatelessWidget {
   const SalesCommissionErrorBanner({
     super.key,
@@ -335,10 +365,10 @@ class SalesCommissionErrorBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: const Color(0xFFFEF2F2),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFFFECACA)),
       ),
       child: Row(
@@ -346,25 +376,28 @@ class SalesCommissionErrorBanner extends StatelessWidget {
           const Icon(
             Icons.error_outline_rounded,
             color: Color(0xFFDC2626),
-            size: 20,
+            size: 18,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
-                color: Color(0xFF991B1B),
-                fontSize: 13.5,
+              style: GoogleFonts.inter(
+                color: const Color(0xFF991B1B),
+                fontSize: 12.5,
                 fontWeight: FontWeight.w500,
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           TextButton(
             onPressed: onRetry,
-            child: const Text(
+            child: Text(
               'Retry',
-              style: TextStyle(fontWeight: FontWeight.w700),
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

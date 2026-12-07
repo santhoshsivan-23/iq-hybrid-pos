@@ -13,7 +13,10 @@ import 'package:flutter_frontend/services/sales_commission_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
 import 'package:flutter_frontend/utils/sales_commission_helpers.dart';
 import 'package:flutter_frontend/widgets/app_header.dart';
+import 'package:flutter_frontend/widgets/date_range_picker_popup.dart';
 import 'package:flutter_frontend/widgets/sales_commission_chart.dart';
+import 'package:flutter_frontend/widgets/sidebar_widget.dart';
+import 'package:flutter_frontend/widgets/staff_commission_pie_chart.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,7 +43,14 @@ void main() {
   });
 
   group('Sales Commission Helpers', () {
-    test('dateRangeForCommissionFilter computes exact preset bounds', () {
+    test('CommissionDateFilter exposes only Today, Yesterday, Last 7 Days, Custom Date', () {
+      expect(
+        CommissionDateFilter.values.map((f) => f.label).toList(),
+        ['Today', 'Yesterday', 'Last 7 Days', 'Custom Date'],
+      );
+    });
+
+    test('dateRangeForCommissionFilter computes exact bounds for all 4 options', () {
       final anchor = DateTime(2026, 12, 6, 15, 30);
 
       final todayRange = dateRangeForCommissionFilter(
@@ -50,6 +60,13 @@ void main() {
       expect(todayRange.startDate, DateTime(2026, 12, 6, 0, 0, 0));
       expect(todayRange.endDate, DateTime(2026, 12, 6, 23, 59, 59));
 
+      final yesterdayRange = dateRangeForCommissionFilter(
+        CommissionDateFilter.yesterday,
+        now: anchor,
+      );
+      expect(yesterdayRange.startDate, DateTime(2026, 12, 5, 0, 0, 0));
+      expect(yesterdayRange.endDate, DateTime(2026, 12, 5, 23, 59, 59));
+
       final last7 = dateRangeForCommissionFilter(
         CommissionDateFilter.last7Days,
         now: anchor,
@@ -57,18 +74,60 @@ void main() {
       expect(last7.startDate, DateTime(2026, 11, 30, 0, 0, 0));
       expect(last7.endDate, DateTime(2026, 12, 6, 23, 59, 59));
 
-      final thisMonth = dateRangeForCommissionFilter(
-        CommissionDateFilter.thisMonth,
+      final custom = dateRangeForCommissionFilter(
+        CommissionDateFilter.customDate,
         now: anchor,
+        customRange: DateTimeRange(
+          start: DateTime(2026, 12, 1),
+          end: DateTime(2026, 12, 4),
+        ),
       );
-      expect(thisMonth.startDate, DateTime(2026, 12, 1, 0, 0, 0));
+      expect(custom.startDate, DateTime(2026, 12, 1, 0, 0, 0));
+      expect(custom.endDate, DateTime(2026, 12, 4, 23, 59, 59));
+    });
 
-      final allTime = dateRangeForCommissionFilter(
-        CommissionDateFilter.allTime,
-        now: anchor,
-      );
-      expect(allTime.startDate, isNull);
-      expect(allTime.endDate, isNull);
+    test('buildStaffCommissionPieSlices computes sorted contributions & percentages', () {
+      final slices = buildStaffCommissionPieSlices([
+        const StaffCommissionSummary(
+          userId: 1,
+          username: 'anu',
+          role: 'Cashier',
+          status: 'Active',
+          orderCount: 1,
+          productBasedCommissionEarned: 0,
+          fixedAmountCommissionEarned: 0,
+          percentageBasedCommissionEarned: 50,
+          totalCommissionAmount: 50,
+        ),
+        const StaffCommissionSummary(
+          userId: 2,
+          username: 'ravi',
+          role: 'Staff',
+          status: 'Active',
+          orderCount: 3,
+          productBasedCommissionEarned: 150,
+          fixedAmountCommissionEarned: 0,
+          percentageBasedCommissionEarned: 0,
+          totalCommissionAmount: 150,
+        ),
+        const StaffCommissionSummary(
+          userId: 3,
+          username: 'zero_user',
+          role: 'Staff',
+          status: 'Active',
+          orderCount: 0,
+          productBasedCommissionEarned: 0,
+          fixedAmountCommissionEarned: 0,
+          percentageBasedCommissionEarned: 0,
+          totalCommissionAmount: 0,
+        ),
+      ]);
+
+      expect(slices, hasLength(2));
+      expect(slices[0].staffName, 'ravi');
+      expect(slices[0].percentage, closeTo(75.0, 0.01));
+      expect(slices[1].staffName, 'anu');
+      expect(slices[1].percentage, closeTo(25.0, 0.01));
     });
 
     test(
@@ -227,18 +286,16 @@ void main() {
         expect(points, hasLength(7));
         expect(points.first.label, '30 Nov');
         expect(points.first.amount, 8.0);
-        // 8.0 / 500.0 * 100 = 1.6%
         expect(points.first.percentage, closeTo(1.6, 0.001));
 
         expect(points.last.label, '06 Dec');
-        // 5.0 + 2.5 + 4.0 = 11.5; distinct order sales = 1000 + 250 = 1250 -> 0.92%
         expect(points.last.amount, closeTo(11.5, 0.001));
         expect(points.last.percentage, closeTo(0.92, 0.001));
       },
     );
   });
 
-  group('Sales Commission Header & Screen', () {
+  group('Sales Commission Header & Screens', () {
     testWidgets(
       'Settings dropdown includes Sales Commission and navigates when selected',
       (tester) async {
@@ -272,7 +329,7 @@ void main() {
     );
 
     testWidgets(
-      'SalesCommissionScreen renders Group UI, filters staff, and navigates to StaffCommissionDetailsScreen',
+      'Dashboard & Specific Staff screens stay inside sidebar right-pane, show pie chart + 3 cards, date filters, and View popup isolated per staff',
       (tester) async {
         tester.view.physicalSize = const Size(1400, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -280,7 +337,7 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
 
         var summaryCalls = 0;
-        var detailsCalls = 0;
+        final requestedDetailsUserIds = <int>[];
 
         SalesCommissionService.instance.client = MockClient((req) async {
           expect(req.url.queryParameters['business_id'], '988');
@@ -298,7 +355,7 @@ void main() {
                     'role': 'Staff',
                     'status': 'Active',
                     'sales_commission_percentage': 5.0,
-                    'order_count': 3,
+                    'order_count': 2,
                     'product_based_commission_earned': 60.0,
                     'fixed_amount_commission_earned': 50.0,
                     'percentage_based_commission_earned': 40.0,
@@ -310,7 +367,7 @@ void main() {
                     'role': 'Cashier',
                     'status': 'Active',
                     'sales_commission_percentage': 2.5,
-                    'order_count': 2,
+                    'order_count': 1,
                     'product_based_commission_earned': 10.0,
                     'fixed_amount_commission_earned': 0.0,
                     'percentage_based_commission_earned': 25.0,
@@ -323,7 +380,7 @@ void main() {
           }
 
           if (req.url.path.endsWith('/api/sales-commission/staff/7/details')) {
-            detailsCalls++;
+            requestedDetailsUserIds.add(7);
             final todayStr = DateTime.now().toIso8601String();
             return http.Response(
               jsonEncode({
@@ -336,7 +393,7 @@ void main() {
                   'sales_commission_percentage': 5.0,
                 },
                 'summary': {
-                  'order_count': 3,
+                  'order_count': 2,
                   'product_based_commission_earned': 60.0,
                   'fixed_amount_commission_earned': 50.0,
                   'percentage_based_commission_earned': 40.0,
@@ -394,109 +451,195 @@ void main() {
             );
           }
 
+          if (req.url.path.endsWith('/api/sales-commission/staff/8/details')) {
+            requestedDetailsUserIds.add(8);
+            final todayStr = DateTime.now().toIso8601String();
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'staff': {
+                  'user_id': 8,
+                  'username': 'cashier_anu',
+                  'role': 'Cashier',
+                  'status': 'Active',
+                  'sales_commission_percentage': 2.5,
+                },
+                'summary': {
+                  'order_count': 1,
+                  'product_based_commission_earned': 10.0,
+                  'fixed_amount_commission_earned': 0.0,
+                  'percentage_based_commission_earned': 25.0,
+                  'total_commission_earned': 35.0,
+                },
+                'entries': [
+                  {
+                    'id': 9,
+                    'order_id': 305,
+                    'order_number': '3005',
+                    'order_type': 'QuickSale',
+                    'order_grand_total': 1400.0,
+                    'product_name': 'Dessert Box',
+                    'group_name': 'Sweets',
+                    'rule_source': 'staff_percentage',
+                    'commission_type': 'Percentage',
+                    'configured_value': 2.5,
+                    'eligible_amount': 1400.0,
+                    'commission_amount': 35.0,
+                    'created_at': todayStr,
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+
           return http.Response(jsonEncode({'success': false}), 404);
         });
 
         await tester.pumpWidget(
-          const MaterialApp(
-            home: Scaffold(body: SalesCommissionScreen()),
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  AppHeader(
+                    activeSection: PosSection.salesCommission,
+                    onSectionSelected: (_) {},
+                  ),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        SidebarWidget(
+                          selectedSection: PosSection.salesCommission,
+                          isListView: true,
+                          primarySections: kSidebarPrimarySections,
+                          bottomSections: kSidebarBottomSections,
+                          onSectionSelected: (_) {},
+                          onToggleToList: () {},
+                          onToggleToGrid: () {},
+                        ),
+                        const Expanded(child: SalesCommissionScreen()),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         );
         await tester.pumpAndSettle();
 
         expect(summaryCalls, 1);
-        expect(find.text('Sales Commission'), findsOneWidget);
+        expect(find.byType(SidebarWidget), findsOneWidget);
+        expect(find.text('Staff Sales Commission'), findsOneWidget);
+
+        // 3 side-by-side summary cards + Pie chart on the right (no bar graph on dashboard).
         expect(find.text('Total Commission Earned'), findsOneWidget);
-        expect(find.text('Staff Members'), findsOneWidget);
+        expect(find.text('Staff Commission'), findsOneWidget);
         expect(find.text('Commission Orders'), findsOneWidget);
-        expect(find.text('₹185.00'), findsOneWidget);
-        expect(find.byType(SalesCommissionComboChart), findsOneWidget);
+        expect(find.byType(StaffCommissionPieChart), findsOneWidget);
+        expect(find.byType(SalesCommissionComboChart), findsNothing);
+        expect(find.text('waiter_ravi'), findsWidgets);
+        expect(find.text('cashier_anu'), findsWidgets);
 
-        expect(find.text('waiter_ravi'), findsOneWidget);
-        expect(find.text('cashier_anu'), findsOneWidget);
-        expect(find.text('View Details'), findsNWidgets(2));
-
-        // Search filter narrows staff list immediately.
-        await tester.enterText(
-          find.byType(TextField),
-          'ravi',
+        // Date filter dropdown contains only the 4 required presets.
+        await tester.tap(
+          find.byKey(const ValueKey('commission_date_filter_dropdown')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('waiter_ravi'), findsOneWidget);
-        expect(find.text('cashier_anu'), findsNothing);
+        expect(find.text('Yesterday'), findsOneWidget);
+        expect(find.text('Last 7 Days'), findsOneWidget);
+        expect(find.text('Custom Date'), findsOneWidget);
+        expect(find.text('Last 30 Days'), findsNothing);
+        expect(find.text('All Time'), findsNothing);
 
-        // Tap Apply re-fetches summary.
-        await tester.tap(find.text('Apply'));
+        // Select Yesterday triggers reload.
+        await tester.tap(find.text('Yesterday').last);
         await tester.pumpAndSettle();
         expect(summaryCalls, 2);
 
-        // Navigate to StaffCommissionDetailsScreen via View Details.
-        await tester.tap(find.text('View Details'));
+        // Select Custom Date opens existing CompactDateRangePickerPopup.
+        await tester.tap(
+          find.byKey(const ValueKey('commission_date_filter_dropdown')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Custom Date').last);
+        await tester.pumpAndSettle();
+        expect(find.byType(CompactDateRangePickerPopup), findsOneWidget);
+        // Dismiss picker cleanly via close button.
+        await tester.tap(find.byIcon(Icons.close_rounded).first);
         await tester.pumpAndSettle();
 
+        // Click View Details for waiter_ravi -> renders INSIDE right pane (Sidebar stays!).
+        await tester.tap(find.text('View Details').first);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SidebarWidget), findsOneWidget);
         expect(find.byType(StaffCommissionDetailsScreen), findsOneWidget);
-        // Today triggers primary details + 7-day trend lookup.
-        expect(detailsCalls, 2);
+        expect(find.text('Staff Sales Commission'), findsOneWidget);
+        expect(requestedDetailsUserIds, contains(7));
 
-        // Verify Staff Header, 4 KPI cards, Orders table, Selected Order Details, Chart & Order Type card.
-        expect(find.text('waiter_ravi'), findsOneWidget);
-        expect(find.text('Staff'), findsOneWidget);
-        expect(find.text('Product-based Commission Earned'), findsOneWidget);
-        expect(find.text('₹60.00'), findsWidgets);
-        expect(find.text('Fixed Amount Commission Earned'), findsOneWidget);
-        expect(find.text('₹50.00'), findsWidgets);
-        expect(find.text('Percentage-based Commission Earned'), findsOneWidget);
-        expect(find.text('₹40.00'), findsWidgets);
-        expect(find.text('Total Commission Earned'), findsOneWidget);
-        expect(find.text('Orders for waiter_ravi (Today)'), findsOneWidget);
-
-        // Order #ORD-0091 has two entries combined (60 + 50 = 110.00), initially selected.
-        expect(find.text('#ORD-0091'), findsOneWidget);
-        expect(find.text('₹110.00'), findsWidgets);
+        // No inline Order Commission Details panel below Staff Orders table!
         expect(
           find.text('Order #ORD-0091 – Commission Details'),
-          findsOneWidget,
-        );
-        expect(
-          find.textContaining('Special Platter • product_group'),
-          findsOneWidget,
-        );
-
-        // Select second order (#10048) via its View button.
-        final viewButtons = find.text('View');
-        expect(viewButtons, findsNWidgets(2));
-        await tester.tap(viewButtons.at(1));
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Order #10048 – Commission Details'),
-          findsOneWidget,
-        );
-
-        // Dismiss the Order Commission Details card with the close button.
-        await tester.tap(find.byTooltip('Close order details'));
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Order #10048 – Commission Details'),
           findsNothing,
         );
-
-        // Verify Bottom Grid: Last 7 Days Chart + Order Type split.
-        expect(find.text('Commission Overview (Last 7 Days)'), findsOneWidget);
+        expect(find.textContaining('Staff Orders'), findsOneWidget);
+        expect(
+          find.text('Staff Commission Overview (Last 7 Days)'),
+          findsOneWidget,
+        );
         expect(find.byType(SalesCommissionComboChart), findsOneWidget);
-        expect(find.text('Orders by Order Type (Today)'), findsOneWidget);
-        expect(find.text('Dine-In'), findsWidgets);
-        expect(find.text('Quick Sale'), findsWidgets);
 
-        // Navigate back to Group Screen.
-        await tester.tap(find.byTooltip('Back to Sales Commission'));
+        // Clicking View opens modal popup scoped to waiter_ravi & Order #ORD-0091.
+        await tester.tap(find.text('View').first);
         await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsOneWidget);
+        expect(
+          find.text('Order #ORD-0091 – Staff Commission Details'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Special Platter • product_group'),
+          findsOneWidget,
+        );
+        expect(find.text('Dessert Box • staff_percentage'), findsNothing);
+
+        // Close popup.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Close'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsNothing);
+
+        // Return inside right pane to Sales Commission Dashboard (Sidebar remains!).
+        await tester.tap(find.byTooltip('Back to Staff Sales Commission'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SidebarWidget), findsOneWidget);
         expect(find.byType(StaffCommissionDetailsScreen), findsNothing);
-        expect(find.byType(SalesCommissionScreen), findsOneWidget);
+
+        // Open cashier_anu details and verify staff isolation (never mixes waiter_ravi orders!).
+        await tester.tap(find.text('View Details').at(1));
+        await tester.pumpAndSettle();
+        expect(requestedDetailsUserIds, contains(8));
+        expect(find.text('#3005'), findsOneWidget);
+        expect(find.text('#ORD-0091'), findsNothing);
+
+        await tester.tap(find.text('View').first);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Order #3005 – Staff Commission Details'),
+          findsOneWidget,
+        );
+        expect(find.text('Dessert Box • staff_percentage'), findsOneWidget);
+        expect(find.text('Special Platter • product_group'), findsNothing);
       },
     );
 
     testWidgets(
-      'Group and Details screens render cleanly on narrow viewport without overflow',
+      'Dashboard and Details screens render cleanly on narrow viewport without overflow',
       (tester) async {
         tester.view.physicalSize = const Size(520, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -576,7 +719,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('sivan'), findsOneWidget);
+        expect(find.text('sivan'), findsWidgets);
 
         await tester.ensureVisible(find.text('View Details'));
         await tester.pumpAndSettle();
@@ -586,7 +729,15 @@ void main() {
         expect(find.byType(StaffCommissionDetailsScreen), findsOneWidget);
         await tester.ensureVisible(find.text('#10045'));
         expect(find.text('#10045'), findsOneWidget);
-        expect(find.text('Orders by Order Type (Today)'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('View'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('View'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Order #10045 – Staff Commission Details'),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );

@@ -1,14 +1,17 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../constants/app_constants.dart';
 import '../services/sales_commission_service.dart';
 import '../utils/currency.dart';
 import '../utils/sales_commission_helpers.dart';
-import '../widgets/sales_commission_chart.dart';
 import '../widgets/sales_commission_shared.dart';
+import '../widgets/staff_commission_pie_chart.dart';
 import 'staff_commission_details_screen.dart';
 
-/// Top-level Sales Commission overview dashboard listing all staff commission
-/// earnings, summary KPIs, comparative chart, and navigation to staff details.
+/// Top-level Staff Sales Commission dashboard displayed in the right-side
+/// content area beside the main sidebar. Switching into an individual staff
+/// member renders [StaffCommissionDetailsScreen] inline inside the same pane.
 class SalesCommissionScreen extends StatefulWidget {
   const SalesCommissionScreen({super.key});
 
@@ -19,14 +22,14 @@ class SalesCommissionScreen extends StatefulWidget {
 class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
   final TextEditingController _searchController = TextEditingController();
 
-  CommissionDateFilter _pendingFilter = CommissionDateFilter.today;
-  CommissionDateFilter _activeFilter = CommissionDateFilter.today;
-  DateTimeRange? _pendingCustomRange;
-  DateTimeRange? _activeCustomRange;
+  CommissionDateFilter _selectedFilter = CommissionDateFilter.today;
+  DateTimeRange? _customRange;
+  StaffCommissionSummary? _selectedStaffForDetails;
 
   String _searchQuery = '';
   bool _isLoading = true;
   String? _errorMessage;
+  int _loadGeneration = 0;
   double _totalCommissionAmount = 0.0;
   List<StaffCommissionSummary> _staffSummaries = <StaffCommissionSummary>[];
 
@@ -43,14 +46,15 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
   }
 
   Future<void> _loadStaffSummary() async {
+    final generation = ++_loadGeneration;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
     final range = dateRangeForCommissionFilter(
-      _activeFilter,
-      customRange: _activeCustomRange,
+      _selectedFilter,
+      customRange: _customRange,
     );
 
     try {
@@ -58,14 +62,14 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
         startDate: range.startDate,
         endDate: range.endDate,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _totalCommissionAmount = result.totalCommissionAmount;
         _staffSummaries = result.staff;
         _isLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _isLoading = false;
         _errorMessage = e.toString().replaceFirst('Exception: ', '');
@@ -73,31 +77,35 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
     }
   }
 
-  Future<void> _handleFilterSelected(CommissionDateFilter next) async {
-    if (next == CommissionDateFilter.custom) {
-      final picked = await showCommissionDateRangeDialog(
-        context,
-        currentRange: _pendingCustomRange ?? _activeCustomRange,
-      );
-      if (!mounted) return;
-      if (picked != null) {
-        setState(() {
-          _pendingFilter = CommissionDateFilter.custom;
-          _pendingCustomRange = picked;
-        });
-      }
+  Future<void> _handleFilterChanged(CommissionDateFilter next) async {
+    if (next == CommissionDateFilter.customDate) {
+      await _openCustomDatePicker();
       return;
     }
 
     setState(() {
-      _pendingFilter = next;
+      _selectedFilter = next;
     });
+    _loadStaffSummary();
   }
 
-  void _applySelectedFilter() {
+  Future<void> _openCustomDatePicker() async {
+    final activeRange = dateRangeForCommissionFilter(
+      _selectedFilter,
+      customRange: _customRange,
+    );
+    final picked = await showCommissionDateRangeDialog(
+      context,
+      currentRange: _customRange ??
+          DateTimeRange(
+            start: activeRange.startDate,
+            end: activeRange.endDate,
+          ),
+    );
+    if (!mounted || picked == null) return;
     setState(() {
-      _activeFilter = _pendingFilter;
-      _activeCustomRange = _pendingCustomRange;
+      _selectedFilter = CommissionDateFilter.customDate;
+      _customRange = picked;
     });
     _loadStaffSummary();
   }
@@ -114,20 +122,29 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
         .toList(growable: false);
   }
 
-  Future<void> _openStaffDetails(StaffCommissionSummary staff) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => StaffCommissionDetailsScreen(
-          staff: staff,
-          initialFilter: _activeFilter,
-          initialCustomRange: _activeCustomRange,
-        ),
-      ),
-    );
+  void _openStaffDetails(StaffCommissionSummary staff) {
+    setState(() {
+      _selectedStaffForDetails = staff;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final selectedStaff = _selectedStaffForDetails;
+    if (selectedStaff != null) {
+      return StaffCommissionDetailsScreen(
+        key: ValueKey('staff_details_${selectedStaff.userId}'),
+        staff: selectedStaff,
+        initialFilter: _selectedFilter,
+        initialCustomRange: _customRange,
+        onBack: () {
+          setState(() {
+            _selectedStaffForDetails = null;
+          });
+        },
+      );
+    }
+
     final filtered = _filteredStaff;
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final totalOrders = filtered.fold<int>(0, (sum, s) => sum + s.orderCount);
@@ -141,32 +158,37 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
       height: double.infinity,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 900;
-          final horizontalPadding = constraints.maxWidth >= 640 ? 20.0 : 12.0;
+          final isWide = constraints.maxWidth >= 960;
+          final compact = constraints.maxWidth < 640;
+          final horizontalPad = compact ? 14.0 : 24.0;
 
           return SingleChildScrollView(
-            padding: EdgeInsets.all(horizontalPadding),
+            padding: EdgeInsets.symmetric(
+              horizontal: horizontalPad,
+              vertical: 20,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildHeader(constraints.maxWidth),
-                const SizedBox(height: 24),
+                const SizedBox(height: 18),
                 _buildFiltersBar(constraints.maxWidth),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
                 if (_errorMessage != null) ...[
                   SalesCommissionErrorBanner(
                     message: _errorMessage!,
                     onRetry: _loadStaffSummary,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                 ],
-                _buildOverviewSection(
+                _buildDashboardOverview(
+                  maxWidth: constraints.maxWidth,
                   isWide: isWide,
                   filteredStaff: filtered,
                   displayedTotalCommission: displayedTotalCommission,
                   totalOrders: totalOrders,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
                 _buildStaffTableCard(filtered),
               ],
             ),
@@ -182,42 +204,36 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: compact ? 58 : 76,
-          height: compact ? 58 : 76,
+          width: 42,
+          height: 42,
           decoration: BoxDecoration(
-            color: SalesCommissionColors.greenSoftBg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: SalesCommissionColors.greenPrimary,
-              width: 2,
-            ),
+            color: AppConstants.posGreen,
+            borderRadius: BorderRadius.circular(11),
           ),
           alignment: Alignment.center,
-          child: Icon(
-            Icons.badge_outlined,
-            size: compact ? 30 : 38,
-            color: SalesCommissionColors.greenPrimary,
+          child: const Icon(
+            Icons.groups_rounded,
+            size: 22,
+            color: Colors.white,
           ),
         ),
-        const SizedBox(width: 16),
+        const SizedBox(width: 12),
         Flexible(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Sales Commission',
-                style: TextStyle(
-                  fontSize: compact ? 24 : 30,
-                  fontWeight: FontWeight.w700,
+                'Staff Sales Commission',
+                style: GoogleFonts.inter(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
                   color: SalesCommissionColors.textPrimary,
-                  height: 1.15,
                 ),
               ),
-              const SizedBox(height: 6),
-              const Text(
-                'Track staff commission performance and review individual order earnings',
-                style: TextStyle(
-                  fontSize: 14,
+              Text(
+                'Track staff commission performance and review payouts.',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
                   color: SalesCommissionColors.textMuted,
                 ),
               ),
@@ -227,15 +243,28 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
       ],
     );
 
-    final refreshButton = SalesCommissionSecondaryButton(
-      label: 'Refresh',
-      icon: Icons.refresh_rounded,
-      onPressed: _isLoading ? null : _loadStaffSummary,
-      height: 46,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      borderRadius: 12,
-      fontSize: 14,
-      fontWeight: FontWeight.w600,
+    final refreshButton = SizedBox(
+      height: 42,
+      child: OutlinedButton.icon(
+        onPressed: _isLoading ? null : _loadStaffSummary,
+        icon: const Icon(Icons.refresh_rounded, size: 17),
+        label: Text(
+          'Refresh',
+          style: GoogleFonts.inter(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppConstants.posGreenDark,
+          backgroundColor: AppConstants.posGreenLight,
+          side: const BorderSide(color: AppConstants.posGreenBorder),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      ),
     );
 
     if (compact) {
@@ -254,41 +283,40 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(child: titleSection),
-        const SizedBox(width: 20),
+        const SizedBox(width: 16),
         refreshButton,
       ],
     );
   }
 
   Widget _buildFiltersBar(double maxWidth) {
-    final searchWidth = math.min(320.0, math.max(220.0, maxWidth - 32));
-    final dropdownWidth = math.min(265.0, math.max(190.0, maxWidth - 32));
+    final searchWidth = math.min(280.0, math.max(200.0, maxWidth - 28));
 
     final searchBox = SizedBox(
       width: searchWidth,
-      height: 48,
+      height: 44,
       child: TextField(
         controller: _searchController,
         onChanged: (value) => setState(() => _searchQuery = value),
-        style: const TextStyle(
-          fontSize: 14,
+        style: GoogleFonts.inter(
+          fontSize: 13,
           color: SalesCommissionColors.textPrimary,
         ),
         decoration: InputDecoration(
           hintText: 'Search staff by name or role...',
-          hintStyle: const TextStyle(
-            fontSize: 13.5,
+          hintStyle: GoogleFonts.inter(
+            fontSize: 12.5,
             color: SalesCommissionColors.textMuted,
           ),
           prefixIcon: const Icon(
             Icons.search_rounded,
-            size: 20,
+            size: 18,
             color: SalesCommissionColors.textMuted,
           ),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
                   tooltip: 'Clear search',
-                  icon: const Icon(Icons.close_rounded, size: 18),
+                  icon: const Icon(Icons.close_rounded, size: 17),
                   onPressed: () {
                     _searchController.clear();
                     setState(() => _searchQuery = '');
@@ -296,22 +324,20 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
                 )
               : null,
           filled: true,
-          fillColor: SalesCommissionColors.pageBg,
+          fillColor: SalesCommissionColors.cardBg,
           contentPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 12,
+            horizontal: 12,
+            vertical: 10,
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(
-              color: SalesCommissionColors.borderCool,
-            ),
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: AppConstants.posBorderMedium),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(10),
             borderSide: const BorderSide(
-              color: SalesCommissionColors.greenPrimary,
-              width: 1.5,
+              color: AppConstants.posGreen,
+              width: 1.4,
             ),
           ),
         ),
@@ -319,21 +345,20 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
     );
 
     final filterControls = SalesCommissionFilterControls(
-      selectedFilter: _pendingFilter,
-      customRange: _pendingCustomRange ?? _activeCustomRange,
-      onFilterSelected: _handleFilterSelected,
-      onApply: _applySelectedFilter,
+      selectedFilter: _selectedFilter,
+      customRange: _customRange,
+      onFilterChanged: _handleFilterChanged,
+      onOpenCustomDatePicker: _openCustomDatePicker,
       onRefresh: _loadStaffSummary,
       isLoading: _isLoading,
-      dropdownWidth: dropdownWidth,
       showRefreshButton: false,
     );
 
     return Wrap(
       alignment: WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 16,
-      runSpacing: 12,
+      spacing: 12,
+      runSpacing: 10,
       children: [
         filterControls,
         searchBox,
@@ -341,44 +366,69 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
     );
   }
 
-  Widget _buildOverviewSection({
+  Widget _buildDashboardOverview({
+    required double maxWidth,
     required bool isWide,
     required List<StaffCommissionSummary> filteredStaff,
     required double displayedTotalCommission,
     required int totalOrders,
   }) {
-    final summaryCards = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _GroupSummaryCard(
-          icon: Icons.payments_outlined,
-          label: 'Total Commission Earned',
-          value: formatCurrency(displayedTotalCommission),
-        ),
-        const SizedBox(height: 12),
-        _GroupSummaryCard(
-          icon: Icons.groups_outlined,
-          label: 'Staff Members',
-          value: '${filteredStaff.length}',
-        ),
-        const SizedBox(height: 12),
-        _GroupSummaryCard(
-          icon: Icons.receipt_long_outlined,
-          label: 'Commission Orders',
-          value: '$totalOrders',
-        ),
-      ],
-    );
+    final cards = <Widget>[
+      _DashboardKpiCard(
+        icon: Icons.payments_outlined,
+        label: 'Total Commission Earned',
+        value: formatCurrency(displayedTotalCommission),
+        caption: 'Combined payout',
+      ),
+      _DashboardKpiCard(
+        icon: Icons.groups_outlined,
+        label: 'Staff Commission',
+        value: '${filteredStaff.length}',
+        caption: filteredStaff.length == 1
+            ? '1 Active staff'
+            : '${filteredStaff.length} Active staff',
+      ),
+      _DashboardKpiCard(
+        icon: Icons.receipt_long_outlined,
+        label: 'Commission Orders',
+        value: '$totalOrders',
+        caption: 'Eligible orders',
+      ),
+    ];
 
-    final chartCard = _buildChartCard(filteredStaff);
+    final canRowCards = maxWidth >= 560;
+    final Widget summaryCardsGroup = canRowCards
+        ? IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: cards[0]),
+                const SizedBox(width: 12),
+                Expanded(child: cards[1]),
+                const SizedBox(width: 12),
+                Expanded(child: cards[2]),
+              ],
+            ),
+          )
+        : Column(
+            children: [
+              cards[0],
+              const SizedBox(height: 10),
+              cards[1],
+              const SizedBox(height: 10),
+              cards[2],
+            ],
+          );
+
+    final pieChartCard = _buildPieChartCard(filteredStaff);
 
     if (!isWide) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          summaryCards,
-          const SizedBox(height: 16),
-          chartCard,
+          summaryCardsGroup,
+          const SizedBox(height: 14),
+          pieChartCard,
         ],
       );
     }
@@ -386,129 +436,189 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(width: 360, child: summaryCards),
-        const SizedBox(width: 16),
-        Expanded(child: chartCard),
+        Expanded(flex: 12, child: summaryCardsGroup),
+        const SizedBox(width: 14),
+        Expanded(flex: 10, child: pieChartCard),
       ],
     );
   }
 
-  Widget _buildChartCard(List<StaffCommissionSummary> filteredStaff) {
-    final sorted = List<StaffCommissionSummary>.from(filteredStaff)
-      ..sort(
-        (a, b) => b.totalCommissionAmount.compareTo(a.totalCommissionAmount),
-      );
-    final topStaff = sorted.take(8).toList(growable: false);
-    final points = topStaff
-        .map(
-          (s) => CommissionChartPoint(
-            label: s.username,
-            amount: s.totalCommissionAmount,
-            percentage: s.salesCommissionPercentage ?? 0.0,
-            secondaryHint: '${s.orderCount} orders',
-          ),
-        )
-        .toList(growable: false);
-
+  Widget _buildPieChartCard(List<StaffCommissionSummary> filteredStaff) {
+    final slices = buildStaffCommissionPieSlices(filteredStaff);
     final periodLabel = formatCommissionFilterShortLabel(
-      _activeFilter,
-      customRange: _activeCustomRange,
+      _selectedFilter,
+      customRange: _customRange,
     );
 
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
       decoration: BoxDecoration(
-        color: SalesCommissionColors.pageBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: SalesCommissionColors.border),
+        color: SalesCommissionColors.cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posBorderMedium),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
+          Row(
             children: [
-              Text(
-                'Staff Commission Overview ($periodLabel)',
-                style: const TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w700,
-                  color: SalesCommissionColors.textPrimary,
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.pie_chart_outline_rounded,
+                  size: 19,
+                  color: AppConstants.posGreen,
                 ),
               ),
-              const SalesCommissionChartLegend(
-                primaryLabel: 'Commission Amount',
-                secondaryLabel: 'Commission %',
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Staff Commission Breakdown',
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: SalesCommissionColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Individual staff contribution ($periodLabel).',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        color: SalesCommissionColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 20),
-          SizedBox(
-            height: 280,
-            child: _isLoading && _staffSummaries.isEmpty
-                ? const Center(
-                    child: CircularProgressIndicator(
-                      color: SalesCommissionColors.greenPrimary,
-                    ),
-                  )
-                : SalesCommissionComboChart(
-                    points: points,
-                    height: 280,
-                    emptyMessage:
-                        'No staff commission data for $periodLabel',
-                  ),
-          ),
+          const SizedBox(height: 12),
+          if (_isLoading && _staffSummaries.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 40),
+              child: Center(
+                child: CircularProgressIndicator(color: AppConstants.posGreen),
+              ),
+            )
+          else
+            StaffCommissionPieChart(
+              slices: slices,
+              pieDiameter: 142,
+              emptyMessage:
+                  'No staff commission contributions for $periodLabel.',
+            ),
         ],
       ),
     );
   }
 
   Widget _buildStaffTableCard(List<StaffCommissionSummary> staffList) {
+    final periodLabel = formatCommissionFilterShortLabel(
+      _selectedFilter,
+      customRange: _customRange,
+    );
+
     return Container(
       decoration: BoxDecoration(
-        color: SalesCommissionColors.pageBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: SalesCommissionColors.border),
+        color: SalesCommissionColors.cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posBorderMedium),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(15),
+        borderRadius: BorderRadius.circular(13),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+              decoration: const BoxDecoration(
+                color: SalesCommissionColors.cardBg,
+                border: Border(
+                  bottom: BorderSide(color: SalesCommissionColors.rowDivider),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppConstants.posGreenLight,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.badge_outlined,
+                      size: 18,
+                      color: AppConstants.posGreen,
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Staff Commission Summary',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: SalesCommissionColors.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          'Click View Details on any staff row to inspect order breakdowns ($periodLabel).',
+                          style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            color: SalesCommissionColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
             if (_isLoading && _staffSummaries.isEmpty)
               const Padding(
-                padding: EdgeInsets.symmetric(vertical: 56),
+                padding: EdgeInsets.symmetric(vertical: 48),
                 child: Center(
                   child: CircularProgressIndicator(
-                    color: SalesCommissionColors.greenPrimary,
+                    color: AppConstants.posGreen,
                   ),
                 ),
               )
             else if (staffList.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(
-                  vertical: 48,
-                  horizontal: 24,
+                  vertical: 40,
+                  horizontal: 20,
                 ),
                 child: Column(
                   children: [
                     Icon(
                       Icons.people_outline_rounded,
-                      size: 46,
+                      size: 38,
                       color: SalesCommissionColors.textMuted
                           .withValues(alpha: 0.6),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     Text(
                       _searchQuery.trim().isNotEmpty
                           ? 'No staff members matched "$_searchQuery".'
                           : 'No sales commission records found for this date range.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 15,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: SalesCommissionColors.textMuted,
                       ),
@@ -519,25 +629,21 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
             else
               LayoutBuilder(
                 builder: (context, constraints) {
+                  final tableWidth = math.max(constraints.maxWidth, 820.0);
                   return SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minWidth: math.max(constraints.maxWidth, 920),
-                      ),
-                      child: SizedBox(
-                        width: math.max(constraints.maxWidth, 920),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildTableHeader(),
-                            for (var i = 0; i < staffList.length; i++)
-                              _buildStaffRow(
-                                staffList[i],
-                                isLast: i == staffList.length - 1,
-                              ),
-                          ],
-                        ),
+                    child: SizedBox(
+                      width: tableWidth,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildTableHeader(),
+                          for (var i = 0; i < staffList.length; i++)
+                            _buildStaffRow(
+                              staffList[i],
+                              isLast: i == staffList.length - 1,
+                            ),
+                        ],
                       ),
                     ),
                   );
@@ -550,54 +656,30 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
   }
 
   Widget _buildTableHeader() {
+    final headerStyle = GoogleFonts.inter(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w700,
+      color: SalesCommissionColors.textPrimary,
+    );
+
     return Container(
-      color: SalesCommissionColors.greenSoftBg,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 17),
-      child: const Row(
+      color: AppConstants.posGreenLight,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+      child: Row(
         children: [
-          Expanded(
-            flex: 3,
-            child: Text(
-              'Staff Member',
-              style: _kTableHeaderStyle,
-            ),
-          ),
+          Expanded(flex: 3, child: Text('Staff Member', style: headerStyle)),
+          Expanded(flex: 2, child: Text('Role', style: headerStyle)),
+          Expanded(flex: 1, child: Text('Orders', style: headerStyle)),
+          Expanded(flex: 2, child: Text('Rule Breakdown', style: headerStyle)),
           Expanded(
             flex: 2,
-            child: Text(
-              'Role',
-              style: _kTableHeaderStyle,
-            ),
-          ),
-          Expanded(
-            flex: 1,
-            child: Text(
-              'Orders',
-              style: _kTableHeaderStyle,
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              'Rule Breakdown',
-              style: _kTableHeaderStyle,
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              'Commission Earned',
-              style: _kTableHeaderStyle,
-            ),
+            child: Text('Commission Earned', style: headerStyle),
           ),
           SizedBox(
-            width: 155,
+            width: 135,
             child: Align(
               alignment: Alignment.centerRight,
-              child: Text(
-                'Action',
-                style: _kTableHeaderStyle,
-              ),
+              child: Text('Action', style: headerStyle),
             ),
           ),
         ],
@@ -615,14 +697,14 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: SalesCommissionColors.pageBg,
+        color: SalesCommissionColors.cardBg,
         border: isLast
             ? null
             : const Border(
                 bottom: BorderSide(color: SalesCommissionColors.rowDivider),
               ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
       child: Row(
         children: [
           Expanded(
@@ -630,23 +712,23 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
             child: Row(
               children: [
                 Container(
-                  width: 54,
-                  height: 54,
+                  width: 38,
+                  height: 38,
                   decoration: const BoxDecoration(
-                    color: SalesCommissionColors.greenAvatarBg,
+                    color: AppConstants.posGreenLight,
                     shape: BoxShape.circle,
                   ),
                   alignment: Alignment.center,
                   child: Text(
                     initial,
-                    style: const TextStyle(
-                      color: SalesCommissionColors.greenValue,
-                      fontSize: 23,
-                      fontWeight: FontWeight.w600,
+                    style: GoogleFonts.inter(
+                      color: AppConstants.posGreenDark,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -655,19 +737,19 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
                         staff.username,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
                           color: SalesCommissionColors.textPrimary,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         '$rateLabel • ${staff.status}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
                           color: SalesCommissionColors.textMuted,
                         ),
                       ),
@@ -688,8 +770,8 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
             flex: 1,
             child: Text(
               '${staff.orderCount}',
-              style: const TextStyle(
-                fontSize: 15,
+              style: GoogleFonts.inter(
+                fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: SalesCommissionColors.textPrimary,
               ),
@@ -702,16 +784,16 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
               children: [
                 Text(
                   'Product: ${formatCurrency(staff.productBasedCommissionEarned)}',
-                  style: const TextStyle(
-                    fontSize: 12.5,
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
                     color: SalesCommissionColors.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   'Fixed: ${formatCurrency(staff.fixedAmountCommissionEarned)} • %: ${formatCurrency(staff.percentageBasedCommissionEarned)}',
-                  style: const TextStyle(
-                    fontSize: 12.5,
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
                     color: SalesCommissionColors.textMuted,
                   ),
                 ),
@@ -722,15 +804,15 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
             flex: 2,
             child: Text(
               formatCurrency(staff.totalCommissionAmount),
-              style: const TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w700,
-                color: SalesCommissionColors.greenValue,
+              style: GoogleFonts.inter(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: AppConstants.posGreenDark,
               ),
             ),
           ),
           SizedBox(
-            width: 155,
+            width: 135,
             child: Align(
               alignment: Alignment.centerRight,
               child: SalesCommissionSecondaryButton(
@@ -746,76 +828,91 @@ class _SalesCommissionScreenState extends State<SalesCommissionScreen> {
   }
 }
 
-const TextStyle _kTableHeaderStyle = TextStyle(
-  fontSize: 15,
-  fontWeight: FontWeight.w700,
-  color: SalesCommissionColors.textPrimary,
-);
-
-class _GroupSummaryCard extends StatelessWidget {
-  const _GroupSummaryCard({
+class _DashboardKpiCard extends StatelessWidget {
+  const _DashboardKpiCard({
     required this.icon,
     required this.label,
     required this.value,
+    required this.caption,
   });
 
   final IconData icon;
   final String label;
   final String value;
+  final String caption;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      constraints: const BoxConstraints(minHeight: 112),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      constraints: const BoxConstraints(minHeight: 140),
+      padding: const EdgeInsets.fromLTRB(16, 15, 16, 15),
       decoration: BoxDecoration(
-        color: SalesCommissionColors.pageBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: SalesCommissionColors.border),
+        color: SalesCommissionColors.cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppConstants.posBorderMedium),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Container(
-            width: 76,
-            height: 76,
-            decoration: const BoxDecoration(
-              color: SalesCommissionColors.greenSoftBg,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Icon(
-              icon,
-              size: 32,
-              color: SalesCommissionColors.greenPrimary,
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: AppConstants.posGreenLight,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  icon,
+                  size: 18,
+                  color: AppConstants.posGreen,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
                   label,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
                     color: SalesCommissionColors.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
                   value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                    color: SalesCommissionColors.greenValue,
+                  style: GoogleFonts.inter(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: AppConstants.posGreenDark,
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 11.5,
+                  color: SalesCommissionColors.textMuted,
+                ),
+              ),
+            ],
           ),
         ],
       ),

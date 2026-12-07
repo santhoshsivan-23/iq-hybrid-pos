@@ -3,15 +3,12 @@ import 'package:flutter/material.dart';
 import '../services/sales_commission_service.dart';
 import '../widgets/sales_commission_chart.dart';
 
-/// Date presets available on both the Sales Commission Group screen and the
-/// individual Staff Commission Details screen.
+/// Allowed date presets for Sales Commission and Staff Sales Commission.
 enum CommissionDateFilter {
   today('Today'),
+  yesterday('Yesterday'),
   last7Days('Last 7 Days'),
-  last30Days('Last 30 Days'),
-  thisMonth('This Month'),
-  allTime('All Time'),
-  custom('Custom Range');
+  customDate('Custom Date');
 
   const CommissionDateFilter(this.label);
   final String label;
@@ -32,6 +29,20 @@ const List<String> _kShortMonthNames = <String>[
   'Dec',
 ];
 
+/// Accessible distinct palette for the Staff Commission Pie Chart slices.
+const List<Color> kStaffPieChartPalette = <Color>[
+  Color(0xFF16A34A), // Emerald green
+  Color(0xFF2563EB), // Royal blue
+  Color(0xFFF59E0B), // Amber
+  Color(0xFF9333EA), // Purple
+  Color(0xFF0D9488), // Teal
+  Color(0xFFEA580C), // Orange
+  Color(0xFFDB2777), // Rose
+  Color(0xFF0284C7), // Sky blue
+  Color(0xFF65A30D), // Lime
+  Color(0xFF4F46E5), // Indigo
+];
+
 /// Formats [date] as `06 Dec 2026`.
 String formatCommissionFullDate(DateTime date) {
   final day = date.day.toString().padLeft(2, '0');
@@ -47,12 +58,13 @@ String formatCommissionDayMonth(DateTime date) {
 }
 
 /// Resolves inclusive local start/end boundaries for [filter].
-({DateTime? startDate, DateTime? endDate}) dateRangeForCommissionFilter(
+({DateTime startDate, DateTime endDate}) dateRangeForCommissionFilter(
   CommissionDateFilter filter, {
   DateTime? now,
   DateTimeRange? customRange,
 }) {
   final anchor = now ?? DateTime.now();
+  final startOfToday = DateTime(anchor.year, anchor.month, anchor.day);
   final endOfToday = DateTime(
     anchor.year,
     anchor.month,
@@ -61,29 +73,27 @@ String formatCommissionDayMonth(DateTime date) {
     59,
     59,
   );
-  final startOfToday = DateTime(anchor.year, anchor.month, anchor.day);
 
   switch (filter) {
     case CommissionDateFilter.today:
       return (startDate: startOfToday, endDate: endOfToday);
+    case CommissionDateFilter.yesterday:
+      final startOfYesterday = startOfToday.subtract(const Duration(days: 1));
+      final endOfYesterday = DateTime(
+        startOfYesterday.year,
+        startOfYesterday.month,
+        startOfYesterday.day,
+        23,
+        59,
+        59,
+      );
+      return (startDate: startOfYesterday, endDate: endOfYesterday);
     case CommissionDateFilter.last7Days:
       return (
         startDate: startOfToday.subtract(const Duration(days: 6)),
         endDate: endOfToday,
       );
-    case CommissionDateFilter.last30Days:
-      return (
-        startDate: startOfToday.subtract(const Duration(days: 29)),
-        endDate: endOfToday,
-      );
-    case CommissionDateFilter.thisMonth:
-      return (
-        startDate: DateTime(anchor.year, anchor.month, 1),
-        endDate: endOfToday,
-      );
-    case CommissionDateFilter.allTime:
-      return (startDate: null, endDate: null);
-    case CommissionDateFilter.custom:
+    case CommissionDateFilter.customDate:
       final range = customRange ??
           DateTimeRange(start: startOfToday, end: endOfToday);
       return (
@@ -104,39 +114,40 @@ String formatCommissionDayMonth(DateTime date) {
   }
 }
 
-/// Label used inside the date filter dropdown (`Today (06 Dec 2026)`, etc.).
-String formatCommissionDropdownOptionLabel(
+/// Compact display label for the existing POS Date Range trigger button,
+/// matching `dd MMM yyyy  ->  dd MMM yyyy` used in Reports / Cash Shifts.
+String formatCommissionDateTriggerLabel(
   CommissionDateFilter filter, {
   DateTime? now,
   DateTimeRange? customRange,
 }) {
-  final anchor = now ?? DateTime.now();
-  switch (filter) {
-    case CommissionDateFilter.today:
-      return 'Today (${formatCommissionFullDate(anchor)})';
-    case CommissionDateFilter.custom:
-      if (customRange != null) {
-        return '${formatCommissionDayMonth(customRange.start)} - ${formatCommissionFullDate(customRange.end)}';
-      }
-      return filter.label;
-    default:
-      return filter.label;
+  final range = dateRangeForCommissionFilter(
+    filter,
+    now: now,
+    customRange: customRange,
+  );
+  final startStr = formatCommissionFullDate(range.startDate);
+  final endStr = formatCommissionFullDate(range.endDate);
+  if (startStr == endStr) {
+    return startStr;
   }
+  return '$startStr  \u2192  $endStr';
 }
 
-/// Short context label for section headings (`Today`, `Last 7 Days`, etc.).
+/// Short context label for section headings (`Today`, `Yesterday`, etc.).
 String formatCommissionFilterShortLabel(
   CommissionDateFilter filter, {
   DateTimeRange? customRange,
 }) {
-  if (filter == CommissionDateFilter.custom && customRange != null) {
-    return '${formatCommissionDayMonth(customRange.start)} – ${formatCommissionDayMonth(customRange.end)}';
+  if (filter == CommissionDateFilter.customDate && customRange != null) {
+    final s = formatCommissionDayMonth(customRange.start);
+    final e = formatCommissionDayMonth(customRange.end);
+    return s == e ? formatCommissionFullDate(customRange.start) : '$s - $e';
   }
   return filter.label;
 }
 
-/// Header date display for the staff profile banner:
-/// `Date : 06 Dec 2026 (Today)` or `Date : 01 Dec 2026 – 06 Dec 2026 (Custom Range)`.
+/// Header date display for the staff profile strip.
 String formatCommissionBannerDateLabel(
   CommissionDateFilter filter, {
   DateTime? now,
@@ -148,15 +159,12 @@ String formatCommissionBannerDateLabel(
     now: anchor,
     customRange: customRange,
   );
-  if (filter == CommissionDateFilter.today) {
-    return 'Date : ${formatCommissionFullDate(anchor)} (Today)';
+  final startStr = formatCommissionFullDate(range.startDate);
+  final endStr = formatCommissionFullDate(range.endDate);
+  if (startStr == endStr) {
+    return 'Date : $startStr (${filter.label})';
   }
-  if (filter == CommissionDateFilter.allTime ||
-      range.startDate == null ||
-      range.endDate == null) {
-    return 'Date : All Time';
-  }
-  return 'Date : ${formatCommissionFullDate(range.startDate!)} – ${formatCommissionFullDate(range.endDate!)} (${filter.label})';
+  return 'Date : $startStr – $endStr (${filter.label})';
 }
 
 /// Formats an order number consistently with a leading `#`.
@@ -185,6 +193,62 @@ String normalizeCommissionOrderType(String raw) {
     default:
       return trimmed;
   }
+}
+
+/// Slice data for the dashboard Staff Commission Pie Chart.
+class StaffCommissionPieSlice {
+  const StaffCommissionPieSlice({
+    required this.userId,
+    required this.staffName,
+    required this.role,
+    required this.amount,
+    required this.percentage,
+    required this.color,
+  });
+
+  final int userId;
+  final String staffName;
+  final String role;
+  final double amount;
+  final double percentage;
+  final Color color;
+}
+
+/// Builds deterministic sorted pie slices for staff members with positive earnings.
+List<StaffCommissionPieSlice> buildStaffCommissionPieSlices(
+  List<StaffCommissionSummary> staffList,
+) {
+  final sorted = staffList
+      .where((s) => s.totalCommissionAmount > 0)
+      .toList(growable: false)
+    ..sort(
+      (a, b) => b.totalCommissionAmount.compareTo(a.totalCommissionAmount),
+    );
+
+  final total = sorted.fold<double>(
+    0.0,
+    (sum, s) => sum + s.totalCommissionAmount,
+  );
+  if (sorted.isEmpty || total <= 0) {
+    return const <StaffCommissionPieSlice>[];
+  }
+
+  return List<StaffCommissionPieSlice>.generate(
+    sorted.length,
+    (index) {
+      final staff = sorted[index];
+      final pct = (staff.totalCommissionAmount / total) * 100.0;
+      return StaffCommissionPieSlice(
+        userId: staff.userId,
+        staffName: staff.username,
+        role: staff.role,
+        amount: staff.totalCommissionAmount,
+        percentage: pct,
+        color: kStaffPieChartPalette[index % kStaffPieChartPalette.length],
+      );
+    },
+    growable: false,
+  );
 }
 
 /// Represents all commission ledger rules applied to a single order for a staff member.
