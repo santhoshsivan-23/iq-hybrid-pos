@@ -2432,6 +2432,22 @@ async function createOrder(req, res) {
   }
 }
 
+const ORDER_COMMISSION_RESPONSE_FIELDS = [
+  'commission_type',
+  'commission_percentage',
+  'commission_amount',
+  'commission_calculated_at',
+];
+
+/** Removes order-level commission fields from GET /api/orders responses. */
+function stripOrderCommissionFields(order) {
+  if (!order || typeof order !== 'object') return order;
+  for (const key of ORDER_COMMISSION_RESPONSE_FIELDS) {
+    delete order[key];
+  }
+  return order;
+}
+
 // GET /api/orders - Get Orders List
 // Query params: page, limit, status, floor_id, table_id, order_type, start_date, end_date, start_time, end_time, order_source, business_id
 async function getOrders(req, res) {
@@ -2592,6 +2608,9 @@ async function getOrders(req, res) {
     attachRefundSummaries(orders, listRoSettings);
     await attachOrderPointsDetails(orders, db);
     await attachOrderRefundDetails(orders, db);
+    for (const ord of orders) {
+      stripOrderCommissionFields(ord);
+    }
 
     return res.status(200).json({
       success: true,
@@ -4385,6 +4404,7 @@ async function claimKitchenPrint(req, res) {
           refundPaymentRows
         );
         order.original_payments = extractOriginalPaymentLines(order, paymentRows);
+        stripOrderCommissionFields(order);
 
         return res.status(200).json({ success: true, order });
       } catch (error) {
@@ -6010,4 +6030,5 @@ async function claimKitchenPrint(req, res) {
       resolveCustomerRecord,
       itemKeyFor,
       computeKitchenDelta,
+      stripOrderCommissionFields,
     };

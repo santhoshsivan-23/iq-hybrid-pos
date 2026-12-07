@@ -1696,7 +1696,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               _headerCell('TYPE', flex: 2),
               _headerCell('COUPON / DISCOUNT', flex: 3),
               _headerCell('STATUS', flex: 3),
-              _headerCell('TOTAL AMOUNT', flex: 2, alignRight: true),
+              _headerCell('NET AMOUNT', flex: 2, alignRight: true),
             ],
           ),
         ),
@@ -1736,6 +1736,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final refundStatus = ord['refund_status'] as String? ?? 'No Refund';
     final refundedAmt  = AppConstants.parseDouble(ord['total_refunded_amount']);
     final grandTotal   = AppConstants.parseDouble(ord['grand_total']);
+    final netAmount    = (grandTotal - refundedAmt).clamp(0.0, double.infinity);
     final normalDisc   = AppConstants.parseDouble(ord['discount_amount']);
     final couponInfo   = ReceiptOrder.fromOrderMap(ord);
     final isPending    = (status == 'Pending');
@@ -1856,34 +1857,17 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               ),
             ),
 
-            // Total Amount
+            // Net Amount (after refund)
             Expanded(
               flex: 2,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '₹${grandTotal.toStringAsFixed(2)}',
-                    textAlign: TextAlign.right,
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: refundStatus == 'Fully Refunded' ? const Color(0xFF94A3B8) : AppConstants.posTextDark,
-                      decoration: refundStatus == 'Fully Refunded' ? TextDecoration.lineThrough : null,
-                    ),
-                  ),
-                  if (refundedAmt > 0)
-                    Text(
-                      'Ref: -₹${refundedAmt.toStringAsFixed(2)}',
-                      textAlign: TextAlign.right,
-                      style: GoogleFonts.inter(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFFF59E0B),
-                      ),
-                    ),
-                ],
+              child: Text(
+                '₹${netAmount.toStringAsFixed(2)}',
+                textAlign: TextAlign.right,
+                style: GoogleFonts.inter(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.posTextDark,
+                ),
               ),
             ),
           ],
