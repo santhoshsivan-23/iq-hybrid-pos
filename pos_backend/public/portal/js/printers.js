@@ -582,11 +582,16 @@
       return;
     }
 
-    var locCheck = state.locationPicker
-      ? state.locationPicker.validate()
-      : { valid: true, locationId: Portal.Location.resolveForWrite() };
-    if (!locCheck.valid) {
-      showAlert(locCheck.message);
+    var locErr = state.locationPicker ? state.locationPicker.validate() : null;
+    if (locErr) {
+      showAlert(locErr);
+      return;
+    }
+    var selectedLocationId = state.locationPicker
+      ? state.locationPicker.getSelectedId()
+      : Portal.Location.resolveForWrite();
+    if (!selectedLocationId) {
+      showAlert('Please select a business location.');
       return;
     }
 
@@ -597,7 +602,7 @@
 
     var payload = {
       business_id: user.business_id,
-      location_id: locCheck.locationId,
+      location_id: selectedLocationId,
       printer_name: printerName,
       connection_type: connType,
       paper_size: paperSize,
@@ -622,7 +627,7 @@
     submitBtn.disabled = true;
     submitBtn.textContent = 'Saving…';
 
-    var reqOpts = { locationId: locCheck.locationId };
+    var reqOpts = { locationId: selectedLocationId };
     var promise;
     if (state.editingId) {
       promise = Api.put('/api/printers/' + state.editingId, payload, reqOpts);

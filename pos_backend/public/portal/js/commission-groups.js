@@ -341,15 +341,21 @@
       return showModalError('Select at least one category for this commission group.');
     }
 
-    var locCheck = state.locationPicker
-      ? state.locationPicker.validate()
-      : { valid: true, locationIds: [] };
-    if (!locCheck.valid) return showModalError(locCheck.message);
+    var locErr = state.locationPicker ? state.locationPicker.validate() : null;
+    if (locErr) return showModalError(locErr);
+
+    var selectedLocationIds = state.locationPicker
+      ? state.locationPicker.getSelectedIds()
+      : [];
+    if (selectedLocationIds.length === 0) {
+      var fallbackLoc = Portal.Location.resolveForWrite();
+      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
+    }
 
     var body = {
       name: trimmedName,
-      location_ids: locCheck.locationIds,
-      location_id: locCheck.locationIds[0],
+      location_ids: selectedLocationIds,
+      location_id: selectedLocationIds[0],
       target_type: state.targetType,
       commission_type: typeSelect.value,
       minimum_units: minUnits,
@@ -364,9 +370,9 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var reqOpts = locCheck.locationIds.length > 1
+    var reqOpts = selectedLocationIds.length > 1
       ? { locationId: 'all' }
-      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
+      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var req = state.editingId
       ? Api.put('/api/sales-commission/groups/' + state.editingId, body, reqOpts)
       : Api.post('/api/sales-commission/groups', body, reqOpts);

@@ -385,17 +385,23 @@
       parsedCommission = Math.round(numComm * 100) / 100;
     }
 
-    var locCheck = locationPicker
-      ? locationPicker.validate()
-      : { valid: true, locationIds: [] };
-    if (!locCheck.valid) return showModalError(locCheck.message);
+    var locErr = locationPicker ? locationPicker.validate() : null;
+    if (locErr) return showModalError(locErr);
+
+    var selectedLocationIds = locationPicker
+      ? locationPicker.getSelectedIds()
+      : [];
+    if (selectedLocationIds.length === 0) {
+      var fallbackLoc = Portal.Location.resolveForWrite();
+      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
+    }
 
     var body = {
       username: document.getElementById('username').value.trim(),
       email: document.getElementById('email').value.trim(),
       status: document.getElementById('status').value,
-      location_ids: locCheck.locationIds,
-      location_id: locCheck.locationIds[0],
+      location_ids: selectedLocationIds,
+      location_id: selectedLocationIds[0],
       commission_mode: mode,
       sales_commission_percentage: allowsUserRules ? parsedCommission : null,
       commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
@@ -415,9 +421,9 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var reqOpts = locCheck.locationIds.length > 1
+    var reqOpts = selectedLocationIds.length > 1
       ? { locationId: 'all' }
-      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
+      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var call = editingId
       ? Api.put('/api/users/' + editingId, body, reqOpts)
       : Api.post('/api/users', body, reqOpts);

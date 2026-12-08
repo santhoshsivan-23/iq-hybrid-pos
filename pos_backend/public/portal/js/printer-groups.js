@@ -399,21 +399,27 @@
       return;
     }
 
-    var locCheck = state.locationPicker
-      ? state.locationPicker.validate()
-      : { valid: true, locationIds: [] };
-    if (!locCheck.valid) {
-      alertBox.textContent = locCheck.message;
+    var locErr = state.locationPicker ? state.locationPicker.validate() : null;
+    if (locErr) {
+      alertBox.textContent = locErr;
       alertBox.classList.add('show');
       return;
+    }
+
+    var selectedLocationIds = state.locationPicker
+      ? state.locationPicker.getSelectedIds()
+      : [];
+    if (selectedLocationIds.length === 0) {
+      var fallbackLoc = Portal.Location.resolveForWrite();
+      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
     }
 
     var payload = {
       name: name,
       description: description || null,
       assignment_type: state.assignmentType,
-      location_ids: locCheck.locationIds,
-      location_id: locCheck.locationIds[0],
+      location_ids: selectedLocationIds,
+      location_id: selectedLocationIds[0],
       category_ids: state.assignmentType === 'Category' ? Array.from(state.selectedCategoryIds) : [],
       product_ids: state.assignmentType === 'Product' ? Array.from(state.selectedProductIds) : [],
     };
@@ -422,9 +428,9 @@
     submitBtn.textContent = state.editingId ? 'Updating...' : 'Saving...';
     alertBox.classList.remove('show');
 
-    var reqOpts = locCheck.locationIds.length > 1
+    var reqOpts = selectedLocationIds.length > 1
       ? { locationId: 'all' }
-      : (locCheck.locationIds[0] ? { locationId: locCheck.locationIds[0] } : undefined);
+      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var request = state.editingId
       ? Api.put('/api/printer-groups/' + state.editingId, payload, reqOpts)
       : Api.post('/api/printer-groups', payload, reqOpts);

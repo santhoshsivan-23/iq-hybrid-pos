@@ -225,13 +225,18 @@
     event.preventDefault();
     clearModalAlert();
 
-    var locCheck = locationPicker
-      ? locationPicker.validate()
-      : { valid: true, locationId: Portal.Location.resolveForWrite() };
-    if (!locCheck.valid) return showModalError(locCheck.message);
+    var locErr = locationPicker ? locationPicker.validate() : null;
+    if (locErr) return showModalError(locErr);
+
+    var selectedLocationId = locationPicker
+      ? locationPicker.getSelectedId()
+      : Portal.Location.resolveForWrite();
+    if (!selectedLocationId) {
+      return showModalError('Please select a business location.');
+    }
 
     var body = {
-      location_id: locCheck.locationId,
+      location_id: selectedLocationId,
       terminal_name: document.getElementById('terminal_name').value.trim(),
       terminal_code: document.getElementById('terminal_code').value.trim(),
       terminal_type: typeSelect.value,
@@ -244,7 +249,7 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var reqOpts = { locationId: locCheck.locationId };
+    var reqOpts = { locationId: selectedLocationId };
     var call = editingId
       ? Api.put('/api/terminals/' + editingId, body, reqOpts)
       : Api.post('/api/terminals', body, reqOpts);
