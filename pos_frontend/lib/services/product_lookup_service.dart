@@ -136,15 +136,21 @@ class ProductLookupService {
       try {
         bId = (await resolveBusinessId()).trim();
       } catch (_) {}
-      final bizParam = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final headers = await AuthService.instance.getAuthHeaders();
+      if (bId.isNotEmpty) {
+        headers['X-Business-Id'] = bId;
+      }
+      final locId = await AuthService.instance.getLocationId();
+      final qParams = <String>[
+        if (bId.isNotEmpty) 'business_id=${Uri.encodeComponent(bId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final qStr = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}$bizParam',
+        '${AppConstants.baseUrl}/api/products/barcode/${Uri.encodeComponent(code)}$qStr',
       );
       final response = await client
-          .get(uri, headers: {
-            ...AppConstants.apiHeaders,
-            if (bId.isNotEmpty) 'X-Business-Id': bId,
-          })
+          .get(uri, headers: headers)
           .timeout(_timeout);
 
       // 404 is the documented "no such barcode" answer, not a transport

@@ -709,7 +709,7 @@ async function syncLegacyModifiersToProductSet(
 /**
  * Batch-attach `modifier_sets` onto formatted product objects and their nested `combo_items`.
  */
-async function attachModifierSetsToFormattedProducts(runner = db, defaultBusinessId = null, products = []) {
+async function attachModifierSetsToFormattedProducts(runner = db, defaultBusinessId = null, products = [], { locationId = null } = {}) {
   if (!Array.isArray(products) || products.length === 0) return products;
 
   const idsByBiz = new Map();
@@ -735,7 +735,7 @@ async function attachModifierSetsToFormattedProducts(runner = db, defaultBusines
 
   const mapsByBiz = new Map();
   for (const [bKey, idSet] of idsByBiz.entries()) {
-    const setsMap = await getActiveModifierSetsForProductIds(runner, bKey, Array.from(idSet));
+    const setsMap = await getActiveModifierSetsForProductIds(runner, bKey, Array.from(idSet), locationId);
     mapsByBiz.set(bKey, setsMap);
   }
 

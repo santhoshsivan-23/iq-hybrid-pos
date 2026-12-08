@@ -277,6 +277,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
     try {
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/reports/today/generate');
       final res = await client
@@ -285,6 +286,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
             headers: headers,
             body: jsonEncode({
               if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'startDate': startStr,
               'endDate': endStr,
               'report_type': reportType.apiValue,
@@ -388,6 +390,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
       try {
         final headers = await AuthService.instance.getAuthHeaders(isJson: true);
         final bizId = await AuthService.instance.getBusinessId();
+        final locId = await AuthService.instance.getLocationId();
         final uri = Uri.parse(
           '${AppConstants.baseUrl}/api/reports/today/generated/$jobId/retry',
         );
@@ -397,6 +400,7 @@ class TodayReportBackgroundService extends ChangeNotifier {
               headers: headers,
               body: jsonEncode({
                 if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+                if (locId != null && locId > 0) 'location_id': locId,
               }),
             )
             .timeout(const Duration(seconds: 15));

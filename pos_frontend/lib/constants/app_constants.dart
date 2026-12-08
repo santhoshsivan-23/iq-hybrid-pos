@@ -48,10 +48,11 @@ static const String dynamicQrBaseUrl = 'http://10.25.6.163:5173';
     'ngrok-skip-browser-warning': 'true',
   };
 
-  /// Builds request headers including auth token and mandatory business ID.
+  /// Builds request headers including auth token, business ID, and optional location ID.
   static Map<String, String> authedHeaders({
     String? token,
     String? businessId,
+    int? locationId,
     bool isJson = false,
   }) {
     final headers = <String, String>{
@@ -66,9 +67,13 @@ static const String dynamicQrBaseUrl = 'http://10.25.6.163:5173';
     if (businessId != null && businessId.isNotEmpty) {
       headers['X-Business-Id'] = businessId;
     }
+    if (locationId != null && locationId > 0) {
+      headers['X-Location-Id'] = locationId.toString();
+    }
     return headers;
   }
 
+  static const String locationsEndpoint = '/api/locations';
   static const String terminalsEndpoint = '/api/terminals';
   static const String sendReportEmailEndpoint = '/api/reports/send-email';
   static const String syncSettingsEndpoint = '/api/settings/sync';
@@ -84,6 +89,15 @@ static const String dynamicQrBaseUrl = 'http://10.25.6.163:5173';
 
   /// Whether the Send Email feature is enabled across the app (default: false).
   static const String prefEnableSendEmail = 'enable_send_email';
+
+  /// Selected operational branch ID & metadata. Committed atomically when
+  /// a terminal is chosen on TerminalSelectionScreen.
+  static const String prefLocationId = 'selected_location_id';
+  static const String prefLocation = 'selected_location';
+
+  /// Context key `"<businessId>:<locationId>"` identifying which branch's
+  /// catalog, settings, printers, and floor plan are currently cached locally.
+  static const String prefLastCachedLocationKey = 'last_cached_location_key';
 
   /// The terminal this device is acting as. Stored per device, not per user:
   /// the same login on the counter till and on a tablet is two terminals.

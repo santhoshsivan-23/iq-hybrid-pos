@@ -63,6 +63,21 @@ async function resolveBusinessIdForTerminal(terminalId, explicitBusinessId, runn
   return null;
 }
 
+async function resolveLocationForTerminal(terminalId, runner = db) {
+  const tid = parseTerminalId(terminalId);
+  if (!tid) return null;
+  try {
+    const [rows] = await runner.execute(
+      'SELECT location_id FROM terminals WHERE id = ? LIMIT 1',
+      [tid]
+    );
+    const lid = rows[0]?.location_id ? parseInt(rows[0].location_id, 10) : null;
+    return Number.isFinite(lid) && lid > 0 ? lid : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function resolveLocationIdsForSyncEntity(entityType, entityId, runner = db) {
   const mapDef =
     entityType === 'modifier'
@@ -117,7 +132,7 @@ async function markEntitiesUpdatedForAllTerminals(
     const itemLocIds = Array.isArray(item?.locationIds)
       ? item.locationIds.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0)
       : null;
-    const key = `${entityType}:${entityId}`;
+    const key = `${entityType}:${entityId}:${changeType}`;
     if (!seen.has(key)) {
       seen.add(key);
       cleanEntities.push({ entityType, entityId, changeType, locationIds: itemLocIds });
@@ -201,10 +216,13 @@ async function markEntitiesUpdatedForAllTerminals(
       const rowSql = [];
       const values = [];
       for (const ent of cleanEntities) {
-        let targetLocs = ent.locationIds || overrideLocIds;
-        if (!targetLocs) {
-          targetLocs = await resolveLocationIdsForSyncEntity(ent.entityType, ent.entityId, conn);
+        const explicitLocs = ent.locationIds ?? overrideLocIds;
+        if (Array.isArray(explicitLocs) && explicitLocs.length === 0) {
+          continue;
         }
+        const targetLocs = explicitLocs
+          ? explicitLocs
+          : await resolveLocationIdsForSyncEntity(ent.entityType, ent.entityId, conn);
         const targetLocSet = targetLocs && targetLocs.length > 0 ? new Set(targetLocs) : null;
 
         for (const t of terminals) {
@@ -288,8 +306,9 @@ async function markProductUpdatedForAllTerminals(
  * Check whether a specific terminal or business has any pending updates across
  * products, modifiers, and modifier sets.
  */
-async function getPendingSyncForTerminal(terminalId, businessId = null, runner = db) {
+async function getPendingSyncForTerminal(terminalId, businessId = null, runner = db, { locationId = null } = {}) {
   const tid = parseTerminalId(terminalId);
+  const locId = locationId ? parseInt(locationId, 10) : null;
   const bId = await resolveBusinessIdForTerminal(tid, businessId, runner);
   if (!bId) {
     return {
@@ -316,6 +335,19 @@ async function getPendingSyncForTerminal(terminalId, businessId = null, runner =
             AND sync_status = 'pending'
           ORDER BY updated_at DESC, entity_id ASC`,
         [bId, tid]
+      );
+      rows = r;
+    } else if (Number.isFinite(locId) && locId > 0) {
+      const [r] = await runner.execute(
+        `SELECT COALESCE(entity_type, 'product') AS entity_type,
+                COALESCE(NULLIF(entity_id, 0), product_id) AS entity_id,
+                change_type
+           FROM product_sync_tracking
+          WHERE business_id = ?
+            AND location_id = ?
+            AND sync_status = 'pending'
+          ORDER BY updated_at DESC, entity_id ASC`,
+        [bId, locId]
       );
       rows = r;
     } else {
@@ -599,6 +631,7 @@ async function cleanupDeletedTerminal(terminalId, businessId = null, runner = db
 module.exports = {
   parseTerminalId,
   resolveBusinessIdForTerminal,
+  resolveLocationForTerminal,
   markProductUpdatedForAllTerminals,
   markEntitiesUpdatedForAllTerminals,
   getPendingSyncForTerminal,

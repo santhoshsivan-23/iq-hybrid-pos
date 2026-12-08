@@ -10,6 +10,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import '../models/category_model.dart';
 import '../models/modifier_model.dart';
 import '../models/product_model.dart';
+import '../services/location_service.dart';
 import 'product_cache.dart';
 
 // ══════════════════════════════════════════════════════
@@ -71,7 +72,13 @@ class SqliteProductCache implements ProductCache {
   /// Bumped to 6 when the six serving schedule columns were added.
   /// Bumped to 7 when centralized modifiers & modifier sets tables were added.
   /// Bumped to 8 when `label_printer_enabled` column was added.
-  static const int _schemaVersion = 8;
+  /// Bumped to 9 when every table gained `location_id` for branch partitioning.
+  static const int _schemaVersion = 9;
+
+  static int _effectiveLocationId(int? locationId) {
+    if (locationId != null && locationId >= 0) return locationId;
+    return LocationService.instance.currentLocationId ?? 0;
+  }
 
   /// Rows per batch commit.
   ///
@@ -116,7 +123,7 @@ class SqliteProductCache implements ProductCache {
           version: _schemaVersion,
           onCreate: (db, version) => _createSchema(db),
           onUpgrade: (db, oldVersion, newVersion) async {
-            if (oldVersion >= 5 && newVersion <= 8) {
+            if (oldVersion >= 5) {
               if (oldVersion < 6) {
                 await _migrateToV6(db);
               }
@@ -126,10 +133,12 @@ class SqliteProductCache implements ProductCache {
               if (oldVersion < 8) {
                 await _migrateToV8(db);
               }
+              if (oldVersion < 9 && newVersion >= 9) {
+                await _migrateToV9(db);
+              }
               return;
             }
-            // The catalogue is a copy of the server's, never the original, so
-            // earlier schema changes throw it away and re-sync.
+            // Pre-v5 schemas have no business_id; drop and re-sync.
             await _dropSchema(db);
             await _createSchema(db);
           },
@@ -160,9 +169,10 @@ class SqliteProductCache implements ProductCache {
 
   static Future<void> _createSchema(Database db) async {
     await db.execute('''
-      CREATE TABLE products (
+      CREATE TABLE IF NOT EXISTS products (
         id            INTEGER NOT NULL,
         business_id   TEXT    NOT NULL,
+        location_id   INTEGER NOT NULL DEFAULT 0,
         name          TEXT    NOT NULL,
         subtitle      TEXT,
         category_id   INTEGER,
@@ -188,46 +198,42 @@ class SqliteProductCache implements ProductCache {
         serving_sequence   INTEGER,
         search_text        TEXT    NOT NULL DEFAULT '',
         payload            TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
-    // Every read is "this business, then narrow", so business_id leads each
-    // index. Category and status are how both ordering screens narrow the grid;
-    // search_text is the name/SKU haystack behind the search box.
     await db.execute(
-      'CREATE INDEX idx_products_category ON products(business_id, category_name)',
+      'CREATE INDEX IF NOT EXISTS idx_products_category ON products(business_id, location_id, category_name)',
     );
     await db.execute(
-      'CREATE INDEX idx_products_status ON products(business_id, status)',
+      'CREATE INDEX IF NOT EXISTS idx_products_status ON products(business_id, location_id, status)',
     );
     await db.execute(
-      'CREATE INDEX idx_products_sku ON products(business_id, sku)',
+      'CREATE INDEX IF NOT EXISTS idx_products_sku ON products(business_id, location_id, sku)',
     );
     await db.execute(
-      'CREATE INDEX idx_products_search ON products(business_id, search_text)',
+      'CREATE INDEX IF NOT EXISTS idx_products_search ON products(business_id, location_id, search_text)',
     );
-    // Indexed for the delta sync this is built to grow into: "everything the
-    // server changed since ..." is a range scan on this column.
     await db.execute(
-      'CREATE INDEX idx_products_updated ON products(business_id, updated_at)',
+      'CREATE INDEX IF NOT EXISTS idx_products_updated ON products(business_id, location_id, updated_at)',
     );
 
     await db.execute('''
-      CREATE TABLE categories (
+      CREATE TABLE IF NOT EXISTS categories (
         id          INTEGER NOT NULL,
         business_id TEXT    NOT NULL,
+        location_id INTEGER NOT NULL DEFAULT 0,
         name        TEXT    NOT NULL,
         description TEXT,
         status      TEXT    NOT NULL DEFAULT 'Active',
         position    INTEGER NOT NULL DEFAULT 0,
         payload     TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
     await db.execute('''
-      CREATE TABLE sync_meta (
+      CREATE TABLE IF NOT EXISTS sync_meta (
         key   TEXT PRIMARY KEY,
         value TEXT
       )
@@ -241,12 +247,13 @@ class SqliteProductCache implements ProductCache {
       CREATE TABLE IF NOT EXISTS modifiers (
         id          INTEGER NOT NULL,
         business_id TEXT    NOT NULL,
+        location_id INTEGER NOT NULL DEFAULT 0,
         name        TEXT    NOT NULL,
         price       REAL    NOT NULL DEFAULT 0,
         status      TEXT    NOT NULL DEFAULT 'Active',
         updated_at  TEXT,
         payload     TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
@@ -254,40 +261,43 @@ class SqliteProductCache implements ProductCache {
       CREATE TABLE IF NOT EXISTS modifier_sets (
         id            INTEGER NOT NULL,
         business_id   TEXT    NOT NULL,
+        location_id   INTEGER NOT NULL DEFAULT 0,
         name          TEXT    NOT NULL,
         min_selection INTEGER NOT NULL DEFAULT 0,
         max_selection INTEGER NOT NULL DEFAULT 1,
         status        TEXT    NOT NULL DEFAULT 'Active',
         updated_at    TEXT,
         payload       TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS modifier_set_products (
         business_id     TEXT    NOT NULL,
+        location_id     INTEGER NOT NULL DEFAULT 0,
         modifier_set_id INTEGER NOT NULL,
         product_id      INTEGER NOT NULL,
         display_order   INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (business_id, modifier_set_id, product_id)
+        PRIMARY KEY (business_id, location_id, modifier_set_id, product_id)
       )
     ''');
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_msp_biz_product ON modifier_set_products(business_id, product_id)',
+      'CREATE INDEX IF NOT EXISTS idx_msp_biz_product ON modifier_set_products(business_id, location_id, product_id)',
     );
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS modifier_set_modifiers (
         business_id     TEXT    NOT NULL,
+        location_id     INTEGER NOT NULL DEFAULT 0,
         modifier_set_id INTEGER NOT NULL,
         modifier_id     INTEGER NOT NULL,
         display_order   INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (business_id, modifier_set_id, modifier_id)
+        PRIMARY KEY (business_id, location_id, modifier_set_id, modifier_id)
       )
     ''');
     await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_msm_biz_set ON modifier_set_modifiers(business_id, modifier_set_id)',
+      'CREATE INDEX IF NOT EXISTS idx_msm_biz_set ON modifier_set_modifiers(business_id, location_id, modifier_set_id)',
     );
   }
 
@@ -323,6 +333,135 @@ class SqliteProductCache implements ProductCache {
     }
   }
 
+  /// Rebuilds v8 tables into v9 composite `(business_id, location_id, ...)`
+  /// schemas non-destructively, assigning legacy rows to `location_id = 0`.
+  static Future<void> _migrateToV9(Database db) async {
+    const tables = <String>[
+      'products',
+      'categories',
+      'modifiers',
+      'modifier_sets',
+      'modifier_set_products',
+      'modifier_set_modifiers',
+    ];
+    for (final tbl in tables) {
+      await db.execute('DROP TABLE IF EXISTS ${tbl}_v8_legacy');
+      final exists = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        [tbl],
+      );
+      if (exists.isNotEmpty) {
+        await db.execute('ALTER TABLE $tbl RENAME TO ${tbl}_v8_legacy');
+      }
+    }
+
+    const oldIndexes = <String>[
+      'idx_products_category',
+      'idx_products_status',
+      'idx_products_sku',
+      'idx_products_search',
+      'idx_products_updated',
+      'idx_msp_biz_product',
+      'idx_msm_biz_set',
+    ];
+    for (final idx in oldIndexes) {
+      await db.execute('DROP INDEX IF EXISTS $idx');
+    }
+
+    await _createSchema(db);
+
+    Future<bool> hasLegacy(String name) async {
+      final r = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        ['${name}_v8_legacy'],
+      );
+      return r.isNotEmpty;
+    }
+
+    if (await hasLegacy('products')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO products (
+          id, business_id, location_id, name, subtitle, category_id, category_name,
+          sku, barcode, brand, price, stock, track_stock, label_printer_enabled,
+          status, stock_status, image_url, local_image_path, product_type, updated_at,
+          serving_start_date, serving_end_date, serving_start_time, serving_end_time,
+          serving_days, serving_sequence, search_text, payload
+        )
+        SELECT
+          id, business_id, 0, name, subtitle, category_id, category_name,
+          sku, barcode, brand, price, stock, track_stock, label_printer_enabled,
+          status, stock_status, image_url, local_image_path, product_type, updated_at,
+          serving_start_date, serving_end_date, serving_start_time, serving_end_time,
+          serving_days, serving_sequence, search_text, payload
+        FROM products_v8_legacy
+      ''');
+    }
+    if (await hasLegacy('categories')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO categories (
+          id, business_id, location_id, name, description, status, position, payload
+        )
+        SELECT id, business_id, 0, name, description, status, position, payload
+        FROM categories_v8_legacy
+      ''');
+    }
+    if (await hasLegacy('modifiers')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO modifiers (
+          id, business_id, location_id, name, price, status, updated_at, payload
+        )
+        SELECT id, business_id, 0, name, price, status, updated_at, payload
+        FROM modifiers_v8_legacy
+      ''');
+    }
+    if (await hasLegacy('modifier_sets')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO modifier_sets (
+          id, business_id, location_id, name, min_selection, max_selection, status, updated_at, payload
+        )
+        SELECT id, business_id, 0, name, min_selection, max_selection, status, updated_at, payload
+        FROM modifier_sets_v8_legacy
+      ''');
+    }
+    if (await hasLegacy('modifier_set_products')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO modifier_set_products (
+          business_id, location_id, modifier_set_id, product_id, display_order
+        )
+        SELECT business_id, 0, modifier_set_id, product_id, display_order
+        FROM modifier_set_products_v8_legacy
+      ''');
+    }
+    if (await hasLegacy('modifier_set_modifiers')) {
+      await db.execute('''
+        INSERT OR REPLACE INTO modifier_set_modifiers (
+          business_id, location_id, modifier_set_id, modifier_id, display_order
+        )
+        SELECT business_id, 0, modifier_set_id, modifier_id, display_order
+        FROM modifier_set_modifiers_v8_legacy
+      ''');
+    }
+
+    // Scope legacy `synced_at:<businessId>` keys to location 0 so offline restore finds them.
+    final metaRows = await db.query('sync_meta');
+    for (final row in metaRows) {
+      final k = row['key']?.toString() ?? '';
+      if (k.startsWith('synced_at:') && ':'.allMatches(k).length == 1) {
+        final v = row['value'];
+        await db.insert(
+          'sync_meta',
+          {'key': '$k:0', 'value': v},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        await db.delete('sync_meta', where: 'key = ?', whereArgs: [k]);
+      }
+    }
+
+    for (final tbl in tables) {
+      await db.execute('DROP TABLE IF EXISTS ${tbl}_v8_legacy');
+    }
+  }
+
   static Future<void> _dropSchema(Database db) async {
     await db.execute('DROP TABLE IF EXISTS modifier_set_products');
     await db.execute('DROP TABLE IF EXISTS modifier_set_modifiers');
@@ -333,9 +472,9 @@ class SqliteProductCache implements ProductCache {
     await db.execute('DROP TABLE IF EXISTS sync_meta');
   }
 
-  /// `synced_at` is per business, so a till that has served two of them does
-  /// not report one's sync time as the other's.
-  static String _syncedAtKey(String businessId) => 'synced_at:$businessId';
+  /// `synced_at` is per `(business, location)`.
+  static String _syncedAtKey(String businessId, int locationId) =>
+      'synced_at:$businessId:$locationId';
 
   // ── Read ────────────────────────────────────────────────────
 
@@ -352,57 +491,56 @@ class SqliteProductCache implements ProductCache {
   ];
 
   @override
-  Future<CachedCatalog> read(String businessId) async {
+  Future<CachedCatalog> read(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.read(businessId);
+    if (db == null) return _fallback.read(businessId, locationId: locId);
 
     try {
-      // Ordered by id so the grid keeps a stable order between runs. Anything
-      // finer belongs to the screens, which sort and filter what they are given.
       final productRows = await db.query(
         'products',
         columns: _productSelectCols,
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'id ASC',
       );
       final categoryRows = await db.query(
         'categories',
         columns: const ['payload'],
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'position ASC, id ASC',
       );
       final modRows = await db.query(
         'modifiers',
         columns: const ['payload'],
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'name ASC, id ASC',
       );
       final setRows = await db.query(
         'modifier_sets',
         columns: const ['payload'],
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'name ASC, id ASC',
       );
       final mspRows = await db.query(
         'modifier_set_products',
         columns: const ['modifier_set_id', 'product_id'],
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'display_order ASC, product_id ASC',
       );
       final msmRows = await db.query(
         'modifier_set_modifiers',
         columns: const ['modifier_set_id', 'modifier_id'],
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'display_order ASC, modifier_id ASC',
       );
-      final syncedAt = await _readSyncedAt(db, businessId);
+      final syncedAt = await _readSyncedAt(db, businessId, locId);
 
       final prodIdsBySet = <int, List<int>>{};
       for (final row in mspRows) {
@@ -480,35 +618,29 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<ProductModel?> findByScanCode(String businessId, String code) async {
+  Future<ProductModel?> findByScanCode(
+    String businessId,
+    String code, {
+    int? locationId,
+  }) async {
     final wanted = code.trim();
     if (wanted.isEmpty) return null;
+    final locId = _effectiveLocationId(locationId);
 
     await open();
     final db = _db;
-    if (db == null) return _fallback.findByScanCode(businessId, wanted);
+    if (db == null) {
+      return _fallback.findByScanCode(businessId, wanted, locationId: locId);
+    }
 
     try {
-      // Two matches in one statement, ordered so the SKU wins a tie — the same
-      // rule the server applies, so a scan resolves to the same product whether
-      // it was answered from here or from the API.
-      //
-      // COLLATE NOCASE because a Code 39 label only carries upper case: a SKU
-      // stored as `chk-bur-001` comes back off the gun as `CHK-BUR-001`, and an
-      // exact comparison would send a scan to the network for a product that is
-      // already on the device. It costs the index on (business_id, sku), whose
-      // collation is binary — so `business_id` still narrows the scan to this
-      // business's rows, and only those are compared.
-      //
-      // Raw rather than `query` because the tie-breaker is a bound value inside
-      // ORDER BY, which `whereArgs` cannot reach.
       final rows = await db.rawQuery(
         'SELECT payload, local_image_path, label_printer_enabled, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
-        ' WHERE business_id = ? '
+        ' WHERE business_id = ? AND location_id = ? '
         '   AND (sku = ? COLLATE NOCASE OR barcode = ? COLLATE NOCASE) '
         ' ORDER BY (sku = ? COLLATE NOCASE) DESC, id ASC '
         ' LIMIT 1',
-        [businessId, wanted, wanted, wanted],
+        [businessId, locId, wanted, wanted, wanted],
       );
       if (rows.isEmpty) return null;
       return _decodeProductRow(rows.first);
@@ -522,26 +654,33 @@ class SqliteProductCache implements ProductCache {
   Future<List<ProductModel>> searchProducts(
     String businessId,
     String query, {
+    int? locationId,
     int limit = 50,
   }) async {
     final wanted = query.trim();
     if (wanted.isEmpty) return const [];
+    final locId = _effectiveLocationId(locationId);
 
     await open();
     final db = _db;
     if (db == null) {
-      return _fallback.searchProducts(businessId, wanted, limit: limit);
+      return _fallback.searchProducts(
+        businessId,
+        wanted,
+        locationId: locId,
+        limit: limit,
+      );
     }
 
     try {
       final likePattern = '%$wanted%';
       final hasBizId = businessId.trim().isNotEmpty;
       final whereClause = hasBizId
-          ? 'business_id = ? AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)'
-          : '(name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)';
+          ? 'business_id = ? AND location_id = ? AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)'
+          : 'location_id = ? AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR search_text LIKE ?)';
       final whereArgs = hasBizId
-          ? [businessId, likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit]
-          : [likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit];
+          ? [businessId, locId, likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit]
+          : [locId, likePattern, likePattern, likePattern, likePattern, wanted, wanted, wanted, limit];
 
       final rows = await db.rawQuery(
         'SELECT payload, local_image_path, label_printer_enabled, serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence FROM products '
@@ -566,62 +705,64 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<bool> retainOnly(String businessId) async {
+  Future<bool> retainOnly(String businessId, {int? locationId}) async {
     if (businessId.trim().isEmpty) return false;
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.retainOnly(businessId);
+    if (db == null) return _fallback.retainOnly(businessId, locationId: locId);
 
     try {
       var dropped = false;
       await db.transaction((txn) async {
         final removed = await txn.delete(
           'products',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         final removedCats = await txn.delete(
           'categories',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'modifiers',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'modifier_sets',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'modifier_set_products',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'modifier_set_modifiers',
-          where: 'business_id != ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'sync_meta',
           where: 'key LIKE ? AND key != ?',
-          whereArgs: ['synced_at:%', _syncedAtKey(businessId)],
+          whereArgs: ['synced_at:%', _syncedAtKey(businessId, locId)],
         );
 
         dropped = removed > 0 || removedCats > 0;
         if (removed > 0) {
           debugPrint(
             'Product cache: dropped $removed product(s) belonging to another '
-            'business.',
+            'business or location.',
           );
         }
       });
+      await _fallback.retainOnly(businessId, locationId: locId);
       return dropped;
     } catch (error) {
-      debugPrint('Product cache scope-to-business failed: $error');
+      debugPrint('Product cache scope-to-location failed: $error');
       return false;
     }
   }
@@ -699,12 +840,16 @@ class SqliteProductCache implements ProductCache {
     }
   }
 
-  static Future<DateTime?> _readSyncedAt(Database db, String businessId) async {
+  static Future<DateTime?> _readSyncedAt(
+    Database db,
+    String businessId,
+    int locationId,
+  ) async {
     final rows = await db.query(
       'sync_meta',
       columns: const ['value'],
       where: 'key = ?',
-      whereArgs: [_syncedAtKey(businessId)],
+      whereArgs: [_syncedAtKey(businessId, locationId)],
       limit: 1,
     );
     if (rows.isEmpty) return null;
@@ -716,17 +861,20 @@ class SqliteProductCache implements ProductCache {
   @override
   Future<void> replaceCatalog({
     required String businessId,
+    int? locationId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
     List<ModifierModel> modifiers = const [],
     List<ModifierSetModel> modifierSets = const [],
   }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
     if (db == null) {
       return _fallback.replaceCatalog(
         businessId: businessId,
+        locationId: locId,
         products: products,
         categories: categories,
         syncedAt: syncedAt,
@@ -739,13 +887,13 @@ class SqliteProductCache implements ProductCache {
       await db.transaction((txn) async {
         await txn.delete(
           'products',
-          where: 'business_id = ?',
-          whereArgs: [businessId],
+          where: 'business_id = ? AND location_id = ?',
+          whereArgs: [businessId, locId],
         );
         await txn.delete(
           'categories',
-          where: 'business_id = ?',
-          whereArgs: [businessId],
+          where: 'business_id = ? AND location_id = ?',
+          whereArgs: [businessId, locId],
         );
 
         for (var start = 0; start < products.length; start += _batchSize) {
@@ -754,7 +902,7 @@ class SqliteProductCache implements ProductCache {
           for (final product in products.sublist(start, end)) {
             batch.insert(
               'products',
-              _productRow(businessId, product),
+              _productRow(businessId, locId, product),
               conflictAlgorithm: ConflictAlgorithm.replace,
             );
           }
@@ -765,14 +913,14 @@ class SqliteProductCache implements ProductCache {
         for (var i = 0; i < categories.length; i++) {
           categoryBatch.insert(
             'categories',
-            _categoryRow(businessId, categories[i], i),
+            _categoryRow(businessId, locId, categories[i], i),
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
         await categoryBatch.commit(noResult: true);
 
-        await _writeModifierCatalog(txn, businessId, modifiers, modifierSets);
-        await _writeSyncedAt(txn, businessId, syncedAt);
+        await _writeModifierCatalog(txn, businessId, locId, modifiers, modifierSets);
+        await _writeSyncedAt(txn, businessId, locId, syncedAt);
       });
     } catch (error) {
       debugPrint('Product cache write failed: $error');
@@ -782,14 +930,17 @@ class SqliteProductCache implements ProductCache {
   @override
   Future<void> replaceModifiers({
     required String businessId,
+    int? locationId,
     required List<ModifierModel> modifiers,
     required List<ModifierSetModel> modifierSets,
   }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
     if (db == null) {
       return _fallback.replaceModifiers(
         businessId: businessId,
+        locationId: locId,
         modifiers: modifiers,
         modifierSets: modifierSets,
       );
@@ -797,7 +948,7 @@ class SqliteProductCache implements ProductCache {
 
     try {
       await db.transaction((txn) async {
-        await _writeModifierCatalog(txn, businessId, modifiers, modifierSets);
+        await _writeModifierCatalog(txn, businessId, locId, modifiers, modifierSets);
       });
     } catch (error) {
       debugPrint('Product cache replaceModifiers failed: $error');
@@ -807,11 +958,15 @@ class SqliteProductCache implements ProductCache {
   @override
   Future<void> upsertModifiers(
     String businessId,
-    List<ModifierModel> modifiers,
-  ) async {
+    List<ModifierModel> modifiers, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.upsertModifiers(businessId, modifiers);
+    if (db == null) {
+      return _fallback.upsertModifiers(businessId, modifiers, locationId: locId);
+    }
     if (modifiers.isEmpty) return;
 
     try {
@@ -823,6 +978,7 @@ class SqliteProductCache implements ProductCache {
             {
               'id': m.id,
               'business_id': businessId,
+              'location_id': locId,
               'name': m.name,
               'price': m.price,
               'status': m.status,
@@ -840,10 +996,17 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeModifiers(String businessId, List<int> ids) async {
+  Future<void> removeModifiers(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.removeModifiers(businessId, ids);
+    if (db == null) {
+      return _fallback.removeModifiers(businessId, ids, locationId: locId);
+    }
     if (ids.isEmpty) return;
 
     try {
@@ -851,13 +1014,13 @@ class SqliteProductCache implements ProductCache {
       await db.transaction((txn) async {
         await txn.delete(
           'modifier_set_modifiers',
-          where: 'business_id = ? AND modifier_id IN ($ph)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND modifier_id IN ($ph)',
+          whereArgs: [businessId, locId, ...ids],
         );
         await txn.delete(
           'modifiers',
-          where: 'business_id = ? AND id IN ($ph)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND id IN ($ph)',
+          whereArgs: [businessId, locId, ...ids],
         );
       });
     } catch (error) {
@@ -868,11 +1031,19 @@ class SqliteProductCache implements ProductCache {
   @override
   Future<void> upsertModifierSets(
     String businessId,
-    List<ModifierSetModel> modifierSets,
-  ) async {
+    List<ModifierSetModel> modifierSets, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.upsertModifierSets(businessId, modifierSets);
+    if (db == null) {
+      return _fallback.upsertModifierSets(
+        businessId,
+        modifierSets,
+        locationId: locId,
+      );
+    }
     if (modifierSets.isEmpty) return;
 
     try {
@@ -883,6 +1054,7 @@ class SqliteProductCache implements ProductCache {
             {
               'id': ms.id,
               'business_id': businessId,
+              'location_id': locId,
               'name': ms.name,
               'min_selection': ms.minSelection,
               'max_selection': ms.maxSelection,
@@ -892,7 +1064,7 @@ class SqliteProductCache implements ProductCache {
             },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
-          await _writeModifierSetMappings(txn, businessId, ms);
+          await _writeModifierSetMappings(txn, businessId, locId, ms);
         }
       });
     } catch (error) {
@@ -901,10 +1073,17 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeModifierSets(String businessId, List<int> ids) async {
+  Future<void> removeModifierSets(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.removeModifierSets(businessId, ids);
+    if (db == null) {
+      return _fallback.removeModifierSets(businessId, ids, locationId: locId);
+    }
     if (ids.isEmpty) return;
 
     try {
@@ -912,18 +1091,18 @@ class SqliteProductCache implements ProductCache {
       await db.transaction((txn) async {
         await txn.delete(
           'modifier_set_products',
-          where: 'business_id = ? AND modifier_set_id IN ($ph)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND modifier_set_id IN ($ph)',
+          whereArgs: [businessId, locId, ...ids],
         );
         await txn.delete(
           'modifier_set_modifiers',
-          where: 'business_id = ? AND modifier_set_id IN ($ph)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND modifier_set_id IN ($ph)',
+          whereArgs: [businessId, locId, ...ids],
         );
         await txn.delete(
           'modifier_sets',
-          where: 'business_id = ? AND id IN ($ph)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND id IN ($ph)',
+          whereArgs: [businessId, locId, ...ids],
         );
       });
     } catch (error) {
@@ -934,13 +1113,22 @@ class SqliteProductCache implements ProductCache {
   static Future<void> _writeModifierCatalog(
     DatabaseExecutor txn,
     String businessId,
+    int locationId,
     List<ModifierModel> modifiers,
     List<ModifierSetModel> modifierSets,
   ) async {
-    await txn.delete('modifier_set_products', where: 'business_id = ?', whereArgs: [businessId]);
-    await txn.delete('modifier_set_modifiers', where: 'business_id = ?', whereArgs: [businessId]);
-    await txn.delete('modifier_sets', where: 'business_id = ?', whereArgs: [businessId]);
-    await txn.delete('modifiers', where: 'business_id = ?', whereArgs: [businessId]);
+    await txn.delete('modifier_set_products',
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locationId]);
+    await txn.delete('modifier_set_modifiers',
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locationId]);
+    await txn.delete('modifier_sets',
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locationId]);
+    await txn.delete('modifiers',
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locationId]);
 
     if (modifiers.isNotEmpty) {
       final modBatch = txn.batch();
@@ -950,6 +1138,7 @@ class SqliteProductCache implements ProductCache {
           {
             'id': m.id,
             'business_id': businessId,
+            'location_id': locationId,
             'name': m.name,
             'price': m.price,
             'status': m.status,
@@ -968,6 +1157,7 @@ class SqliteProductCache implements ProductCache {
         {
           'id': ms.id,
           'business_id': businessId,
+          'location_id': locationId,
           'name': ms.name,
           'min_selection': ms.minSelection,
           'max_selection': ms.maxSelection,
@@ -977,24 +1167,25 @@ class SqliteProductCache implements ProductCache {
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
-      await _writeModifierSetMappings(txn, businessId, ms);
+      await _writeModifierSetMappings(txn, businessId, locationId, ms);
     }
   }
 
   static Future<void> _writeModifierSetMappings(
     DatabaseExecutor txn,
     String businessId,
+    int locationId,
     ModifierSetModel ms,
   ) async {
     await txn.delete(
       'modifier_set_products',
-      where: 'business_id = ? AND modifier_set_id = ?',
-      whereArgs: [businessId, ms.id],
+      where: 'business_id = ? AND location_id = ? AND modifier_set_id = ?',
+      whereArgs: [businessId, locationId, ms.id],
     );
     await txn.delete(
       'modifier_set_modifiers',
-      where: 'business_id = ? AND modifier_set_id = ?',
-      whereArgs: [businessId, ms.id],
+      where: 'business_id = ? AND location_id = ? AND modifier_set_id = ?',
+      whereArgs: [businessId, locationId, ms.id],
     );
 
     final batch = txn.batch();
@@ -1003,6 +1194,7 @@ class SqliteProductCache implements ProductCache {
         'modifier_set_products',
         {
           'business_id': businessId,
+          'location_id': locationId,
           'modifier_set_id': ms.id,
           'product_id': ms.productIds[i],
           'display_order': i,
@@ -1015,6 +1207,7 @@ class SqliteProductCache implements ProductCache {
         'modifier_set_modifiers',
         {
           'business_id': businessId,
+          'location_id': locationId,
           'modifier_set_id': ms.id,
           'modifier_id': ms.modifierIds[i],
           'display_order': i,
@@ -1031,14 +1224,17 @@ class SqliteProductCache implements ProductCache {
   Future<void> upsertProducts(
     String businessId,
     List<ProductModel> products, {
+    int? locationId,
     DateTime? syncedAt,
   }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
     if (db == null) {
       return _fallback.upsertProducts(
         businessId,
         products,
+        locationId: locId,
         syncedAt: syncedAt,
       );
     }
@@ -1052,14 +1248,14 @@ class SqliteProductCache implements ProductCache {
           for (final product in products.sublist(start, end)) {
             batch.insert(
               'products',
-              _productRow(businessId, product),
+              _productRow(businessId, locId, product),
               conflictAlgorithm: ConflictAlgorithm.replace,
             );
           }
           await batch.commit(noResult: true);
         }
         if (syncedAt != null) {
-          await _writeSyncedAt(txn, businessId, syncedAt);
+          await _writeSyncedAt(txn, businessId, locId, syncedAt);
         }
       });
     } catch (error) {
@@ -1068,10 +1264,17 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeProducts(String businessId, List<int> ids) async {
+  Future<void> removeProducts(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.removeProducts(businessId, ids);
+    if (db == null) {
+      return _fallback.removeProducts(businessId, ids, locationId: locId);
+    }
     if (ids.isEmpty) return;
 
     try {
@@ -1079,13 +1282,13 @@ class SqliteProductCache implements ProductCache {
       await db.transaction((txn) async {
         await txn.delete(
           'modifier_set_products',
-          where: 'business_id = ? AND product_id IN ($placeholders)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND product_id IN ($placeholders)',
+          whereArgs: [businessId, locId, ...ids],
         );
         await txn.delete(
           'products',
-          where: 'business_id = ? AND id IN ($placeholders)',
-          whereArgs: [businessId, ...ids],
+          where: 'business_id = ? AND location_id = ? AND id IN ($placeholders)',
+          whereArgs: [businessId, locId, ...ids],
         );
       });
     } catch (error) {
@@ -1099,9 +1302,18 @@ class SqliteProductCache implements ProductCache {
     int productId,
     int? stock,
     String stockStatus, {
+    int? locationId,
     bool? trackStock,
   }) async {
-    await _fallback.updateStockDirect(businessId, productId, stock, stockStatus, trackStock: trackStock);
+    final locId = _effectiveLocationId(locationId);
+    await _fallback.updateStockDirect(
+      businessId,
+      productId,
+      stock,
+      stockStatus,
+      locationId: locId,
+      trackStock: trackStock,
+    );
 
     await open();
     final db = _db;
@@ -1111,8 +1323,8 @@ class SqliteProductCache implements ProductCache {
       final rows = await db.query(
         'products',
         columns: const ['payload'],
-        where: 'business_id = ? AND id = ?',
-        whereArgs: [businessId, productId],
+        where: 'business_id = ? AND location_id = ? AND id = ?',
+        whereArgs: [businessId, locId, productId],
         limit: 1,
       );
 
@@ -1142,8 +1354,8 @@ class SqliteProductCache implements ProductCache {
       await db.update(
         'products',
         values,
-        where: 'business_id = ? AND id = ?',
-        whereArgs: [businessId, productId],
+        where: 'business_id = ? AND location_id = ? AND id = ?',
+        whereArgs: [businessId, locId, productId],
       );
     } catch (error) {
       debugPrint('Product cache updateStockDirect failed: $error');
@@ -1153,21 +1365,22 @@ class SqliteProductCache implements ProductCache {
   @override
   Future<void> upsertCategories(
     String businessId,
-    List<CategoryModel> categories,
-  ) async {
+    List<CategoryModel> categories, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.upsertCategories(businessId, categories);
+    if (db == null) {
+      return _fallback.upsertCategories(businessId, categories, locationId: locId);
+    }
     if (categories.isEmpty) return;
 
     try {
       await db.transaction((txn) async {
-        // A category the till has not seen goes to the end of the tab strip.
-        // Re-deriving every position from the server's order is the refresh's
-        // job; a single add must not reshuffle the row under the cashier.
         final maxRow = await txn.rawQuery(
-          'SELECT MAX(position) AS max_position FROM categories WHERE business_id = ?',
-          [businessId],
+          'SELECT MAX(position) AS max_position FROM categories WHERE business_id = ? AND location_id = ?',
+          [businessId, locId],
         );
         var next =
             (int.tryParse('${maxRow.first['max_position']}') ?? -1) + 1;
@@ -1177,8 +1390,8 @@ class SqliteProductCache implements ProductCache {
           final existing = await txn.query(
             'categories',
             columns: const ['position'],
-            where: 'business_id = ? AND id = ?',
-            whereArgs: [businessId, category.id],
+            where: 'business_id = ? AND location_id = ? AND id = ?',
+            whereArgs: [businessId, locId, category.id],
             limit: 1,
           );
           final position = existing.isEmpty
@@ -1187,7 +1400,7 @@ class SqliteProductCache implements ProductCache {
 
           batch.insert(
             'categories',
-            _categoryRow(businessId, category, position),
+            _categoryRow(businessId, locId, category, position),
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
@@ -1199,18 +1412,25 @@ class SqliteProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeCategories(String businessId, List<int> ids) async {
+  Future<void> removeCategories(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     final db = _db;
-    if (db == null) return _fallback.removeCategories(businessId, ids);
+    if (db == null) {
+      return _fallback.removeCategories(businessId, ids, locationId: locId);
+    }
     if (ids.isEmpty) return;
 
     try {
       final placeholders = List.filled(ids.length, '?').join(',');
       await db.delete(
         'categories',
-        where: 'business_id = ? AND id IN ($placeholders)',
-        whereArgs: [businessId, ...ids],
+        where: 'business_id = ? AND location_id = ? AND id IN ($placeholders)',
+        whereArgs: [businessId, locId, ...ids],
       );
     } catch (error) {
       debugPrint('Product cache category delete failed: $error');
@@ -1243,12 +1463,13 @@ class SqliteProductCache implements ProductCache {
   static Future<void> _writeSyncedAt(
     DatabaseExecutor txn,
     String businessId,
+    int locationId,
     DateTime syncedAt,
   ) async {
     await txn.insert(
       'sync_meta',
       {
-        'key': _syncedAtKey(businessId),
+        'key': _syncedAtKey(businessId, locationId),
         'value': syncedAt.toUtc().toIso8601String(),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
@@ -1257,11 +1478,13 @@ class SqliteProductCache implements ProductCache {
 
   static Map<String, Object?> _productRow(
     String businessId,
+    int locationId,
     ProductModel product,
   ) {
     return {
       'id': product.id,
       'business_id': businessId,
+      'location_id': locationId,
       'name': product.name,
       'subtitle': product.subtitle,
       'category_id': product.categoryId,
@@ -1292,17 +1515,17 @@ class SqliteProductCache implements ProductCache {
 
   static Map<String, Object?> _categoryRow(
     String businessId,
+    int locationId,
     CategoryModel category,
     int index,
   ) {
     return {
       'id': category.id,
       'business_id': businessId,
+      'location_id': locationId,
       'name': category.name,
       'description': category.description,
       'status': category.status,
-      // The API's order is the order the category tabs are shown in, and it is
-      // not derivable from any column — so it is stored rather than re-sorted.
       'position': index,
       'payload': jsonEncode(category.toJson()),
     };

@@ -308,25 +308,46 @@ exports.updateModifier = async (req, res) => {
     const { affectedSetIds, affectedProductIds, parentComboIds } =
       await collectAffectedEntitiesForModifier(db, businessId, id);
 
-    const unionLocIds = [...new Set([...oldLocIds, ...nextLocationIds])];
-    await markCascadeSync({
-      businessId,
-      originTerminalId: getOriginTerminalId(req),
-      locationIds: unionLocIds,
-      modifiers: [{ id, changeType: 'updated' }],
-      modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
-      productIds: affectedProductIds,
-      parentComboIds,
-    });
+    const removedLocIds = oldLocIds.filter((lid) => !nextLocationIds.includes(lid));
+    if (nextLocationIds.length > 0) {
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: nextLocationIds,
+        modifiers: [{ id, changeType: 'updated' }],
+        modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
+        productIds: affectedProductIds,
+        parentComboIds,
+      });
 
-    emitToBusiness(businessId, 'modifier.updated', {
-      business_id: businessId,
-      location_id: nextLocationIds[0] || null,
-      location_ids: nextLocationIds,
-      modifier_id: id,
-      modifier: updated,
-      affected_set_ids: affectedSetIds,
-    });
+      emitToBusiness(businessId, 'modifier.updated', {
+        business_id: businessId,
+        location_id: nextLocationIds[0] || null,
+        location_ids: nextLocationIds,
+        modifier_id: id,
+        modifier: updated,
+        affected_set_ids: affectedSetIds,
+      });
+    }
+    if (removedLocIds.length > 0) {
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: removedLocIds,
+        modifiers: [{ id, changeType: 'deleted' }],
+        modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
+        productIds: affectedProductIds,
+        parentComboIds,
+      });
+
+      emitToBusiness(businessId, 'modifier.deleted', {
+        business_id: businessId,
+        location_id: removedLocIds[0],
+        location_ids: removedLocIds,
+        modifier_id: id,
+        affected_set_ids: affectedSetIds,
+      });
+    }
 
     return res.json({
       success: true,
@@ -398,6 +419,7 @@ exports.deleteModifier = async (req, res) => {
 
     emitToBusiness(businessId, 'modifier.deleted', {
       business_id: businessId,
+      ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
       modifier_id: id,
       affected_set_ids: affectedSetIds,
     });
@@ -762,23 +784,44 @@ exports.updateModifierSet = async (req, res) => {
       affectedProductsUnion
     );
 
-    await markCascadeSync({
-      businessId,
-      originTerminalId: getOriginTerminalId(req),
-      locationIds: [...new Set([...oldLocIds, ...nextLocationIds])],
-      modifierSets: [{ id, changeType: 'updated' }],
-      productIds: affectedProductsUnion,
-      parentComboIds,
-    });
+    const removedLocIds = oldLocIds.filter((lid) => !nextLocationIds.includes(lid));
+    if (nextLocationIds.length > 0) {
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: nextLocationIds,
+        modifierSets: [{ id, changeType: 'updated' }],
+        productIds: affectedProductsUnion,
+        parentComboIds,
+      });
 
-    emitToBusiness(businessId, 'modifier_set.updated', {
-      business_id: businessId,
-      location_id: nextLocationIds[0] || null,
-      location_ids: nextLocationIds,
-      modifier_set_id: id,
-      modifier_set: updated,
-      affected_product_ids: affectedProductsUnion,
-    });
+      emitToBusiness(businessId, 'modifier_set.updated', {
+        business_id: businessId,
+        location_id: nextLocationIds[0] || null,
+        location_ids: nextLocationIds,
+        modifier_set_id: id,
+        modifier_set: updated,
+        affected_product_ids: affectedProductsUnion,
+      });
+    }
+    if (removedLocIds.length > 0) {
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: removedLocIds,
+        modifierSets: [{ id, changeType: 'deleted' }],
+        productIds: affectedProductsUnion,
+        parentComboIds,
+      });
+
+      emitToBusiness(businessId, 'modifier_set.deleted', {
+        business_id: businessId,
+        location_id: removedLocIds[0],
+        location_ids: removedLocIds,
+        modifier_set_id: id,
+        affected_product_ids: affectedProductsUnion,
+      });
+    }
 
     return res.json({
       success: true,
@@ -860,6 +903,7 @@ exports.deleteModifierSet = async (req, res) => {
 
     emitToBusiness(businessId, 'modifier_set.deleted', {
       business_id: businessId,
+      ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
       modifier_set_id: id,
       affected_product_ids: previouslyLinkedProductIds,
     });

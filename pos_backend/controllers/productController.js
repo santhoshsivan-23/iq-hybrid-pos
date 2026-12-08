@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { emitToBusiness } = require('../socket');
 const {
   parseTerminalId,
+  resolveLocationForTerminal,
   markProductUpdatedForAllTerminals,
   markEntitiesUpdatedForAllTerminals,
   getPendingSyncForTerminal,
@@ -581,6 +582,9 @@ async function createProductForBusiness({
     if (formattedProduct.track_stock) {
       emitToBusiness(effectiveBizId, 'stock.updated', {
         business_id: effectiveBizId,
+        ...(assignedLocationIds.length > 0
+          ? { location_id: assignedLocationIds[0], location_ids: assignedLocationIds }
+          : {}),
         ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         updates: [{
           product_id: formattedProduct.id,
@@ -1283,37 +1287,71 @@ async function updateProduct(req, res) {
         [parseInt(id, 10)]
       );
     } catch (_) {}
-    const syncEntities = [{ entityType: 'product', entityId: id, changeType: 'updated' }];
-    for (const cid of parentComboIds) {
-      if (cid !== parseInt(id, 10)) {
-        syncEntities.push({ entityType: 'product', entityId: cid, changeType: 'updated' });
+    const removedLocIds = oldLocIds.filter((lid) => !nextLocationIds.includes(lid));
+    const syncEntities = [];
+    if (nextLocationIds.length > 0) {
+      syncEntities.push({
+        entityType: 'product',
+        entityId: id,
+        changeType: 'updated',
+        locationIds: nextLocationIds,
+      });
+      for (const cid of parentComboIds) {
+        if (cid !== parseInt(id, 10)) {
+          syncEntities.push({
+            entityType: 'product',
+            entityId: cid,
+            changeType: 'updated',
+            locationIds: nextLocationIds,
+          });
+        }
       }
     }
-    const unionSyncLocIds = [...new Set([...oldLocIds, ...nextLocationIds])];
+    if (removedLocIds.length > 0) {
+      syncEntities.push({
+        entityType: 'product',
+        entityId: id,
+        changeType: 'deleted',
+        locationIds: removedLocIds,
+      });
+    }
     const syncTrack = await markEntitiesUpdatedForAllTerminals(
       syncEntities,
       effectiveBizId,
-      { excludeTerminalId: originTerminalId, locationIds: unionSyncLocIds }
+      { excludeTerminalId: originTerminalId }
     );
     const emitBizId = syncTrack.businessId || effectiveBizId;
 
     if (emitBizId) {
       try {
-        emitToBusiness(emitBizId, 'product.updated', {
-          ...formattedProduct,
-          business_id: emitBizId,
-          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-        });
-        emitToBusiness(emitBizId, 'stock.updated', {
-          business_id: emitBizId,
-          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          updates: [{
-            product_id: formattedProduct.id,
-            stock: formattedProduct.stock,
-            track_stock: formattedProduct.track_stock,
-            stock_status: formattedProduct.stock_status,
-          }],
-        });
+        if (nextLocationIds.length > 0) {
+          emitToBusiness(emitBizId, 'product.updated', {
+            ...formattedProduct,
+            business_id: emitBizId,
+            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          });
+          emitToBusiness(emitBizId, 'stock.updated', {
+            business_id: emitBizId,
+            location_id: nextLocationIds[0],
+            location_ids: nextLocationIds,
+            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+            updates: [{
+              product_id: formattedProduct.id,
+              stock: formattedProduct.stock,
+              track_stock: formattedProduct.track_stock,
+              stock_status: formattedProduct.stock_status,
+            }],
+          });
+        }
+        if (removedLocIds.length > 0) {
+          emitToBusiness(emitBizId, 'product.deleted', {
+            business_id: emitBizId,
+            product_id: parseInt(id, 10),
+            location_id: removedLocIds[0],
+            location_ids: removedLocIds,
+            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          });
+        }
       } catch (_) { }
     }
 
@@ -1397,6 +1435,7 @@ async function deleteProduct(req, res) {
         emitToBusiness(bId, 'product.deleted', {
           business_id: bId,
           product_id: parseInt(id, 10),
+          ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });
       } catch (_) { }
@@ -1487,6 +1526,7 @@ async function updateStockStatus(req, res) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
+          ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
@@ -1578,6 +1618,7 @@ async function adjustStock(req, res) {
         try {
           emitToBusiness(bId, 'stock.updated', {
             business_id: bId,
+            ...(prodLocIds.length > 0 ? { location_id: prodLocIds[0], location_ids: prodLocIds } : {}),
             ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
             updates: [{
               product_id: parseInt(id, 10),
@@ -1648,6 +1689,7 @@ async function adjustStock(req, res) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
+          ...(prodLocIds.length > 0 ? { location_id: prodLocIds[0], location_ids: prodLocIds } : {}),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
@@ -1696,7 +1738,9 @@ async function getProductSyncStatus(req, res) {
       });
     }
 
-    const status = await getPendingSyncForTerminal(tid, explicitBizId);
+    const status = await getPendingSyncForTerminal(tid, explicitBizId, db, {
+      locationId: req.locationId || null,
+    });
     const effectiveBizId = status.business_id || explicitBizId;
 
     // Optimized Cash Register status query using idx_business_status (business_id, status)
@@ -1786,6 +1830,9 @@ async function getProductSyncDelta(req, res) {
 
     const delta = await getPendingDeltaForTerminal(tid, explicitBizId);
     const bizIdToFilter = explicitBizId || delta.business_id;
+    const syncLocId =
+      (req.locationId && Number.isFinite(Number(req.locationId)) ? Number(req.locationId) : null) ||
+      (await resolveLocationForTerminal(tid));
 
     const upsertedProducts = [];
     const deletedSet = new Set(delta.deleted_product_ids);
@@ -1801,6 +1848,10 @@ async function getProductSyncDelta(req, res) {
         selectSql += ' AND p.business_id = ?';
         selectParams.push(bizIdToFilter);
       }
+      if (syncLocId) {
+        selectSql += ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
+        selectParams.push(syncLocId);
+      }
       selectSql += ' ORDER BY p.id ASC';
 
       const [rows] = await db.execute(selectSql, selectParams);
@@ -1808,7 +1859,9 @@ async function getProductSyncDelta(req, res) {
       const formattedBatch = await Promise.all(
         rows.map((row) => formatProduct(row, { skipModifierSets: true }))
       );
-      await attachModifierSetsToFormattedProducts(db, bizIdToFilter, formattedBatch);
+      await attachModifierSetsToFormattedProducts(db, bizIdToFilter, formattedBatch, {
+        locationId: syncLocId,
+      });
 
       const foundIds = new Set();
       for (const formatted of formattedBatch) {
@@ -1816,8 +1869,8 @@ async function getProductSyncDelta(req, res) {
         foundIds.add(parseInt(formatted.id, 10));
       }
 
-      // If a tracked created/updated product was subsequently removed directly
-      // in SQL, include it in deleted_product_ids so the POS deletes it too.
+      // If a tracked created/updated product was deleted or unassigned from this
+      // terminal's location, move it into deleted_product_ids so POS deletes it too.
       for (const pid of delta.upsert_product_ids) {
         if (!foundIds.has(pid)) {
           deletedSet.add(pid);
@@ -1831,6 +1884,7 @@ async function getProductSyncDelta(req, res) {
     if ((delta.upsert_modifier_ids || []).length > 0 && bizIdToFilter) {
       upsertedModifiers = await fetchModifiersForBusiness(db, bizIdToFilter, {
         ids: delta.upsert_modifier_ids,
+        ...(syncLocId ? { locationId: syncLocId } : {}),
       });
       const foundModIds = new Set(upsertedModifiers.map((m) => m.id));
       for (const mid of delta.upsert_modifier_ids) {
@@ -1846,6 +1900,7 @@ async function getProductSyncDelta(req, res) {
     if ((delta.upsert_modifier_set_ids || []).length > 0 && bizIdToFilter) {
       upsertedModifierSets = await fetchModifierSetsForBusiness(db, bizIdToFilter, {
         ids: delta.upsert_modifier_set_ids,
+        ...(syncLocId ? { locationId: syncLocId } : {}),
       });
       const foundSetIds = new Set(upsertedModifierSets.map((s) => s.id));
       for (const sid of delta.upsert_modifier_set_ids) {

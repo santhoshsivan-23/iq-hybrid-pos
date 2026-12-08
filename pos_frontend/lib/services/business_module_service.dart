@@ -8,6 +8,7 @@ import '../constants/app_constants.dart';
 import '../data/business_details_sqlite.dart';
 import '../models/business_module_config.dart';
 import 'auth_service.dart';
+import 'location_service.dart';
 
 /// Centralized service for managing active POS module configuration and business profile state.
 ///
@@ -101,9 +102,12 @@ class BusinessModuleService {
       return configNotifier.value;
     }
 
+    final effectiveLocId = LocationService.instance.currentLocationId ?? 0;
     // Step 1 & 2: Check SQLite first
-    final localConfig =
-        await BusinessDetailsSqlite.instance.getBusinessDetails(businessId);
+    final localConfig = await BusinessDetailsSqlite.instance.getBusinessDetails(
+      businessId,
+      locationId: effectiveLocId,
+    );
 
     if (localConfig != null) {
       configNotifier.value = localConfig;
@@ -120,13 +124,17 @@ class BusinessModuleService {
       return remoteConfig;
     }
 
-    // Preserve in-memory configuration for the same business if already loaded
-    if (configNotifier.value.businessId == businessId) {
+    // Preserve in-memory configuration for the same business+location if already loaded
+    if (configNotifier.value.businessId == businessId &&
+        configNotifier.value.locationId == effectiveLocId) {
       return configNotifier.value;
     }
 
     // Fallback default if completely offline on first launch
-    final defaultConfig = BusinessModuleConfig.defaultForBusiness(businessId);
+    final defaultConfig = BusinessModuleConfig.defaultForBusiness(
+      businessId,
+      locationId: effectiveLocId,
+    );
     configNotifier.value = defaultConfig;
     return defaultConfig;
   }
@@ -139,9 +147,14 @@ class BusinessModuleService {
     final remote = await _fetchAndSaveFromApi(businessId);
     if (remote != null) return remote;
 
-    if (businessId.isNotEmpty && configNotifier.value.businessId != businessId) {
-      final localConfig =
-          await BusinessDetailsSqlite.instance.getBusinessDetails(businessId);
+    final effectiveLocId = LocationService.instance.currentLocationId ?? 0;
+    if (businessId.isNotEmpty &&
+        (configNotifier.value.businessId != businessId ||
+            configNotifier.value.locationId != effectiveLocId)) {
+      final localConfig = await BusinessDetailsSqlite.instance.getBusinessDetails(
+        businessId,
+        locationId: effectiveLocId,
+      );
       if (localConfig != null) {
         configNotifier.value = localConfig;
       }
@@ -152,23 +165,29 @@ class BusinessModuleService {
   /// Internal helper to query API, persist to SQLite only on valid success, and update [configNotifier].
   Future<BusinessModuleConfig?> _fetchAndSaveFromApi(String businessId) async {
     final trimmedBizId = businessId.trim();
+    final activeLocId = LocationService.instance.currentLocationId;
+    final effectiveLocId = activeLocId ?? 0;
     http.Response response;
     try {
       final token = await AuthService.instance.getToken();
       final hasToken = token != null && token.isNotEmpty;
       if (!hasToken && trimmedBizId.isEmpty) return null;
 
-      final queryParam = trimmedBizId.isNotEmpty
-          ? '?business_id=${Uri.encodeComponent(trimmedBizId)}'
-          : '';
+      final qParams = <String>[
+        if (trimmedBizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(trimmedBizId)}',
+        if (activeLocId != null && activeLocId > 0)
+          'location_id=$activeLocId',
+      ];
+      final queryStr = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri =
-          Uri.parse('${AppConstants.baseUrl}${AppConstants.accountModulesEndpoint}$queryParam');
+          Uri.parse('${AppConstants.baseUrl}${AppConstants.accountModulesEndpoint}$queryStr');
 
-      final headers = <String, String>{
-        ...AppConstants.apiHeaders,
-        if (hasToken) 'Authorization': 'Bearer $token',
-        if (trimmedBizId.isNotEmpty) 'X-Business-Id': trimmedBizId,
-      };
+      final headers = AppConstants.authedHeaders(
+        token: hasToken ? token : null,
+        businessId: trimmedBizId.isNotEmpty ? trimmedBizId : null,
+        locationId: activeLocId,
+      );
 
       response = await client.get(
         uri,
@@ -232,6 +251,8 @@ class BusinessModuleService {
         final mergedBiz = <String, dynamic>{
           ...businessData,
           'business_id': resolvedBizId,
+          if (!businessData.containsKey('location_id') && activeLocId != null && activeLocId > 0)
+            'location_id': activeLocId,
           'expiration_date': ?expDate,
           'license_days_remaining': ?daysRem,
           'is_license_expired': expired,
@@ -246,8 +267,10 @@ class BusinessModuleService {
         } else {
           // Response has business/license metadata without module flags:
           // preserve any existing SQLite module configuration instead of overwriting with false.
-          final existingLocal =
-              await BusinessDetailsSqlite.instance.getBusinessDetails(resolvedBizId);
+          final existingLocal = await BusinessDetailsSqlite.instance.getBusinessDetails(
+            resolvedBizId,
+            locationId: effectiveLocId,
+          );
           if (existingLocal != null) {
             config = existingLocal.copyWith(
               companyName: (mergedBiz['company_name']?.toString().isNotEmpty ?? false)
@@ -270,7 +293,10 @@ class BusinessModuleService {
         }
 
         // Persist to local SQLite only after validating API response
-        await BusinessDetailsSqlite.instance.upsertBusinessDetails(config);
+        await BusinessDetailsSqlite.instance.upsertBusinessDetails(
+          config,
+          locationId: config.locationId > 0 ? config.locationId : effectiveLocId,
+        );
 
         // Update active reactive state
         configNotifier.value = config;
@@ -292,12 +318,14 @@ class BusinessModuleService {
       final token = await AuthService.instance.getToken();
       if (token != null && token.isNotEmpty) {
         final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.accountEndpoint}');
+        final fallbackHeaders = AppConstants.authedHeaders(
+          token: token,
+          businessId: trimmedBizId.isNotEmpty ? trimmedBizId : null,
+          locationId: activeLocId,
+        );
         final fallbackRes = await client.get(
           uri,
-          headers: {
-            ...AppConstants.apiHeaders,
-            'Authorization': 'Bearer $token',
-          },
+          headers: fallbackHeaders,
         ).timeout(_networkTimeout);
 
         if (fallbackRes.statusCode == 200) {
@@ -329,7 +357,10 @@ class BusinessModuleService {
 
             final config = BusinessModuleConfig.fromApi(businessData: userMap);
 
-            await BusinessDetailsSqlite.instance.upsertBusinessDetails(config);
+            await BusinessDetailsSqlite.instance.upsertBusinessDetails(
+              config,
+              locationId: config.locationId > 0 ? config.locationId : effectiveLocId,
+            );
             configNotifier.value = config;
             return config;
           }

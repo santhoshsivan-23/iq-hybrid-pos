@@ -148,8 +148,10 @@ class SalesCommissionService {
   }) async {
     final headers = await AuthService.instance.getAuthHeaders();
     final bizId = await AuthService.instance.getBusinessId();
+    final locId = await AuthService.instance.getLocationId();
     final params = <String, String>{};
     if (bizId != null && bizId.isNotEmpty) params['business_id'] = bizId;
+    if (locId != null && locId > 0) params['location_id'] = '$locId';
     if (startDate != null) params['start_date'] = _formatDateParam(startDate);
     if (endDate != null) params['end_date'] = _formatDateParam(endDate);
 
@@ -190,8 +192,10 @@ class SalesCommissionService {
   }) async {
     final headers = await AuthService.instance.getAuthHeaders();
     final bizId = await AuthService.instance.getBusinessId();
+    final locId = await AuthService.instance.getLocationId();
     final params = <String, String>{};
     if (bizId != null && bizId.isNotEmpty) params['business_id'] = bizId;
+    if (locId != null && locId > 0) params['location_id'] = '$locId';
     if (startDate != null) params['start_date'] = _formatDateParam(startDate);
     if (endDate != null) params['end_date'] = _formatDateParam(endDate);
 

@@ -24,10 +24,12 @@ class CustomerService {
     }
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/lookup')
           .replace(queryParameters: {
             'phone': cleanPhone,
             if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+            if (locId != null && locId > 0) 'location_id': '$locId',
           });
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
       final body = ApiErrorHelper.fromHttpResponse(
@@ -56,6 +58,7 @@ class CustomerService {
     }
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/add');
       final res = await client
           .post(
@@ -63,6 +66,7 @@ class CustomerService {
             headers: await _headers(isJson: true),
             body: jsonEncode({
               if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'name': cleanName.isEmpty ? 'Customer' : cleanName,
               'phone': cleanPhone,
             }),
@@ -83,6 +87,7 @@ class CustomerService {
   }) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/topup');
       final res = await client
           .post(
@@ -90,6 +95,7 @@ class CustomerService {
             headers: await _headers(isJson: true),
             body: jsonEncode({
               if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'customer_id': customerId,
               'amount': amount,
               'payment_method': paymentMethod,
@@ -107,7 +113,13 @@ class CustomerService {
   Future<Map<String, dynamic>> getCreditTransactions(int customerId) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
-      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final qParams = <String>[
+        if (bizId != null && bizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/customer/credits/transactions/$customerId$q');
       final res = await client.get(uri, headers: await _headers()).timeout(const Duration(seconds: 10));
       final body = ApiErrorHelper.fromHttpResponse(

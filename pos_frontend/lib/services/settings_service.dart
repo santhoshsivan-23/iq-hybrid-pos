@@ -14,7 +14,9 @@ import '../state/floor_plan_state.dart';
 import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
+import 'location_service.dart';
 import 'printer_service.dart';
+import 'terminal_service.dart';
 import '../models/tax_model.dart';
 
 /// Local terminal configuration controlling optional user, customer, and
@@ -399,6 +401,76 @@ class SettingsService {
   /// For unit testing only: resets the in-flight deduplication future.
   void resetSyncInFlight() {
     _syncInFlight = null;
+  }
+
+  /// Clears branch-synced settings, floor/tax caches, and operational prefs
+  /// when the device switches to another `(business_id, location_id)`.
+  Future<void> clearBranchSyncedSettings() async {
+    _cachedTaxes = const [];
+    _cachedTaxGroups = const [];
+    _cachedActiveTaxGroup = null;
+    taxesNotifier.value = const [];
+    taxGroupsNotifier.value = const [];
+    activeTaxGroupNotifier.value = null;
+    resetSyncInFlight();
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const branchKeys = [
+        prefTaxKey,
+        prefTaxesJsonKey,
+        prefTaxGroupsJsonKey,
+        prefActiveTaxGroupIdKey,
+        prefActiveTaxGroupJsonKey,
+        prefRoundOffEnabledKey,
+        prefRoundOffTypeKey,
+        prefRoundOffValueKey,
+        prefSyncedRoundOffEnabledKey,
+        prefSyncedRoundOffTypeKey,
+        prefSyncedRoundOffValueKey,
+        prefPointsValueKey,
+        prefPointsMinOrderAmountKey,
+        prefPointsRedeemAmountKey,
+        prefSyncedPointsValueKey,
+        prefSyncedPointsMinOrderAmountKey,
+        prefSyncedPointsRedeemAmountKey,
+        prefCustomerCreditsEnabledKey,
+        prefSyncedCustomerCreditsEnabledKey,
+        prefCustomerPointsEnabledKey,
+        prefSyncedCustomerPointsEnabledKey,
+        prefSalesCommissionEnabledKey,
+        prefSyncedSalesCommissionEnabledKey,
+        prefSyncedTaxKey,
+        prefSyncedFloorsKey,
+        prefSyncedTablesKey,
+        prefSyncedPaymentMethodsKey,
+        prefSyncedPosPaymentMethodsKey,
+        prefSyncedSettingsJsonKey,
+        prefSyncedShiftIdKey,
+        prefSyncedSettingsAt,
+        prefSyncedLanPrinterCountKey,
+        prefShowPrintQrCartKey,
+        prefQrOrderTypeKey,
+        prefSyncedQrOrderTypeKey,
+      ];
+      for (final key in branchKeys) {
+        await prefs.remove(key);
+      }
+    } catch (_) {}
+
+    try {
+      final db = await _getSqliteDb();
+      if (db != null) {
+        await db.delete('app_settings');
+        await db.delete('floors');
+        await db.delete('taxes');
+        await db.delete('tax_groups');
+      }
+    } catch (e) {
+      debugPrint('SettingsService clearBranchSyncedSettings sqlite warning: $e');
+    }
+
+    syncRevision.value++;
   }
 
   /// Get tax percentage from local cache (default 5.0%) without hitting the network
@@ -1562,12 +1634,16 @@ class SettingsService {
       final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
           : await resolveCurrentBusinessId();
-      final bizParam = effectiveBiz.isNotEmpty ? '?business_id=${Uri.encodeComponent(effectiveBiz)}' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr$bizParam');
-      final response = await client.get(uri, headers: {
-        ...AppConstants.apiHeaders,
-        if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
-      }).timeout(const Duration(seconds: 10));
+      final locId = LocationService.instance.currentLocationId;
+      final qParts = <String>[
+        if (effectiveBiz.isNotEmpty) 'business_id=${Uri.encodeComponent(effectiveBiz)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final qStr = qParts.isNotEmpty ? '?${qParts.join('&')}' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$tableId/qr$qStr');
+      final headers = await _headers();
+      if (effectiveBiz.isNotEmpty) headers['X-Business-Id'] = effectiveBiz;
+      final response = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
@@ -1619,14 +1695,15 @@ class SettingsService {
     final effectiveBiz = (businessId != null && businessId.trim().isNotEmpty)
         ? businessId.trim()
         : await resolveCurrentBusinessId();
+    final locId = LocationService.instance.currentLocationId;
     final bizParam = effectiveBiz.isNotEmpty ? '&business_id=${Uri.encodeComponent(effectiveBiz)}' : '';
+    final locParam = (locId != null && locId > 0) ? '&location_id=$locId' : '';
+    final reqHeaders = await _headers();
+    if (effectiveBiz.isNotEmpty) reqHeaders['X-Business-Id'] = effectiveBiz;
 
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode$bizParam');
-      final response = await client.get(uri, headers: {
-        ...AppConstants.apiHeaders,
-        if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
-      }).timeout(const Duration(seconds: 4));
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/smart-order/qr?mode=$mode$bizParam$locParam');
+      final response = await client.get(uri, headers: reqHeaders).timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
@@ -1635,11 +1712,8 @@ class SettingsService {
     // Fallback to localhost:5000 if configured baseUrl is unreachable
     if (!AppConstants.baseUrl.contains('localhost:5000') && !AppConstants.baseUrl.contains('127.0.0.1:5000')) {
       try {
-        final localUri = Uri.parse('http://localhost:5000/api/smart-order/qr?mode=$mode$bizParam');
-        final response = await client.get(localUri, headers: {
-          ...AppConstants.apiHeaders,
-          if (effectiveBiz.isNotEmpty) 'X-Business-Id': effectiveBiz,
-        }).timeout(const Duration(seconds: 3));
+        final localUri = Uri.parse('http://localhost:5000/api/smart-order/qr?mode=$mode$bizParam$locParam');
+        final response = await client.get(localUri, headers: reqHeaders).timeout(const Duration(seconds: 3));
         if (response.statusCode == 200) {
           return jsonDecode(response.body) as Map<String, dynamic>;
         }
@@ -1986,7 +2060,14 @@ class SettingsService {
     // ── 1. Unified Sync Endpoint ───────────────────────────────────
     try {
       final bId = await _resolveBusinessId();
-      final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
+      final locId = LocationService.instance.currentLocationId;
+      final termId = TerminalService.instance.current?.id;
+      final qParts = <String>[
+        if (bId.isNotEmpty) 'business_id=${Uri.encodeComponent(bId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+        if (termId != null && termId > 0) 'terminal_id=$termId',
+      ];
+      final q = qParts.isNotEmpty ? '?${qParts.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.syncSettingsEndpoint}$q');
       final response = await client
           .get(uri, headers: await _headers())
@@ -2328,9 +2409,16 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || lanPrinters == null)) {
       try {
-        final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}');
+        final bId = await _resolveBusinessId();
+        final locId = LocationService.instance.currentLocationId;
+        final qParts = <String>[
+          if (bId.isNotEmpty) 'business_id=${Uri.encodeComponent(bId)}',
+          if (locId != null && locId > 0) 'location_id=$locId',
+        ];
+        final q = qParts.isNotEmpty ? '?${qParts.join('&')}' : '';
+        final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}$q');
         final response = await client
-            .get(uri, headers: AppConstants.apiHeaders)
+            .get(uri, headers: await _headers())
             .timeout(const Duration(seconds: 10));
 
         if (response.statusCode == 200) {

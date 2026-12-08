@@ -6,11 +6,13 @@ import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
 import '../models/product_model.dart';
 import 'auth_service.dart';
+import 'location_service.dart';
 import 'terminal_service.dart';
 
 /// A live order pushed from the backend when another terminal rings one up.
 class OrderEvent {
   final String? businessId;
+  final int? locationId;
   final int orderId;
   final String orderNumber;
   final int? terminalId;
@@ -54,6 +56,7 @@ class OrderEvent {
 
   const OrderEvent({
     this.businessId,
+    this.locationId,
     required this.orderId,
     required this.orderNumber,
     required this.terminalId,
@@ -119,8 +122,14 @@ class OrderEvent {
             ? 'Refunded'
             : '');
 
+    final rawLoc = json['location_id'] ?? json['locationId'];
+    final parsedLoc = rawLoc == null
+        ? null
+        : AppConstants.parseInt(rawLoc);
+
     return OrderEvent(
       businessId: json['business_id']?.toString(),
+      locationId: (parsedLoc != null && parsedLoc > 0) ? parsedLoc : null,
       orderId: AppConstants.parseInt(json['order_id']),
       orderNumber: json['order_number']?.toString() ?? '',
       terminalId: json['terminal_id'] == null
@@ -158,6 +167,7 @@ class KitchenTicketEvent {
   final String orderNumber;
   final String orderType;      // 'DineIn' | 'QuickSale'
   final String? businessId;
+  final int? locationId;
   final int? tableId;
   final String? tableName;
   final String? customerName;
@@ -185,6 +195,7 @@ class KitchenTicketEvent {
     required this.orderNumber,
     required this.orderType,
     this.businessId,
+    this.locationId,
     required this.tableId,
     required this.tableName,
     required this.customerName,
@@ -215,6 +226,7 @@ class KitchenTicketEvent {
       'order_number': orderNumber,
       'order_type': orderType,
       if (businessId != null) 'business_id': businessId,
+      if (locationId != null) 'location_id': locationId,
       'table_id': tableId,
       'table_name': tableName,
       'customer_name': customerName,
@@ -243,12 +255,18 @@ class KitchenTicketEvent {
     final hasVoids =
         json.containsKey('void_items') && json['void_items'] is List;
 
+    final rawLoc = json['location_id'] ?? json['locationId'];
+    final parsedLoc = rawLoc == null
+        ? null
+        : AppConstants.parseInt(rawLoc);
+
     return KitchenTicketEvent(
       ticketId:             AppConstants.parseInt(json['ticket_id']),
       orderId:              AppConstants.parseInt(json['order_id']),
       orderNumber:          json['order_number']?.toString() ?? '',
       orderType:            json['order_type']?.toString() ?? 'QuickSale',
       businessId:           json['business_id']?.toString(),
+      locationId:           (parsedLoc != null && parsedLoc > 0) ? parsedLoc : null,
       tableId:              json['table_id'] == null
                               ? null
                               : AppConstants.parseInt(json['table_id']),
@@ -378,13 +396,22 @@ class SocketService {
   }
 
   @visibleForTesting
+  void setConnectedLocationIdForTest(int? locationId) {
+    _connectedLocationId =
+        (locationId != null && locationId > 0) ? locationId : null;
+  }
+
+  @visibleForTesting
   Future<bool> handleIncomingEventForTest(String eventName, dynamic data) {
     return _handleIncomingEvent(eventName, data);
   }
 
   @visibleForTesting
   void emitOrderCreatedForTest(OrderEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _orderChangedCtrl.add(event);
     final mine = TerminalService.instance.current?.id;
     if (mine != null && event.terminalId == mine && !event.isSmartOrdering) {
@@ -395,31 +422,46 @@ class SocketService {
 
   @visibleForTesting
   void emitOrderChangedForTest(OrderEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _orderChangedCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketCreatedForTest(KitchenTicketEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _ticketCreatedCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketUpdatedForTest(KitchenTicketEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _ticketUpdatedCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketReadyForTest(KitchenTicketEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _ticketReadyCtrl.add(event);
   }
 
   @visibleForTesting
   void emitTicketClosedForTest(KitchenTicketEvent event) {
-    if (!_isForCurrentBusiness(event.businessId)) return;
+    if (!_isForCurrentBusiness(event.businessId) ||
+        !_isForCurrentLocation(event.locationId)) {
+      return;
+    }
     _ticketClosedCtrl.add(event);
   }
 
@@ -459,6 +501,7 @@ class SocketService {
   bool _wasDisconnected = false;
   DateTime? _lastDisconnectedAt;
   String? _connectedBusinessId;
+  int? _connectedLocationId;
 
   // Batches rapid `stock.updated` broadcasts so 15 simultaneous orders do not
   // re-index the entire product catalog 15 times back-to-back.
@@ -500,6 +543,41 @@ class SocketService {
     return current == incoming;
   }
 
+  static int? _parseLocId(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw > 0 ? raw : null;
+    if (raw is num) {
+      final v = raw.toInt();
+      return v > 0 ? v : null;
+    }
+    final parsed = int.tryParse(raw.toString().trim());
+    return (parsed != null && parsed > 0) ? parsed : null;
+  }
+
+  bool _isAuthorizedLocationPayload(Map data) {
+    final currentLoc = _connectedLocationId;
+    if (currentLoc == null || currentLoc <= 0) return true;
+
+    final rawLoc = data['location_id'] ?? data['locationId'];
+    if (rawLoc != null && rawLoc.toString().trim().isNotEmpty) {
+      final incomingLoc = _parseLocId(rawLoc);
+      if (incomingLoc != null && incomingLoc != currentLoc) {
+        return false;
+      }
+      if (incomingLoc == currentLoc) {
+        return true;
+      }
+    }
+
+    final rawLocIds = data['location_ids'] ?? data['locationIds'];
+    if (rawLocIds is List) {
+      final allowed = rawLocIds.map(_parseLocId).whereType<int>().toSet();
+      return allowed.contains(currentLoc);
+    }
+
+    return true;
+  }
+
   bool _isForCurrentBusiness(String? eventBusinessId) {
     // Legacy @visibleForTesting emit*ForTest convenience methods construct
     // OrderEvent/KitchenTicketEvent with optional businessId (null when
@@ -511,6 +589,11 @@ class SocketService {
     final incoming = eventBusinessId.trim();
     if (incoming.isEmpty || current.isEmpty) return false;
     return current == incoming;
+  }
+
+  bool _isForCurrentLocation(int? eventLocationId) {
+    if (eventLocationId == null || _connectedLocationId == null) return true;
+    return eventLocationId == _connectedLocationId;
   }
 
   bool _isOwnTerminalEcho(Map<String, dynamic> payload) {
@@ -527,6 +610,9 @@ class SocketService {
       return false;
     }
     final payload = Map<String, dynamic>.from(data as Map);
+    if (!_isAuthorizedLocationPayload(payload)) {
+      return false;
+    }
 
     switch (eventName) {
       case 'order.created':
@@ -604,8 +690,11 @@ class SocketService {
           final updates = (payload['updates'] as List)
               .whereType<Map>()
               .map((m) => Map<String, dynamic>.from(m))
+              .where(_isAuthorizedLocationPayload)
               .toList();
-          _queueStockUpdates(updates);
+          if (updates.isNotEmpty) {
+            _queueStockUpdates(updates);
+          }
         }
         return true;
 
@@ -675,15 +764,19 @@ class SocketService {
   }
 
   /// Opens the connection using the stored session. Safe to call more than
-  /// once; a second call while already connected to the same business is a no-op.
+  /// once; a second call while already connected to the same business+location is a no-op.
   Future<void> connect() async {
     final storedBizId = (await AuthService.instance.getBusinessId())?.trim();
     final targetBizId =
         (storedBizId != null && storedBizId.isNotEmpty) ? storedBizId : null;
+    final storedLocId = await AuthService.instance.getLocationId();
+    final targetLocId =
+        (storedLocId != null && storedLocId > 0) ? storedLocId : null;
 
     if (skipConnectionForTest) {
       await disconnect();
       _connectedBusinessId = targetBizId;
+      _connectedLocationId = targetLocId;
       _orderChangedFloorSub = _orderChangedCtrl.stream.listen((event) {
         FloorPlanState.instance.handleLiveOrderEvent(event);
       });
@@ -701,7 +794,8 @@ class SocketService {
 
     if (_socket != null &&
         _socket!.connected &&
-        _connectedBusinessId == targetBizId) {
+        _connectedBusinessId == targetBizId &&
+        _connectedLocationId == targetLocId) {
       return;
     }
 
@@ -711,6 +805,7 @@ class SocketService {
     // switches and reconnects never retain stale room memberships or listeners.
     await disconnect();
     _connectedBusinessId = targetBizId;
+    _connectedLocationId = targetLocId;
 
     final socket = io.io(
       AppConstants.baseUrl,
@@ -735,12 +830,14 @@ class SocketService {
           .setAuth({
             'token': token,
             'business_id': targetBizId,
+            'location_id': ?targetLocId,
             if (terminal != null)
               'terminal': {
                 'id': terminal.id,
                 'name': terminal.terminalName,
                 'type': terminal.terminalType,
                 'business_id': targetBizId,
+                'location_id': ?targetLocId,
               },
           })
           .build(),
@@ -757,19 +854,22 @@ class SocketService {
       // Re-announce on every connect, not just the first. After a dropout the
       // server has forgotten this socket, and the terminal it was acting as.
       final current = TerminalService.instance.current;
+      final activeLocId =
+          _connectedLocationId ?? LocationService.instance.currentLocationId;
       if (current != null) {
         socket.emit('terminal.register', {
           'id': current.id,
           'name': current.terminalName,
           'type': current.terminalType,
           'business_id': _connectedBusinessId,
+          if (activeLocId != null && activeLocId > 0) 'location_id': activeLocId,
         });
       }
       if (isReconnect) {
         _reconnectedCtrl.add(disconnectedAt);
       }
       // ignore: avoid_print
-      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl} (business $_connectedBusinessId)');
+      print('[SocketService] ✅ Connected to ${AppConstants.baseUrl} (business $_connectedBusinessId, location $_connectedLocationId)');
     });
 
     socket.on('connection.ready', (data) {
@@ -786,7 +886,22 @@ class SocketService {
           unawaited(disconnect());
           return;
         }
+        final serverLoc =
+            _parseLocId(data['location_id'] ?? data['locationId']);
+        if (serverLoc != null &&
+            _connectedLocationId != null &&
+            serverLoc != _connectedLocationId) {
+          // ignore: avoid_print
+          print(
+            '[SocketService] ⛔ Rejecting location mismatch (expected=$_connectedLocationId server=$serverLoc)',
+          );
+          unawaited(disconnect());
+          return;
+        }
         _connectedBusinessId = serverBiz;
+        if (_connectedLocationId == null && serverLoc != null) {
+          _connectedLocationId = serverLoc;
+        }
       }
     });
 
@@ -856,6 +971,7 @@ class SocketService {
     _wasDisconnected = false;
     _lastDisconnectedAt = null;
     _connectedBusinessId = null;
+    _connectedLocationId = null;
 
     // Cancel FloorPlanState subscriptions first — the stream controllers
     // stay open because they outlive any one socket instance.

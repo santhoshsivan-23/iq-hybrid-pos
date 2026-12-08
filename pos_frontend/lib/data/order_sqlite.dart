@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../constants/app_constants.dart';
+import '../services/location_service.dart';
 
 /// Local SQLite storage for orders, guaranteeing that table order attributes
 /// including `pax` (Pax Count), table_id, and items are stored and retained locally
@@ -81,6 +82,7 @@ class OrderSqlite {
         id                  INTEGER PRIMARY KEY,
         order_number        TEXT,
         business_id         TEXT,
+        location_id         INTEGER NOT NULL DEFAULT 0,
         table_id            INTEGER,
         table_name          TEXT,
         floor_id            INTEGER,
@@ -107,6 +109,9 @@ class OrderSqlite {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_orders_biz ON orders(business_id)',
     );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_orders_biz_loc ON orders(business_id, location_id)',
+    );
   }
 
   static Future<void> _ensureSchemaMigration(Database db) async {
@@ -117,6 +122,23 @@ class OrderSqlite {
     } catch (_) {
       // Column already exists
     }
+    try {
+      await db.execute(
+        'ALTER TABLE orders ADD COLUMN location_id INTEGER NOT NULL DEFAULT 0',
+      );
+    } catch (_) {
+      // Column already exists
+    }
+    try {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_orders_biz_loc ON orders(business_id, location_id)',
+      );
+    } catch (_) {}
+  }
+
+  static int _effectiveLocationId(int? locationId) {
+    if (locationId != null && locationId >= 0) return locationId;
+    return LocationService.instance.currentLocationId ?? 0;
   }
 
   /// Saves or updates an order in the local SQLite database.
@@ -152,10 +174,19 @@ class OrderSqlite {
           ? AppConstants.parseInt(raw['customer_id'])
           : null;
 
+      final rawLocId = raw['location_id'] != null
+          ? AppConstants.parseInt(raw['location_id'])
+          : 0;
+      final locId = rawLocId > 0 ? rawLocId : _effectiveLocationId(null);
+      if (locId > 0) {
+        normalized['location_id'] = locId;
+      }
+
       final row = <String, dynamic>{
         'id': orderId,
         'order_number': raw['order_number']?.toString(),
         'business_id': raw['business_id']?.toString(),
+        'location_id': locId,
         'table_id': tableId,
         'table_name': raw['table_name']?.toString(),
         'floor_id': floorId,
@@ -185,24 +216,34 @@ class OrderSqlite {
   Future<Map<String, dynamic>?> getActiveOrderForTable(
     int tableId, {
     String? businessId,
+    int? locationId,
   }) async {
     final normalizedBiz = businessId?.trim() ?? '';
+    final locId = _effectiveLocationId(locationId);
 
     // 1. Try SQLite first if available
     await open();
     final db = _db;
     if (db != null) {
       try {
-        final whereClause = normalizedBiz.isNotEmpty
-            ? "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND (business_id = ? OR business_id IS NULL OR business_id = '')"
-            : "table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn')";
-        final whereArgs = normalizedBiz.isNotEmpty
-            ? <Object?>[tableId, normalizedBiz]
-            : <Object?>[tableId];
+        final clauses = <String>[
+          'table_id = ?',
+          "order_type = 'DineIn'",
+          "order_status IN ('Pending', 'KitchenIn')",
+        ];
+        final whereArgs = <Object?>[tableId];
+        if (normalizedBiz.isNotEmpty) {
+          clauses.add("(business_id = ? OR business_id IS NULL OR business_id = '')");
+          whereArgs.add(normalizedBiz);
+        }
+        if (locId > 0) {
+          clauses.add('(location_id = ? OR location_id = 0 OR location_id IS NULL)');
+          whereArgs.add(locId);
+        }
 
         final rows = await db.query(
           'orders',
-          where: whereClause,
+          where: clauses.join(' AND '),
           whereArgs: whereArgs,
           orderBy: 'id DESC',
           limit: 1,
@@ -234,13 +275,16 @@ class OrderSqlite {
       final status = order['order_status']?.toString();
       final type = order['order_type']?.toString();
       final orderBiz = order['business_id']?.toString().trim() ?? '';
+      final orderLoc = AppConstants.parseInt(order['location_id']);
       final bizMatches = normalizedBiz.isEmpty ||
           orderBiz.isEmpty ||
           orderBiz == normalizedBiz;
+      final locMatches = locId <= 0 || orderLoc <= 0 || orderLoc == locId;
 
       if (tId == tableId &&
           type == 'DineIn' &&
           bizMatches &&
+          locMatches &&
           (status == 'Pending' || status == 'KitchenIn')) {
         final id = AppConstants.parseInt(order['id'] ?? order['order_id']);
         if (id >= latestId) {
@@ -445,6 +489,36 @@ class OrderSqlite {
         await db.delete('orders', where: 'id = ?', whereArgs: [orderId]);
       } catch (e) {
         debugPrint('OrderSqlite.deleteOrder error: $e');
+      }
+    }
+  }
+
+  /// Drops cached orders belonging to other businesses or locations.
+  Future<void> retainOnly(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
+    final normalizedBiz = businessId.trim();
+    _memoryOrders.removeWhere((_, order) {
+      final orderBiz = order['business_id']?.toString().trim() ?? '';
+      final orderLoc = AppConstants.parseInt(order['location_id']);
+      if (normalizedBiz.isNotEmpty && orderBiz.isNotEmpty && orderBiz != normalizedBiz) {
+        return true;
+      }
+      if (locId > 0 && orderLoc > 0 && orderLoc != locId) {
+        return true;
+      }
+      return false;
+    });
+    await open();
+    final db = _db;
+    if (db != null) {
+      try {
+        await db.delete(
+          'orders',
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [normalizedBiz, locId],
+        );
+      } catch (e) {
+        debugPrint('OrderSqlite.retainOnly error: $e');
       }
     }
   }

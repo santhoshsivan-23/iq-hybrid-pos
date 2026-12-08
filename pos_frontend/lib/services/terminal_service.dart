@@ -3,9 +3,11 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
+import '../models/location_model.dart';
 import '../models/terminal_model.dart';
 import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
+import 'location_service.dart';
 
 /// Fetches the business's terminals and remembers which one this device is.
 ///
@@ -20,6 +22,9 @@ class TerminalService {
   /// selection without a live server.
   @visibleForTesting
   http.Client client = http.Client();
+
+  /// Active HTTP client shared internally across session-aware services.
+  http.Client get activeClient => client;
 
   static const String _prefTerminalPrintReceiptMap =
       'pref_terminal_print_receipt_map';
@@ -38,7 +43,21 @@ class TerminalService {
   /// In-memory cache of locally saved print-receipt toggle states per terminal ID.
   Map<int, bool>? _localPrintReceiptMap;
 
-  /// Loads all active terminals for the signed-in user's business.
+  /// One-shot notice shown on [TerminalSelectionScreen] when startup context
+  /// revalidation cleared a deactivated/reassigned location or terminal.
+  String? _pendingStartupNotice;
+  void setStartupNotice(String? message) {
+    final clean = message?.trim();
+    _pendingStartupNotice = (clean != null && clean.isNotEmpty) ? clean : null;
+  }
+
+  String? consumeStartupNotice() {
+    final msg = _pendingStartupNotice;
+    _pendingStartupNotice = null;
+    return msg;
+  }
+
+  /// Loads terminals for the signed-in user's business (optionally scoped to [locationId]).
   ///
   /// [subOnly] restricts the result to Sub terminals, which is what the Mobile
   /// POS needs — a phone must never claim to be the Primary till.
@@ -48,6 +67,7 @@ class TerminalService {
   Future<Map<String, dynamic>> fetchTerminals({
     bool subOnly = false,
     bool includeInactive = false,
+    int? locationId,
   }) async {
     try {
       final token = await AuthService.instance.getToken();
@@ -59,19 +79,28 @@ class TerminalService {
         };
       }
 
-      String query;
-      if (subOnly) {
-        query = includeInactive ? '?type=Sub' : '?status=Active&type=Sub';
-      } else {
-        query = includeInactive ? '' : '?status=Active';
-      }
-      final bizId = await AuthService.instance.getBusinessId();
-      final bizParam = (bizId != null && bizId.isNotEmpty)
-          ? '${query.isEmpty ? '?' : '&'}business_id=${Uri.encodeComponent(bizId)}'
-          : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$query$bizParam');
+      final effectiveLocId = (locationId != null && locationId > 0)
+          ? locationId
+          : LocationService.instance.currentLocationId;
 
-      final headers = await AuthService.instance.getAuthHeaders();
+      final params = <String>[
+        if (!includeInactive) 'status=Active',
+        if (subOnly) 'type=Sub',
+      ];
+      final bizId = await AuthService.instance.getBusinessId();
+      if (bizId != null && bizId.isNotEmpty) {
+        params.add('business_id=${Uri.encodeQueryComponent(bizId)}');
+      }
+      if (effectiveLocId != null && effectiveLocId > 0) {
+        params.add('location_id=$effectiveLocId');
+      }
+      final queryStr = params.isEmpty ? '' : '?${params.join('&')}';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/terminals$queryStr');
+
+      final headers = await AuthService.instance.getAuthHeaders(
+        locationIdOverride: effectiveLocId,
+        includeLocationHeader: effectiveLocId != null && effectiveLocId > 0,
+      );
       final response = await client.get(
         uri,
         headers: headers,
@@ -88,6 +117,9 @@ class TerminalService {
             return t.copyWith(printReceipt: localMap[t.id]);
           }
           return t;
+        }).where((t) {
+          if (effectiveLocId == null || effectiveLocId <= 0) return true;
+          return t.locationId == null || t.locationId == effectiveLocId;
         }).toList();
 
         return {
@@ -96,15 +128,21 @@ class TerminalService {
         };
       }
 
-      return {
-        ...body,
-        'terminals': <TerminalModel>[],
-      };
-    } catch (e) {
-      // If server is unreachable, return locally cached terminal if available
+        return {
+          ...body,
+          'terminals': <TerminalModel>[],
+          'unauthorized': response.statusCode == 401 || response.statusCode == 403,
+        };
+      } catch (e) {
+      // If server is unreachable, return locally cached terminal only when it matches requested location
       final localTerminals = <TerminalModel>[];
-      if (_current != null) {
-        localTerminals.add(_current!);
+      final cur = _current;
+      if (cur != null &&
+          (locationId == null ||
+              locationId <= 0 ||
+              cur.locationId == null ||
+              cur.locationId == locationId)) {
+        localTerminals.add(cur);
       }
       return ApiErrorHelper.fromException(
         e,
@@ -180,18 +218,42 @@ class TerminalService {
 
   // ── Persistence ───────────────────────────────────
 
-  Future<void> selectTerminal(TerminalModel terminal) async {
+  /// Commits the active terminal (and atomically persists its [location] context).
+  Future<void> selectTerminal(
+    TerminalModel terminal, {
+    LocationModel? location,
+  }) async {
     final localMap = await getLocalPrintReceiptMap();
     final effectivePrintReceipt =
         localMap[terminal.id] ?? terminal.printReceipt;
-    _current = terminal.copyWith(printReceipt: effectivePrintReceipt);
+    final resolvedLoc = location ??
+        ((terminal.locationId != null && terminal.locationId! > 0)
+            ? LocationModel(
+                id: terminal.locationId!,
+                businessId: terminal.businessId,
+                name: terminal.locationName ?? 'Location #${terminal.locationId}',
+                locationCode: terminal.locationCode ?? '',
+              )
+            : null);
+
+    _current = terminal.copyWith(
+      locationId: resolvedLoc?.id ?? terminal.locationId,
+      locationName: resolvedLoc?.name ?? terminal.locationName,
+      locationCode: resolvedLoc?.locationCode ?? terminal.locationCode,
+      printReceipt: effectivePrintReceipt,
+    );
+
+    if (resolvedLoc != null && resolvedLoc.id > 0) {
+      await LocationService.instance.saveLocation(resolvedLoc);
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.prefTerminal, _current!.toJsonString());
   }
 
-  /// Restores the stored terminal into [current]. Call once at startup, before
-  /// anything reads [canPrint].
+  /// Restores the stored terminal into [current] alongside its location context.
+  /// Call once at startup, before anything reads [canPrint] or syncs branch data.
   Future<TerminalModel?> loadStoredTerminal() async {
+    await LocationService.instance.loadStoredLocation();
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(AppConstants.prefTerminal);
     if (raw == null || raw.isEmpty) {
@@ -205,6 +267,20 @@ class TerminalService {
       final effectivePrintReceipt =
           localMap[parsed.id] ?? parsed.printReceipt;
       _current = parsed.copyWith(printReceipt: effectivePrintReceipt);
+
+      // Keep LocationService consistent with the restored terminal if location prefs were absent
+      if (!LocationService.instance.hasLocation &&
+          parsed.locationId != null &&
+          parsed.locationId! > 0) {
+        await LocationService.instance.saveLocation(
+          LocationModel(
+            id: parsed.locationId!,
+            businessId: parsed.businessId,
+            name: parsed.locationName ?? 'Location #${parsed.locationId}',
+            locationCode: parsed.locationCode ?? '',
+          ),
+        );
+      }
     } catch (_) {
       // A stored value written by an older build is not worth crashing over;
       // dropping it just sends the user back to terminal selection.
@@ -220,6 +296,7 @@ class TerminalService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(AppConstants.prefTerminal);
     await prefs.remove(_prefTerminalPrintReceiptMap);
+    await LocationService.instance.clearLocation();
   }
 
   /// Toggles the `print_receipt` flag for a terminal locally and best-effort on the server.

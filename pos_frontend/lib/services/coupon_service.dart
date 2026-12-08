@@ -43,9 +43,13 @@ class CouponService {
   Future<CouponFetchResult> fetchAvailableCoupons() async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
-      final q = (bizId != null && bizId.isNotEmpty)
-          ? '?business_id=${Uri.encodeComponent(bizId)}'
-          : '';
+      final locId = await AuthService.instance.getLocationId();
+      final qParams = <String>[
+        if (bizId != null && bizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/available$q');
       final response = await client
           .get(uri, headers: await _authedApiHeaders())
@@ -95,9 +99,11 @@ class CouponService {
   }) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/coupons/validate');
       final payload = <String, dynamic>{
         if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': locId,
         if (couponCode != null && couponCode.trim().isNotEmpty)
           'coupon_code': CouponModel.normalizeCouponCode(couponCode),
         if (couponId != null && couponId > 0) 'coupon_id': couponId,

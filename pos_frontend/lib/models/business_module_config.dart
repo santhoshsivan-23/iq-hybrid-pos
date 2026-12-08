@@ -8,6 +8,7 @@ import 'dart:convert';
 /// of Super Admin and Customer Admin.
 class BusinessModuleConfig {
   final String businessId;
+  final int locationId;
   final String companyName;
   final String industry;
   final String ownerName;
@@ -35,6 +36,7 @@ class BusinessModuleConfig {
 
   const BusinessModuleConfig({
     required this.businessId,
+    this.locationId = 0,
     this.companyName = '',
     this.industry = '',
     this.ownerName = '',
@@ -74,9 +76,13 @@ class BusinessModuleConfig {
 
   /// Default configuration for a business when no settings are yet cached.
   /// Quick Sale is enabled; all other 6 modules default to disabled.
-  factory BusinessModuleConfig.defaultForBusiness(String businessId) {
+  factory BusinessModuleConfig.defaultForBusiness(
+    String businessId, {
+    int locationId = 0,
+  }) {
     return BusinessModuleConfig(
       businessId: businessId,
+      locationId: locationId,
       moduleQuickSale: true,
       updatedAt: DateTime.now(),
     );
@@ -84,8 +90,13 @@ class BusinessModuleConfig {
 
   /// Construct from SQLite database row.
   factory BusinessModuleConfig.fromMap(Map<String, dynamic> map) {
+    final rawLoc = map['location_id'];
+    final parsedLoc = rawLoc is int
+        ? rawLoc
+        : (rawLoc is num ? rawLoc.toInt() : int.tryParse('${rawLoc ?? ''}') ?? 0);
     return BusinessModuleConfig(
       businessId: map['business_id']?.toString() ?? '',
+      locationId: parsedLoc >= 0 ? parsedLoc : 0,
       companyName: map['company_name']?.toString() ?? '',
       industry: map['industry']?.toString() ?? '',
       ownerName: map['owner_name']?.toString() ?? '',
@@ -116,6 +127,7 @@ class BusinessModuleConfig {
   /// Convert to SQLite map representation.
   Map<String, dynamic> toMap() => {
     'business_id': businessId,
+    'location_id': locationId,
     'company_name': companyName,
     'industry': industry,
     'owner_name': ownerName,
@@ -158,12 +170,17 @@ class BusinessModuleConfig {
     }
 
     final bizId = businessData['business_id']?.toString() ?? '';
+    final rawLoc = businessData['location_id'] ?? eff?['location_id'];
+    final parsedLoc = rawLoc is int
+        ? rawLoc
+        : (rawLoc is num ? rawLoc.toInt() : int.tryParse('${rawLoc ?? ''}') ?? 0);
     final expDate = (businessData['expiration_date'] ?? businessData['business_expiration_date'])?.toString();
     final daysRem = (businessData['license_days_remaining'] ?? businessData['days_remaining']) as num?;
     final expired = businessData['is_license_expired'] == true;
 
     return BusinessModuleConfig(
       businessId: bizId,
+      locationId: parsedLoc >= 0 ? parsedLoc : 0,
       companyName: businessData['company_name']?.toString() ?? '',
       industry: businessData['industry']?.toString() ?? '',
       ownerName: businessData['username']?.toString() ?? businessData['owner_name']?.toString() ?? '',
@@ -193,6 +210,7 @@ class BusinessModuleConfig {
 
   BusinessModuleConfig copyWith({
     String? businessId,
+    int? locationId,
     String? companyName,
     String? industry,
     String? ownerName,
@@ -220,6 +238,7 @@ class BusinessModuleConfig {
   }) {
     return BusinessModuleConfig(
       businessId: businessId ?? this.businessId,
+      locationId: locationId ?? this.locationId,
       companyName: companyName ?? this.companyName,
       industry: industry ?? this.industry,
       ownerName: ownerName ?? this.ownerName,

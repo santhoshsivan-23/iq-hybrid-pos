@@ -25,6 +25,7 @@ import '../utils/api_error_helper.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
 import 'label_logo_service.dart';
+import 'location_service.dart';
 import 'settings_service.dart';
 import 'upload_service.dart';
 
@@ -94,6 +95,21 @@ class PrinterService {
     _printedOrderLabelCounts.clear();
   }
 
+  /// Clears branch-scoped printer settings, routing, and printer group caches
+  /// when switching to another operational location on the same device.
+  Future<void> clearBranchPrinterCaches() async {
+    clearSessionCache();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefsKey);
+      await prefs.remove(_prefsNextIdKey);
+      await prefs.remove(_prefsRoutingKey);
+      await prefs.remove(_prefsMigratedKey);
+      await prefs.remove('cached_printer_groups');
+    } catch (_) {}
+    printersRevision.value++;
+  }
+
   /// Fetches printer groups from `/api/printer-groups`.
   /// Persists in SharedPreferences for offline resilience and refreshes any
   /// locally saved USB/LAN printers linked to those groups.
@@ -110,9 +126,14 @@ class PrinterService {
         }
       } catch (_) {}
 
+      final locId = LocationService.instance.currentLocationId;
       final baseUri = Uri.parse('${AppConstants.baseUrl}/api/printer-groups');
-      final uri = (businessId != null && businessId.isNotEmpty)
-          ? baseUri.replace(queryParameters: {'business_id': businessId})
+      final qParams = <String, String>{
+        if (businessId != null && businessId.isNotEmpty) 'business_id': businessId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
+      };
+      final uri = qParams.isNotEmpty
+          ? baseUri.replace(queryParameters: qParams)
           : baseUri;
       final headers = await _authHeaders(json: true);
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
@@ -544,9 +565,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     try {
       final user = await AuthService.instance.getStoredUser();
       final businessId = user?.businessId;
+      final locId = LocationService.instance.currentLocationId;
       final payload = printer.toJson();
       if (businessId != null && businessId.isNotEmpty) {
         payload['business_id'] = businessId;
+      }
+      if (locId != null && locId > 0) {
+        payload['location_id'] = locId;
       }
 
       final uri = Uri.parse('${AppConstants.baseUrl}${AppConstants.printersEndpoint}');
@@ -582,9 +607,13 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     try {
       final user = await AuthService.instance.getStoredUser();
       final businessId = user?.businessId;
+      final locId = LocationService.instance.currentLocationId;
       final payload = printer.toJson();
       if (businessId != null && businessId.isNotEmpty) {
         payload['business_id'] = businessId;
+      }
+      if (locId != null && locId > 0) {
+        payload['location_id'] = locId;
       }
 
       final uri = printer.id > 0
@@ -679,9 +708,11 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
       final user = await AuthService.instance.getStoredUser();
       final businessId = user?.businessId;
+      final locId = LocationService.instance.currentLocationId;
 
       final payload = {
         if (businessId != null && businessId.isNotEmpty) 'business_id': businessId,
+        if (locId != null && locId > 0) 'location_id': locId,
         'printers': lanPrinters.map((p) => p.toJson()).toList(),
       };
 

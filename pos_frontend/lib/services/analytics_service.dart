@@ -21,9 +21,13 @@ class AnalyticsService {
   }) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String>[];
       if (bizId != null && bizId.isNotEmpty) {
         queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
+      if (locId != null && locId > 0) {
+        queryParams.add('location_id=$locId');
       }
       if (startDate != null && startDate.isNotEmpty) {
         queryParams.add('start_date=$startDate');
@@ -67,9 +71,13 @@ class AnalyticsService {
       final bizId = (businessId != null && businessId.isNotEmpty)
           ? businessId
           : await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String>[];
       if (bizId != null && bizId.isNotEmpty) {
         queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
+      if (locId != null && locId > 0) {
+        queryParams.add('location_id=$locId');
       }
       if (fromDate != null && fromDate.isNotEmpty) {
         queryParams.add('from_date=$fromDate');
@@ -113,9 +121,13 @@ class AnalyticsService {
       final bizId = (businessId != null && businessId.isNotEmpty)
           ? businessId
           : await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String>[];
       if (bizId != null && bizId.isNotEmpty) {
         queryParams.add('business_id=${Uri.encodeComponent(bizId)}');
+      }
+      if (locId != null && locId > 0) {
+        queryParams.add('location_id=$locId');
       }
       if (fromDate != null && fromDate.isNotEmpty) {
         queryParams.add('from_date=$fromDate');
@@ -151,7 +163,13 @@ class AnalyticsService {
   Future<Map<String, dynamic>> seedSampleData() async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
-      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final seedParams = <String>[
+        if (bizId != null && bizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = seedParams.isNotEmpty ? '?${seedParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/seed$q');
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await client.post(
@@ -159,6 +177,7 @@ class AnalyticsService {
         headers: headers,
         body: jsonEncode({
           if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+          if (locId != null && locId > 0) 'location_id': locId,
         }),
       ).timeout(const Duration(seconds: 30));
       return ApiErrorHelper.fromHttpResponse(
@@ -179,6 +198,7 @@ class AnalyticsService {
   }) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/analytics/report-jobs');
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await client.post(
@@ -186,6 +206,7 @@ class AnalyticsService {
         headers: headers,
         body: jsonEncode({
           if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+          if (locId != null && locId > 0) 'location_id': locId,
           'start_date': startDate,
           'end_date': endDate,
         }),
@@ -219,7 +240,13 @@ class AnalyticsService {
   Future<Map<String, dynamic>> getLatestReportJob() async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
-      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final latestParams = <String>[
+        if (bizId != null && bizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = latestParams.isNotEmpty ? '?${latestParams.join('&')}' : '';
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/analytics/report-jobs/latest$q',
       );
@@ -237,12 +264,18 @@ class AnalyticsService {
   Future<List<int>?> downloadReportPdfBytes(String jobId) async {
     try {
       final bizId = await AuthService.instance.getBusinessId();
-      final q = (bizId != null && bizId.isNotEmpty) ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final dlParams = <String>[
+        if (bizId != null && bizId.isNotEmpty)
+          'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = dlParams.isNotEmpty ? '?${dlParams.join('&')}' : '';
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/analytics/report-jobs/$jobId/download$q',
       );
       final headers = await AuthService.instance.getAuthHeaders();
-      final response = await http.get(uri, headers: headers)
+      final response = await client.get(uri, headers: headers)
           .timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {

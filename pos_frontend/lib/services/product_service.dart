@@ -238,11 +238,13 @@ class ProductService {
     } catch (_) {}
     final tid = terminalId ?? TerminalService.instance.current?.id;
     final bId = await _resolveBusinessId(businessId);
+    final locId = await AuthService.instance.getLocationId();
     return {
       ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
       if (tid != null && tid > 0) 'X-Terminal-Id': '$tid',
       if (bId.isNotEmpty) 'X-Business-Id': bId,
+      if (locId != null && locId > 0) 'X-Location-Id': '$locId',
     };
   }
 
@@ -263,6 +265,7 @@ class ProductService {
     try {
       final tid = terminalId ?? TerminalService.instance.current?.id;
       final effectiveBizId = await _resolveBusinessId(businessId);
+      final locId = await AuthService.instance.getLocationId();
       final since = updatedSince == null
           ? ''
           : '&updated_since=${Uri.encodeComponent(updatedSince.toUtc().toIso8601String())}';
@@ -270,8 +273,9 @@ class ProductService {
       final bizParam = effectiveBizId.isNotEmpty
           ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
           : '';
+      final locParam = (locId != null && locId > 0) ? '&location_id=$locId' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since$termParam$bizParam',
+        '${AppConstants.baseUrl}/api/products?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&status=$status&category_id=$categoryId$since$termParam$bizParam$locParam',
       );
 
       final response = await client
@@ -322,12 +326,16 @@ class ProductService {
     }
 
     try {
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String>[];
       if (tid != null && tid > 0) {
         queryParams.add('terminal_id=$tid');
       }
       if (effectiveBizId.isNotEmpty) {
         queryParams.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
+      }
+      if (locId != null && locId > 0) {
+        queryParams.add('location_id=$locId');
       }
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products/sync-status?${queryParams.join('&')}',
@@ -445,9 +453,11 @@ class ProductService {
     }
 
     try {
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String>[];
       if (tid != null && tid > 0) queryParams.add('terminal_id=$tid');
       if (effectiveBizId.isNotEmpty) queryParams.add('business_id=${Uri.encodeComponent(effectiveBizId)}');
+      if (locId != null && locId > 0) queryParams.add('location_id=$locId');
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/products/sync-delta?${queryParams.join('&')}',
       );
@@ -559,7 +569,9 @@ class ProductService {
     if (effectiveBizId.isEmpty) return const ModifierSyncBundle();
 
     try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/modifiers/sync-bundle');
+      final locId = await AuthService.instance.getLocationId();
+      final locParam = (locId != null && locId > 0) ? '?location_id=$locId' : '';
+      final uri = Uri.parse('${AppConstants.baseUrl}/api/modifiers/sync-bundle$locParam');
       final response = await client
           .get(uri, headers: await _buildHeaders(businessId: effectiveBizId))
           .timeout(const Duration(seconds: 15));
@@ -617,6 +629,7 @@ class ProductService {
           (modifierIds != null && modifierIds.isNotEmpty) ||
           (modifierSetIds != null && modifierSetIds.isNotEmpty);
 
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products/sync-ack');
       final response = await client
           .post(
@@ -625,6 +638,7 @@ class ProductService {
             body: jsonEncode({
               if (tid != null && tid > 0) 'terminal_id': tid,
               if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               if (hasExplicit) 'product_ids': productIds ?? const <int>[],
               if (hasExplicit) 'modifier_ids': modifierIds ?? const <int>[],
               if (hasExplicit) 'modifier_set_ids': modifierSetIds ?? const <int>[],
@@ -654,6 +668,7 @@ class ProductService {
   }) async {
     try {
       final effectiveBizId = await _resolveBusinessId(businessId);
+      final locId = await AuthService.instance.getLocationId();
       final catParam = categoryId.isEmpty ? 'all' : Uri.encodeComponent(categoryId);
       final searchParam = search.isEmpty ? '' : '&search=${Uri.encodeComponent(search)}';
       final statusParam = status.isEmpty ? '' : '&status=${Uri.encodeComponent(status)}';
@@ -661,9 +676,10 @@ class ProductService {
       final bizParam = effectiveBizId.isNotEmpty
           ? '&business_id=${Uri.encodeComponent(effectiveBizId)}'
           : '';
+      final locParam = (locId != null && locId > 0) ? '&location_id=$locId' : '';
 
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/category-products?category_id=$catParam&page=$page&limit=$limit$searchParam$statusParam$typeParam$bizParam',
+        '${AppConstants.baseUrl}/api/category-products?category_id=$catParam&page=$page&limit=$limit$searchParam$statusParam$typeParam$bizParam$locParam',
       );
 
       final response = await client
@@ -733,6 +749,7 @@ class ProductService {
     try {
       final tid = TerminalService.instance.current?.id;
       final effectiveBizId = await _resolveBusinessId(businessId);
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/products');
       final hasScheduleField = includeServingSchedule ||
           servingStartDate != null ||
@@ -747,6 +764,7 @@ class ProductService {
             headers: await _buildHeaders(json: true, terminalId: tid, businessId: effectiveBizId),
             body: jsonEncode({
               if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'name': name,
               'subtitle': subtitle,
               'category_id': categoryId,
@@ -981,9 +999,11 @@ class ProductService {
         terminalId: tid,
         businessId: effectiveBizId,
       );
+      final locId = await AuthService.instance.getLocationId();
       final encoded = jsonEncode({
         ...?payload,
         if (effectiveBizId.isNotEmpty) 'business_id': effectiveBizId,
+        if (method == 'POST' && locId != null && locId > 0) 'location_id': locId,
         if (tid != null && tid > 0) 'origin_terminal_id': tid,
       });
 

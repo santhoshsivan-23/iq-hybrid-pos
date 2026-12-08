@@ -32,6 +32,7 @@ class _FailingWriteCache extends InMemoryProductCache {
   @override
   Future<void> replaceCatalog({
     required String businessId,
+    int? locationId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     List<ModifierModel> modifiers = const [],

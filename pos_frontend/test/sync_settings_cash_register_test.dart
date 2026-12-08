@@ -420,7 +420,12 @@ void main() {
           .toList(),
       ['Cash', 'Card'],
     );
-    expect(harness.requestedPaths, ['/api/terminals', '/api/cash-float/status']);
+    expect(harness.requestedPaths, [
+      '/api/locations',
+      '/api/terminals',
+      '/api/cash-float/status',
+      '/api/floors/statuses',
+    ]);
 
     // ── 5. Close Z-Report & Re-open a New Cash Register Shift -> Syncs Once Again ──
     await tester.runAsync(() => leaveTerminalSession());

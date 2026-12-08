@@ -1,5 +1,12 @@
 import 'dart:async';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import '../constants/app_constants.dart';
+import '../data/business_details_sqlite.dart';
+import '../data/floor_table_repository.dart';
+import '../data/order_sqlite.dart';
+import '../data/printer_sqlite.dart';
+import '../data/product_repository.dart';
 import '../models/user_model.dart';
 import '../state/floor_plan_state.dart';
 import '../state/product_catalog.dart';
@@ -8,6 +15,7 @@ import 'barcode_scanner_service.dart';
 import 'business_module_service.dart';
 import 'cash_float_service.dart';
 import 'kitchen_auto_print.dart';
+import 'location_service.dart';
 import 'notification_center.dart';
 import 'printer_service.dart';
 import 'product_lookup_service.dart';
@@ -16,6 +24,57 @@ import 'settings_service.dart';
 import 'socket_service.dart';
 import 'terminal_service.dart';
 import 'today_report_background_service.dart';
+
+/// Clears branch-scoped local caches & synced settings when the device switches
+/// to a different `(business_id, location_id)` than the one currently cached.
+///
+/// Reuses existing `retainOnly` cleanup on SQLite caches so records belonging
+/// to the same branch stay intact across restarts and never duplicate.
+/// Returns `true` when stale caches from another location were purged.
+Future<bool> switchLocationCacheIfNeeded({
+  required String businessId,
+  int? newLocationId,
+  bool isDefaultLocation = true,
+}) async {
+  final biz = businessId.trim();
+  if (biz.isEmpty || newLocationId == null || newLocationId <= 0) return false;
+
+  final nextContextKey = '$biz:$newLocationId';
+  final prefs = await SharedPreferences.getInstance();
+  final prevContextKey = prefs.getString(AppConstants.prefLastCachedLocationKey);
+
+  // Skip purge when resuming the exact same branch, or upgrading an existing
+  // single/default-location install for the very first time without switching.
+  if (prevContextKey == nextContextKey ||
+      (prevContextKey == null && isDefaultLocation)) {
+    await prefs.setString(AppConstants.prefLastCachedLocationKey, nextContextKey);
+    return false;
+  }
+
+  // Switched to another branch (or first boot directly into a non-default branch):
+  // tear down runtime state & stale branch caches cleanly.
+  ProductCatalog.instance.endSession();
+  FloorPlanState.instance.endSession();
+  ProductLookupService.instance.clearCache();
+  await ProductRepository.instance.retainLocationContext(
+    biz,
+    locationId: newLocationId,
+  );
+  await FloorTableRepository.instance.retainLocationContext(
+    biz,
+    locationId: newLocationId,
+  );
+  await OrderSqlite.instance.retainOnly(biz, locationId: newLocationId);
+  await PrinterSqlite.instance.retainOnly(biz, locationId: newLocationId);
+  await BusinessDetailsSqlite.instance.retainOnly(biz, locationId: newLocationId);
+  await PrinterService.instance.clearBranchPrinterCaches();
+  await SettingsService.instance.clearBranchSyncedSettings();
+  CashFloatService.instance.isOpen.value = false;
+  CashFloatService.instance.currentShift.value = null;
+
+  await prefs.setString(AppConstants.prefLastCachedLocationKey, nextContextKey);
+  return true;
+}
 
 /// Tears down terminal-scoped services and clears the stored terminal selection
 /// while keeping the user signed in so they can select a terminal on `/terminal`.
@@ -27,6 +86,7 @@ Future<void> leaveTerminalSession() async {
   ProductLookupService.instance.clearCache();
   await SocketService.instance.disconnect();
   await TerminalService.instance.clearTerminal();
+  await LocationService.instance.clearLocation();
   CashFloatService.instance.isOpen.value = false;
   CashFloatService.instance.currentShift.value = null;
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'location_model.dart';
 
 /// Represents an authenticated user returned from the backend.
 ///
@@ -10,6 +11,8 @@ import 'dart:convert';
 class UserModel {
   final int id;
   final String businessId;
+  final int? locationId;
+  final List<LocationModel> allowedLocations;
 
   /// The licensing identity, minted once at registration and never changed.
   /// Shared with the IQ Admin console, which approves and renews against it.
@@ -43,6 +46,8 @@ class UserModel {
   const UserModel({
     required this.id,
     required this.businessId,
+    this.locationId,
+    this.allowedLocations = const [],
     this.customerId = '',
     this.companyName = '',
     this.ownerName = '',
@@ -67,9 +72,27 @@ class UserModel {
   bool get isAdmin => role == 'Admin';
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
+    final rawLocId = json['location_id'];
+    final parsedLocId = rawLocId is int
+        ? rawLocId
+        : (rawLocId is num ? rawLocId.toInt() : int.tryParse('${rawLocId ?? ''}'));
+    final rawAllowed = json['allowed_locations'];
+    final allowedLocs = <LocationModel>[];
+    if (rawAllowed is List) {
+      for (final item in rawAllowed) {
+        if (item is Map<String, dynamic>) {
+          allowedLocs.add(LocationModel.fromJson(item));
+        } else if (item is Map) {
+          allowedLocs.add(LocationModel.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+
     return UserModel(
       id: json['id'] as int,
       businessId: json['business_id']?.toString() ?? '',
+      locationId: (parsedLocId != null && parsedLocId > 0) ? parsedLocId : null,
+      allowedLocations: allowedLocs,
       customerId: json['customer_id']?.toString() ?? '',
       companyName: json['company_name']?.toString() ?? '',
       ownerName: json['owner_name']?.toString() ?? '',
@@ -99,6 +122,9 @@ class UserModel {
   Map<String, dynamic> toJson() => {
         'id': id,
         'business_id': businessId,
+        if (locationId != null) 'location_id': locationId,
+        if (allowedLocations.isNotEmpty)
+          'allowed_locations': allowedLocations.map((l) => l.toJson()).toList(),
         'customer_id': customerId,
         'company_name': companyName,
         'owner_name': ownerName,

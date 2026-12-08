@@ -35,9 +35,11 @@ class ReportService {
     try {
       final headers = await _headers();
       final bizId = await AuthService.instance.getBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final effectiveParams = <String, String>{
         ...?queryParameters,
         if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
       };
       final uri = Uri.parse('${AppConstants.baseUrl}$path')
           .replace(queryParameters: effectiveParams.isNotEmpty ? effectiveParams : null);

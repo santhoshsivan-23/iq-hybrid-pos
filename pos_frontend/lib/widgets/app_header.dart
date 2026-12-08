@@ -9,6 +9,7 @@ import '../models/user_model.dart';
 import '../models/business_module_config.dart';
 import '../services/auth_service.dart';
 import '../services/business_module_service.dart';
+import '../services/location_service.dart';
 import '../services/notification_center.dart';
 import '../services/session.dart';
 import '../services/socket_service.dart';
@@ -790,6 +791,11 @@ class _AppHeaderState extends State<AppHeader> {
               _profileRow(Icons.badge_outlined, 'Business ID: ${user.businessId}'),
               _profileRow(Icons.email_outlined, user.email),
             ],
+            if (LocationService.instance.currentLocationName.isNotEmpty)
+              _profileRow(
+                Icons.storefront_rounded,
+                'Location: ${LocationService.instance.currentLocationName}',
+              ),
             if (terminal != null)
               _profileRow(
                 terminal.isPrimary ? Icons.point_of_sale_rounded : Icons.tablet_mac_rounded,

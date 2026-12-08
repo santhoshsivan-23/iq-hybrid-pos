@@ -142,14 +142,20 @@ class CashFloatService {
   }
 
   /// Fast status check called at login / terminal selection.
-  Future<CashRegisterStatusModel> checkStatus({int? terminalId}) async {
+  Future<CashRegisterStatusModel> checkStatus({
+    int? terminalId,
+    int? locationId,
+  }) async {
     try {
       isLoading.value = true;
-      final headers = await _headers();
+      final headers = await AuthService.instance.getAuthHeaders(
+        locationIdOverride: locationId,
+      );
       final bizId = await _resolveBusinessId();
       final qParams = <String>[];
       if (bizId.isNotEmpty) qParams.add('business_id=${Uri.encodeComponent(bizId)}');
       if (terminalId != null) qParams.add('terminal_id=$terminalId');
+      if (locationId != null && locationId > 0) qParams.add('location_id=$locationId');
       final termQuery = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/status$termQuery');
 
@@ -194,7 +200,12 @@ class CashFloatService {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
-      final q = bizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final qParams = <String>[
+        if (bizId.isNotEmpty) 'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/current$q');
 
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
@@ -267,8 +278,10 @@ class CashFloatService {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/open');
 
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final body = jsonEncode({
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': locId,
         'terminal_id': terminalId,
         'opening_float': openingFloat,
         if (notes != null && notes.isNotEmpty) 'opening_notes': notes,
@@ -333,8 +346,10 @@ class CashFloatService {
       final termId = TerminalService.instance.current?.id ?? active?.terminalId ?? 1;
 
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final body = jsonEncode({
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': locId,
         'shift_id': active?.id,
         'terminal_id': termId,
         'transaction_type': type,
@@ -381,7 +396,12 @@ class CashFloatService {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
-      final q = bizId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final qParams = <String>[
+        if (bizId.isNotEmpty) 'business_id=${Uri.encodeComponent(bizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
+      ];
+      final q = qParams.isNotEmpty ? '?${qParams.join('&')}' : '';
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/uncompleted-orders$q');
       final res = await client.get(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -421,8 +441,10 @@ class CashFloatService {
       final termId = TerminalService.instance.current?.id ?? active?.terminalId;
 
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final body = jsonEncode({
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': locId,
         'shift_id': active?.id,
         'terminal_id': termId,
         'actual_cash': actualCash,
@@ -490,9 +512,11 @@ class CashFloatService {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final qParams = <String, String>{
         if (terminalId != null) 'terminalId': terminalId.toString(),
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
       };
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/summary/$shiftId')
           .replace(queryParameters: qParams.isNotEmpty ? qParams : null);
@@ -515,9 +539,11 @@ class CashFloatService {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final qParams = <String, String>{
         if (terminalId != null) 'terminalId': terminalId.toString(),
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
       };
       final uri = Uri.parse('${AppConstants.baseUrl}/api/cash-float/shifts/$shiftId')
           .replace(queryParameters: qParams.isNotEmpty ? qParams : null);
@@ -548,8 +574,10 @@ class CashFloatService {
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
         'page': page.toString(),
         'limit': limit.toString(),
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
@@ -604,8 +632,10 @@ class CashFloatService {
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
         if (date != null && date.isNotEmpty) 'date': date,
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
@@ -639,8 +669,10 @@ class CashFloatService {
           '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
         if (bizId.isNotEmpty) 'business_id': bizId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
         if (date != null && date.isNotEmpty) 'date': date,
         if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
         if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,

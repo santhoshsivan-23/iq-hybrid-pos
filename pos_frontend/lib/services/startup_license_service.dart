@@ -6,7 +6,9 @@ import '../models/user_model.dart';
 import '../screens/login_screen.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
+import 'location_service.dart';
 import 'settings_service.dart';
+import 'terminal_service.dart';
 
 /// Result snapshot of the startup license validation check.
 class StartupLicenseResult {
@@ -85,6 +87,15 @@ class StartupLicenseService {
       } catch (_) {}
     }
 
+    // Ensure stored location/terminal are loaded in memory before hitting
+    // location-scoped endpoints (/api/account/modules & /api/settings/sync).
+    if (!LocationService.instance.hasLocation &&
+        !TerminalService.instance.hasTerminal) {
+      try {
+        await TerminalService.instance.loadStoredTerminal();
+      } catch (_) {}
+    }
+
     // 1 & 2: Call existing POS Modules API to retrieve and update local expiration date
     if (businessId.isNotEmpty) {
       try {
@@ -110,8 +121,18 @@ class StartupLicenseService {
     }
 
     // Retrieve the locally updated Business Expiration Date from SQLite and stored user
+    final activeLocId = LocationService.instance.currentLocationId ?? 0;
     final localDetails = businessId.isNotEmpty
-        ? await BusinessDetailsSqlite.instance.getBusinessDetails(businessId)
+        ? (await BusinessDetailsSqlite.instance.getBusinessDetails(
+              businessId,
+              locationId: activeLocId,
+            ) ??
+            (activeLocId > 0
+                ? await BusinessDetailsSqlite.instance.getBusinessDetails(
+                    businessId,
+                    locationId: 0,
+                  )
+                : null))
         : null;
     final expirationDate = localDetails?.expirationDate ?? storedUser?.expirationDate;
     final daysRemaining = localDetails?.licenseDaysRemaining ?? storedUser?.licenseDaysRemaining;

@@ -13,6 +13,9 @@ import 'dart:convert';
 class TerminalModel {
   final int id;
   final String businessId;
+  final int? locationId;
+  final String? locationName;
+  final String? locationCode;
   final String terminalName;
   final String terminalCode;
   final String terminalType;
@@ -23,6 +26,9 @@ class TerminalModel {
   const TerminalModel({
     required this.id,
     required this.businessId,
+    this.locationId,
+    this.locationName,
+    this.locationCode,
     required this.terminalName,
     required this.terminalCode,
     required this.terminalType,
@@ -50,11 +56,19 @@ class TerminalModel {
       return v != 0;
     }
 
+    final rawLocId = json['location_id'];
+    final parsedLocId = rawLocId is int
+        ? rawLocId
+        : (rawLocId is num ? rawLocId.toInt() : int.tryParse('${rawLocId ?? ''}'));
+
     return TerminalModel(
       id: json['id'] is int
           ? json['id'] as int
           : int.tryParse('${json['id']}') ?? 0,
       businessId: json['business_id']?.toString() ?? '',
+      locationId: (parsedLocId != null && parsedLocId > 0) ? parsedLocId : null,
+      locationName: json['location_name']?.toString(),
+      locationCode: json['location_code']?.toString(),
       terminalName: json['terminal_name']?.toString() ?? '',
       terminalCode: json['terminal_code']?.toString() ?? '',
       terminalType: json['terminal_type']?.toString() ?? typeSub,
@@ -67,6 +81,9 @@ class TerminalModel {
   TerminalModel copyWith({
     int? id,
     String? businessId,
+    int? locationId,
+    String? locationName,
+    String? locationCode,
     String? terminalName,
     String? terminalCode,
     String? terminalType,
@@ -77,6 +94,9 @@ class TerminalModel {
     return TerminalModel(
       id: id ?? this.id,
       businessId: businessId ?? this.businessId,
+      locationId: locationId ?? this.locationId,
+      locationName: locationName ?? this.locationName,
+      locationCode: locationCode ?? this.locationCode,
       terminalName: terminalName ?? this.terminalName,
       terminalCode: terminalCode ?? this.terminalCode,
       terminalType: terminalType ?? this.terminalType,
@@ -89,6 +109,9 @@ class TerminalModel {
   Map<String, dynamic> toJson() => {
         'id': id,
         'business_id': businessId,
+        if (locationId != null) 'location_id': locationId,
+        if (locationName != null) 'location_name': locationName,
+        if (locationCode != null) 'location_code': locationCode,
         'terminal_name': terminalName,
         'terminal_code': terminalCode,
         'terminal_type': terminalType,
@@ -104,5 +127,5 @@ class TerminalModel {
 
   @override
   String toString() =>
-      'TerminalModel($id, $terminalName, $terminalType, $status, printReceipt: $printReceipt)';
+      'TerminalModel($id, $terminalName, loc: $locationId, $terminalType, $status, printReceipt: $printReceipt)';
 }

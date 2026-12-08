@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../models/floor_table_model.dart';
+import '../services/location_service.dart';
 import 'floor_table_cache.dart';
 
 // ══════════════════════════════════════════════════════
@@ -44,7 +45,12 @@ class SqliteFloorTableCache implements FloorTableCache {
 
   /// Schema version. Bump + drop-and-resync on structural changes; no migration
   /// needed since rows are server copies and can always be re-fetched.
-  static const int _schemaVersion = 3;
+  static const int _schemaVersion = 4;
+
+  static int _effectiveLocationId(int? locationId) {
+    if (locationId != null && locationId >= 0) return locationId;
+    return LocationService.instance.currentLocationId ?? 0;
+  }
 
   static const int _batchSize = 200;
 
@@ -105,10 +111,11 @@ class SqliteFloorTableCache implements FloorTableCache {
       CREATE TABLE floors (
         id           INTEGER NOT NULL,
         business_id  TEXT    NOT NULL,
+        location_id  INTEGER NOT NULL DEFAULT 0,
         name         TEXT    NOT NULL,
         table_count  INTEGER NOT NULL DEFAULT 0,
         payload      TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
@@ -116,6 +123,7 @@ class SqliteFloorTableCache implements FloorTableCache {
       CREATE TABLE tables (
         id                  INTEGER NOT NULL,
         business_id         TEXT    NOT NULL,
+        location_id         INTEGER NOT NULL DEFAULT 0,
         floor_id            INTEGER NOT NULL,
         floor_name          TEXT,
         table_name          TEXT    NOT NULL,
@@ -125,15 +133,15 @@ class SqliteFloorTableCache implements FloorTableCache {
         active_order_id     INTEGER,
         active_order_number TEXT,
         payload             TEXT    NOT NULL,
-        PRIMARY KEY (business_id, id)
+        PRIMARY KEY (business_id, location_id, id)
       )
     ''');
 
     await db.execute(
-      'CREATE INDEX idx_tables_floor ON tables(business_id, floor_id)',
+      'CREATE INDEX idx_tables_floor ON tables(business_id, location_id, floor_id)',
     );
     await db.execute(
-      'CREATE INDEX idx_tables_status ON tables(business_id, status)',
+      'CREATE INDEX idx_tables_status ON tables(business_id, location_id, status)',
     );
 
     await db.execute('''
@@ -166,21 +174,22 @@ class SqliteFloorTableCache implements FloorTableCache {
   }
 
   @override
-  Future<CachedFloorPlan> read(String businessId) async {
+  Future<CachedFloorPlan> read(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
-    if (db == null) return _fallback.read(businessId);
+    if (db == null) return _fallback.read(businessId, locationId: locId);
 
     try {
       final floorRows = await db.query(
         'floors',
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'id ASC',
       );
       final tableRows = await db.query(
         'tables',
-        where: 'business_id = ?',
-        whereArgs: [businessId],
+        where: 'business_id = ? AND location_id = ?',
+        whereArgs: [businessId, locId],
         orderBy: 'id ASC',
       );
 
@@ -229,10 +238,11 @@ class SqliteFloorTableCache implements FloorTableCache {
       }).toList();
 
       // Read syncedAt from meta.
+      final metaKey = '${businessId}_${locId}_synced_at';
       final metaRows = await db.query(
         'floor_sync_meta',
         where: 'key = ?',
-        whereArgs: ['${businessId}_synced_at'],
+        whereArgs: [metaKey],
         limit: 1,
       );
       final syncedAt = metaRows.isNotEmpty
@@ -246,21 +256,35 @@ class SqliteFloorTableCache implements FloorTableCache {
       );
     } catch (e) {
       debugPrint('FloorTableCache.read error: $e');
-      return _fallback.read(businessId);
+      return _fallback.read(businessId, locationId: locId);
     }
   }
 
   @override
-  Future<void> retainOnly(String businessId) async {
+  Future<void> retainOnly(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
-      await _fallback.retainOnly(businessId);
+      await _fallback.retainOnly(businessId, locationId: locId);
       return;
     }
     try {
-      await db.delete('floors', where: 'business_id != ?', whereArgs: [businessId]);
-      await db.delete('tables', where: 'business_id != ?', whereArgs: [businessId]);
-      await _fallback.retainOnly(businessId);
+      await db.delete(
+        'floors',
+        where: 'business_id != ? OR location_id != ?',
+        whereArgs: [businessId, locId],
+      );
+      await db.delete(
+        'tables',
+        where: 'business_id != ? OR location_id != ?',
+        whereArgs: [businessId, locId],
+      );
+      await db.delete(
+        'floor_sync_meta',
+        where: 'key != ?',
+        whereArgs: ['${businessId}_${locId}_synced_at'],
+      );
+      await _fallback.retainOnly(businessId, locationId: locId);
     } catch (e) {
       debugPrint('FloorTableCache.retainOnly error: $e');
     }
@@ -269,14 +293,17 @@ class SqliteFloorTableCache implements FloorTableCache {
   @override
   Future<void> replaceFloorPlan({
     required String businessId,
+    int? locationId,
     required List<FloorModel> floors,
     required List<TableModel> tables,
     required DateTime syncedAt,
   }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
       await _fallback.replaceFloorPlan(
         businessId: businessId,
+        locationId: locId,
         floors: floors,
         tables: tables,
         syncedAt: syncedAt,
@@ -285,8 +312,16 @@ class SqliteFloorTableCache implements FloorTableCache {
     }
     try {
       await db.transaction((txn) async {
-        await txn.delete('floors', where: 'business_id = ?', whereArgs: [businessId]);
-        await txn.delete('tables', where: 'business_id = ?', whereArgs: [businessId]);
+        await txn.delete(
+          'floors',
+          where: 'business_id = ? AND location_id = ?',
+          whereArgs: [businessId, locId],
+        );
+        await txn.delete(
+          'tables',
+          where: 'business_id = ? AND location_id = ?',
+          whereArgs: [businessId, locId],
+        );
 
         // Floors in batches.
         for (var i = 0; i < floors.length; i += _batchSize) {
@@ -295,6 +330,7 @@ class SqliteFloorTableCache implements FloorTableCache {
             batch.insert('floors', {
               'id': f.id,
               'business_id': businessId,
+              'location_id': locId,
               'name': f.name,
               'table_count': f.tableCount,
               'payload': jsonEncode(f.toJson()),
@@ -307,7 +343,7 @@ class SqliteFloorTableCache implements FloorTableCache {
         for (var i = 0; i < tables.length; i += _batchSize) {
           final batch = txn.batch();
           for (final t in tables.skip(i).take(_batchSize)) {
-            batch.insert('tables', _tableRow(businessId, t),
+            batch.insert('tables', _tableRow(businessId, locId, t),
                 conflictAlgorithm: ConflictAlgorithm.replace);
           }
           await batch.commit(noResult: true);
@@ -315,13 +351,14 @@ class SqliteFloorTableCache implements FloorTableCache {
 
         await txn.insert(
           'floor_sync_meta',
-          {'key': '${businessId}_synced_at', 'value': syncedAt.toIso8601String()},
+          {'key': '${businessId}_${locId}_synced_at', 'value': syncedAt.toIso8601String()},
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       });
 
       await _fallback.replaceFloorPlan(
         businessId: businessId,
+        locationId: locId,
         floors: floors,
         tables: tables,
         syncedAt: syncedAt,
@@ -334,16 +371,19 @@ class SqliteFloorTableCache implements FloorTableCache {
   @override
   Future<void> updateTableStatus({
     required String businessId,
+    int? locationId,
     required int tableId,
     required String status,
     required bool hasActiveOrder,
     int? activeOrderId,
     String? activeOrderNumber,
   }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
       await _fallback.updateTableStatus(
         businessId: businessId,
+        locationId: locId,
         tableId: tableId,
         status: status,
         hasActiveOrder: hasActiveOrder,
@@ -361,11 +401,12 @@ class SqliteFloorTableCache implements FloorTableCache {
           'active_order_id': hasActiveOrder ? activeOrderId : null,
           'active_order_number': hasActiveOrder ? activeOrderNumber : null,
         },
-        where: 'business_id = ? AND id = ?',
-        whereArgs: [businessId, tableId],
+        where: 'business_id = ? AND location_id = ? AND id = ?',
+        whereArgs: [businessId, locId, tableId],
       );
       await _fallback.updateTableStatus(
         businessId: businessId,
+        locationId: locId,
         tableId: tableId,
         status: status,
         hasActiveOrder: hasActiveOrder,
@@ -378,10 +419,15 @@ class SqliteFloorTableCache implements FloorTableCache {
   }
 
   @override
-  Future<void> upsertFloors(String businessId, List<FloorModel> floors) async {
+  Future<void> upsertFloors(
+    String businessId,
+    List<FloorModel> floors, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
-      await _fallback.upsertFloors(businessId, floors);
+      await _fallback.upsertFloors(businessId, floors, locationId: locId);
       return;
     }
     try {
@@ -390,67 +436,86 @@ class SqliteFloorTableCache implements FloorTableCache {
         batch.insert('floors', {
           'id': f.id,
           'business_id': businessId,
+          'location_id': locId,
           'name': f.name,
           'table_count': f.tableCount,
           'payload': jsonEncode(f.toJson()),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await batch.commit(noResult: true);
-      await _fallback.upsertFloors(businessId, floors);
+      await _fallback.upsertFloors(businessId, floors, locationId: locId);
     } catch (e) {
       debugPrint('FloorTableCache.upsertFloors error: $e');
     }
   }
 
   @override
-  Future<void> removeFloor(String businessId, int floorId) async {
+  Future<void> removeFloor(
+    String businessId,
+    int floorId, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
-      await _fallback.removeFloor(businessId, floorId);
+      await _fallback.removeFloor(businessId, floorId, locationId: locId);
       return;
     }
     try {
       await db.delete('floors',
-          where: 'business_id = ? AND id = ?', whereArgs: [businessId, floorId]);
+          where: 'business_id = ? AND location_id = ? AND id = ?',
+          whereArgs: [businessId, locId, floorId]);
       await db.delete('tables',
-          where: 'business_id = ? AND floor_id = ?', whereArgs: [businessId, floorId]);
-      await _fallback.removeFloor(businessId, floorId);
+          where: 'business_id = ? AND location_id = ? AND floor_id = ?',
+          whereArgs: [businessId, locId, floorId]);
+      await _fallback.removeFloor(businessId, floorId, locationId: locId);
     } catch (e) {
       debugPrint('FloorTableCache.removeFloor error: $e');
     }
   }
 
   @override
-  Future<void> upsertTables(String businessId, List<TableModel> tables) async {
+  Future<void> upsertTables(
+    String businessId,
+    List<TableModel> tables, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
-      await _fallback.upsertTables(businessId, tables);
+      await _fallback.upsertTables(businessId, tables, locationId: locId);
       return;
     }
     try {
       final batch = db.batch();
       for (final t in tables) {
-        batch.insert('tables', _tableRow(businessId, t),
+        batch.insert('tables', _tableRow(businessId, locId, t),
             conflictAlgorithm: ConflictAlgorithm.replace);
       }
       await batch.commit(noResult: true);
-      await _fallback.upsertTables(businessId, tables);
+      await _fallback.upsertTables(businessId, tables, locationId: locId);
     } catch (e) {
       debugPrint('FloorTableCache.upsertTables error: $e');
     }
   }
 
   @override
-  Future<void> removeTable(String businessId, int tableId) async {
+  Future<void> removeTable(
+    String businessId,
+    int tableId, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     final db = _db;
     if (db == null) {
-      await _fallback.removeTable(businessId, tableId);
+      await _fallback.removeTable(businessId, tableId, locationId: locId);
       return;
     }
     try {
       await db.delete('tables',
-          where: 'business_id = ? AND id = ?', whereArgs: [businessId, tableId]);
-      await _fallback.removeTable(businessId, tableId);
+          where: 'business_id = ? AND location_id = ? AND id = ?',
+          whereArgs: [businessId, locId, tableId]);
+      await _fallback.removeTable(businessId, tableId, locationId: locId);
     } catch (e) {
       debugPrint('FloorTableCache.removeTable error: $e');
     }
@@ -475,9 +540,14 @@ class SqliteFloorTableCache implements FloorTableCache {
 
   // ── Helpers ──────────────────────────────────────────
 
-  static Map<String, dynamic> _tableRow(String businessId, TableModel t) => {
+  static Map<String, dynamic> _tableRow(
+    String businessId,
+    int locationId,
+    TableModel t,
+  ) => {
         'id': t.id,
         'business_id': businessId,
+        'location_id': locationId,
         'floor_id': t.floorId,
         'floor_name': t.floorName,
         'table_name': t.tableName,

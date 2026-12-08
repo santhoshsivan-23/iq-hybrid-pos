@@ -1,14 +1,20 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../data/user_sqlite.dart';
+import '../models/location_model.dart';
 import '../models/terminal_model.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
-import '../services/session.dart';
-import '../services/terminal_service.dart';
+import '../services/business_module_service.dart';
 import '../services/cash_float_service.dart';
+import '../services/location_service.dart';
+import '../services/session.dart';
+import '../services/settings_service.dart';
+import '../services/terminal_service.dart';
 import '../widgets/api_error_toaster.dart';
+import '../widgets/app_dropdown.dart';
 import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
 
@@ -30,41 +36,128 @@ class TerminalSelectionScreen extends StatefulWidget {
 }
 
 class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
+  List<LocationModel> _locations = [];
+  LocationModel? _selectedLocation;
+  bool _locationsSupported = false;
+  bool _noAuthorizedLocations = false;
+
   List<TerminalModel> _terminals = [];
   UserModel? _user;
   bool _isLoading = true;
+  bool _isLoadingTerminals = false;
   bool _isSelecting = false;
   String? _error;
+  String? _startupNotice;
   int? _pendingId;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    _startupNotice = TerminalService.instance.consumeStartupNotice();
     _load();
   }
 
   Future<void> _load() async {
+    final gen = ++_loadGeneration;
     setState(() {
       _isLoading = true;
+      _isLoadingTerminals = false;
+      _noAuthorizedLocations = false;
       _error = null;
     });
 
     final user = await AuthService.instance.getStoredUser();
-    final result = await TerminalService.instance.fetchTerminals();
+    final locResult = await LocationService.instance.fetchActiveLocations(
+      businessId: user?.businessId,
+    );
 
-    if (!mounted) return;
+    if (!mounted || gen != _loadGeneration) return;
+
+    if (locResult.unauthorized) {
+      setState(() {
+        _user = user;
+        _isLoading = false;
+        _locations = [];
+        _selectedLocation = null;
+        _locationsSupported = true;
+        _error = locResult.message ??
+            'You are not authorized to access locations for this business.';
+      });
+      return;
+    }
+
+    final initialLoc = LocationService.instance.pickInitialLocation(
+      locResult.locations,
+      serverDefaultId: locResult.defaultLocationId,
+    );
+
+    if (locResult.supported && locResult.locations.isEmpty) {
+      setState(() {
+        _user = user;
+        _locationsSupported = true;
+        _locations = [];
+        _selectedLocation = null;
+        _noAuthorizedLocations = true;
+        _terminals = [];
+        _isLoading = false;
+      });
+      return;
+    }
+
     setState(() {
       _user = user;
+      _locationsSupported = locResult.supported;
+      _locations = locResult.locations;
+      _selectedLocation = initialLoc;
       _isLoading = false;
+      _isLoadingTerminals = true;
+    });
+
+    await _fetchTerminalsForSelectedLocation(gen: gen);
+  }
+
+  Future<void> _fetchTerminalsForSelectedLocation({required int gen}) async {
+    final result = await TerminalService.instance.fetchTerminals(
+      locationId: _selectedLocation?.id,
+    );
+
+    if (!mounted || gen != _loadGeneration) return;
+    setState(() {
+      _isLoadingTerminals = false;
       if (result['success'] == true) {
         _terminals = (result['terminals'] as List).cast<TerminalModel>();
+        _error = null;
       } else {
+        _terminals = [];
         _error = result['message'] as String?;
       }
     });
   }
 
+  Future<void> _onLocationChanged(LocationModel nextLocation) async {
+    if (_isSelecting || nextLocation.id == _selectedLocation?.id) return;
+    final gen = ++_loadGeneration;
+    setState(() {
+      _selectedLocation = nextLocation;
+      _terminals = [];
+      _isLoadingTerminals = true;
+      _error = null;
+    });
+    await _fetchTerminalsForSelectedLocation(gen: gen);
+  }
+
   Future<void> _select(TerminalModel terminal) async {
+    final effectiveLocation = _selectedLocation ??
+        ((terminal.locationId != null && terminal.locationId! > 0)
+            ? LocationModel(
+                id: terminal.locationId!,
+                businessId: terminal.businessId,
+                name: terminal.locationName ?? 'Location #${terminal.locationId}',
+                locationCode: terminal.locationCode ?? '',
+              )
+            : null);
+
     setState(() {
       _isSelecting = true;
       _pendingId = terminal.id;
@@ -73,8 +166,10 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     // Check Cash Register status BEFORE finalizing terminal session / sockets.
     // Primary Terminal requires an active (or newly opened) Cash Register before
     // allowing access to /main.
-    final cashStatus =
-        await CashFloatService.instance.checkStatus(terminalId: terminal.id);
+    final cashStatus = await CashFloatService.instance.checkStatus(
+      terminalId: terminal.id,
+      locationId: effectiveLocation?.id,
+    );
     if (!mounted) return;
 
     if (!cashStatus.requestSucceeded) {
@@ -98,11 +193,29 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         _isSelecting = false;
         _pendingId = null;
       });
-      await RegisterClosedDialog.show(context);
+      final branchMsg = effectiveLocation != null && effectiveLocation.name.isNotEmpty
+          ? 'The Cash Register for ${effectiveLocation.name} is currently closed. Please ask a Primary Terminal in that branch to open the register first.'
+          : null;
+      await RegisterClosedDialog.show(context, customMessage: branchMsg);
       return;
     }
 
-    await TerminalService.instance.selectTerminal(terminal);
+    final resolvedBizId = terminal.businessId.isNotEmpty
+        ? terminal.businessId
+        : (_user?.businessId ?? '');
+    var didSwitchBranch = false;
+    if (effectiveLocation != null && effectiveLocation.id > 0 && resolvedBizId.isNotEmpty) {
+      didSwitchBranch = await switchLocationCacheIfNeeded(
+        businessId: resolvedBizId,
+        newLocationId: effectiveLocation.id,
+        isDefaultLocation: effectiveLocation.isDefault,
+      );
+    }
+
+    await TerminalService.instance.selectTerminal(
+      terminal,
+      location: effectiveLocation,
+    );
     if (!mounted) return;
 
     if (terminal.isPrimary && !cashStatus.isOpen) {
@@ -133,6 +246,12 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
         _isSelecting = true;
         _pendingId = terminal.id;
       });
+    }
+
+    // Refresh branch-specific module flags & operational settings if switching locations.
+    if (didSwitchBranch && resolvedBizId.isNotEmpty) {
+      unawaited(BusinessModuleService.instance.refreshFromBackend(resolvedBizId));
+      unawaited(SettingsService.instance.syncSettings());
     }
 
     // Persist the newly active user (`is_active = 1`) once terminal selection
@@ -188,14 +307,19 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
 
   Widget _buildFixedHeader(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).height < 640;
+    final showLocationSelector =
+        (_locationsSupported || _locations.isNotEmpty) &&
+            !_noAuthorizedLocations &&
+            !_isLoading;
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(24, compact ? 16 : 28, 24, compact ? 10 : 16),
+      padding: EdgeInsets.fromLTRB(24, compact ? 14 : 26, 24, compact ? 8 : 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: compact ? 58 : 68,
-            height: compact ? 58 : 68,
+            width: compact ? 50 : 66,
+            height: compact ? 50 : 66,
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(18),
@@ -217,25 +341,99 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
               fit: BoxFit.contain,
             ),
           ),
-          SizedBox(height: compact ? 12 : 18),
+          SizedBox(height: compact ? 10 : 16),
           Text(
             'Select Your Terminal',
             style: GoogleFonts.inter(
-              fontSize: compact ? 24 : 29,
+              fontSize: compact ? 23 : 29,
               fontWeight: FontWeight.w800,
               color: const Color(0xFF111827),
               letterSpacing: -0.6,
             ),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 5),
           Text(
             'Choose the station this device is running as',
             style: GoogleFonts.inter(
-              fontSize: 14.5,
+              fontSize: compact ? 13.5 : 14.5,
               color: const Color(0xFF6B7280),
             ),
             textAlign: TextAlign.center,
+          ),
+          if (showLocationSelector) ...[
+            SizedBox(height: compact ? 10 : 16),
+            _buildLocationSelector(compact: compact),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocationSelector({required bool compact}) {
+    final items = _locations
+        .map(
+          (loc) => AppDropdownItem<LocationModel>(
+            value: loc,
+            label: loc.displayLabel,
+            trailing: loc.isDefault ? 'Default' : null,
+          ),
+        )
+        .toList();
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 400),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 5),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    'Business Location',
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF374151),
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+                if (_locations.length > 1) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      '${_locations.length} active locations',
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFF6B7280),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          AppDropdown<LocationModel>(
+            key: const Key('terminal_location_dropdown'),
+            value: _selectedLocation,
+            items: items,
+            onChanged: _onLocationChanged,
+            hint: 'Select business location',
+            icon: Icons.storefront_rounded,
+            height: compact ? 42 : 46,
+            searchable: _locations.length > 5,
+            searchHint: 'Search locations...',
+            emptyText: 'No locations match',
+            enabled: !_isSelecting && _locations.length > 1,
           ),
         ],
       ),
@@ -270,7 +468,7 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
   }
 
   Widget _buildBody() {
-    if (_isLoading) {
+    if (_isLoading || _isLoadingTerminals) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 60),
         child: CircularProgressIndicator(color: AppConstants.posGreen),
@@ -288,20 +486,36 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       );
     }
 
-    if (_terminals.isEmpty) {
+    if (_noAuthorizedLocations) {
       return _buildMessageCard(
-        icon: Icons.desktop_access_disabled_rounded,
+        icon: Icons.location_off_rounded,
         color: AppConstants.posOrange,
-        title: 'No active terminals',
+        title: 'No authorized locations',
         message:
-            'No terminals have been set up for this business yet. An administrator '
-            'can add them in the Terminal Management portal, then reload this page.',
+            'No active branch locations are assigned to your account. Please ask an administrator '
+            'to assign at least one active location, then reload.',
         actionLabel: 'Reload',
         onAction: _load,
       );
     }
 
-    return LayoutBuilder(
+    if (_terminals.isEmpty) {
+      final locLabel = _selectedLocation != null
+          ? 'for ${_selectedLocation!.name}'
+          : 'for this business';
+      return _buildMessageCard(
+        icon: Icons.desktop_access_disabled_rounded,
+        color: AppConstants.posOrange,
+        title: 'No active terminals',
+        message:
+            'No terminals have been set up $locLabel yet. Select another location above '
+            'or add them in the Terminal Management portal, then reload this page.',
+        actionLabel: 'Reload',
+        onAction: () => _fetchTerminalsForSelectedLocation(gen: ++_loadGeneration),
+      );
+    }
+
+    final terminalGrid = LayoutBuilder(
       builder: (context, constraints) {
         final columns = constraints.maxWidth < 560 ? 1 : 2;
         return Wrap(
@@ -319,6 +533,54 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
           }).toList(),
         );
       },
+    );
+
+    if (_startupNotice == null) {
+      return terminalGrid;
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildStartupNoticeBanner(_startupNotice!),
+        const SizedBox(height: 16),
+        terminalGrid,
+      ],
+    );
+  }
+
+  Widget _buildStartupNoticeBanner(String notice) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFDE68A)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.info_outline_rounded, color: Color(0xFFD97706), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              notice,
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: const Color(0xFF92400E),
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: () => setState(() => _startupNotice = null),
+            icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF92400E)),
+            tooltip: 'Dismiss',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
     );
   }
 

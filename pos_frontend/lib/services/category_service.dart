@@ -27,9 +27,11 @@ class CategoryService {
   }) async {
     try {
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final bizParam = bizId.isNotEmpty ? '&business_id=${Uri.encodeComponent(bizId)}' : '';
+      final locParam = (locId != null && locId > 0) ? '&location_id=$locId' : '';
       final uri = Uri.parse(
-        '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all$bizParam',
+        '${AppConstants.baseUrl}/api/categories?page=$page&limit=$limit&search=${Uri.encodeComponent(search)}&all=$all$bizParam$locParam',
       );
 
       final headers = await AuthService.instance.getAuthHeaders();
@@ -68,6 +70,7 @@ class CategoryService {
   }) async {
     try {
       final bizId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/categories');
       final headers = await AuthService.instance.getAuthHeaders(isJson: true);
       final response = await client
@@ -76,6 +79,7 @@ class CategoryService {
             headers: headers,
             body: jsonEncode({
               if (bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'name': name,
               'description': description,
               'status': status,

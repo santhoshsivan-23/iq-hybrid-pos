@@ -7,6 +7,8 @@ import '../data/user_sqlite.dart';
 import '../models/user_model.dart';
 import '../utils/api_error_helper.dart';
 import 'business_module_service.dart';
+import 'location_service.dart';
+import 'terminal_service.dart';
 
 /// Outcome of validating a stored SQLite user's session against the backend API.
 class SessionValidationResult {
@@ -374,20 +376,42 @@ class AuthService {
     return (biz != null && biz.isNotEmpty) ? biz : null;
   }
 
-  /// Builds API headers populated with session Token and X-Business-Id.
-  Future<Map<String, String>> getAuthHeaders({bool isJson = false}) async {
+  /// Returns the active committed location ID on this device, if any.
+  Future<int?> getLocationId() async {
+    final memLoc = LocationService.instance.currentLocationId;
+    if (memLoc != null && memLoc > 0) return memLoc;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawId = prefs.getInt(AppConstants.prefLocationId);
+      if (rawId != null && rawId > 0) return rawId;
+    } catch (_) {}
+
+    final termLoc = TerminalService.instance.current?.locationId;
+    if (termLoc != null && termLoc > 0) return termLoc;
+    return null;
+  }
+
+  /// Builds API headers populated with session Token, X-Business-Id, and X-Location-Id.
+  Future<Map<String, String>> getAuthHeaders({
+    bool isJson = false,
+    int? locationIdOverride,
+    bool includeLocationHeader = true,
+  }) async {
     final token = await getToken();
     final bizId = await getBusinessId();
-    final headers = <String, String>{
-      ...(isJson ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
-    };
-    if (token != null && token.isNotEmpty) {
-      headers['Authorization'] = 'Bearer $token';
+    int? locId;
+    if (includeLocationHeader) {
+      locId = (locationIdOverride != null && locationIdOverride > 0)
+          ? locationIdOverride
+          : await getLocationId();
     }
-    if (bizId != null && bizId.isNotEmpty) {
-      headers['X-Business-Id'] = bizId;
-    }
-    return headers;
+    return AppConstants.authedHeaders(
+      token: token,
+      businessId: bizId,
+      locationId: locId,
+      isJson: isJson,
+    );
   }
 
   /// Clears active session credentials while retaining business identity and
@@ -404,6 +428,7 @@ class AuthService {
       } catch (_) {}
     }
     activeUserNotifier.value = null;
+    await LocationService.instance.clearLocation();
     await UserSqlite.instance.deactivateAllUsers();
     BusinessModuleService.instance.resetToDefault();
   }

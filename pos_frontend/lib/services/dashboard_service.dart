@@ -38,9 +38,11 @@ class DashboardService {
 
   Future<Map<String, dynamic>> _get(String path, Map<String, String> query) async {
     final bizId = await AuthService.instance.getBusinessId();
+    final locId = await AuthService.instance.getLocationId();
     final effectiveQuery = <String, String>{
       ...query,
       if (bizId != null && bizId.isNotEmpty) 'business_id': bizId,
+      if (locId != null && locId > 0) 'location_id': '$locId',
     };
     final uri = Uri.parse('${AppConstants.baseUrl}$path').replace(
       queryParameters: effectiveQuery.isEmpty ? null : effectiveQuery,

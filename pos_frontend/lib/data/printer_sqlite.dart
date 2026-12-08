@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../models/printer_settings_model.dart';
+import '../services/location_service.dart';
 
 /// SQLite storage for LAN printers only.
 ///
@@ -83,6 +84,7 @@ class PrinterSqlite {
       CREATE TABLE IF NOT EXISTS printers (
         id INTEGER PRIMARY KEY,
         business_id TEXT,
+        location_id INTEGER NOT NULL DEFAULT 0,
         printer_name TEXT NOT NULL,
         connection_type TEXT NOT NULL DEFAULT 'lan',
         ip_address TEXT,
@@ -122,20 +124,35 @@ class PrinterSqlite {
           'ALTER TABLE printers ADD COLUMN printer_group_ids TEXT',
         );
       }
+      if (!columns.contains('location_id')) {
+        await db.execute(
+          'ALTER TABLE printers ADD COLUMN location_id INTEGER NOT NULL DEFAULT 0',
+        );
+      }
     } catch (e) {
       debugPrint('PrinterSqlite schema migration warning: $e');
     }
   }
 
+  static int _effectiveLocationId(int? locationId) {
+    if (locationId != null && locationId >= 0) return locationId;
+    return LocationService.instance.currentLocationId ?? 0;
+  }
+
   /// Inserts or updates a LAN printer.
   ///
   /// IMPORTANT: Refuses USB printers to prevent storing USB printer configuration in SQLite.
-  Future<void> saveLanPrinter(PrinterSettings printer, {String? businessId}) async {
+  Future<void> saveLanPrinter(
+    PrinterSettings printer, {
+    String? businessId,
+    int? locationId,
+  }) async {
     if (printer.connectionType != 'lan') {
       // Per spec: Do not store USB printer report-printing configuration in the database.
       return;
     }
 
+    final locId = _effectiveLocationId(locationId);
     _inMemoryLanReports[printer.id] = printer.printReports ? 1 : 0;
     await open();
     if (_db != null) {
@@ -146,6 +163,7 @@ class PrinterSqlite {
         {
           'id': printer.id,
           'business_id': businessId ?? '',
+          'location_id': locId,
           'printer_name': printer.printerName,
           'connection_type': 'lan',
           'ip_address': printer.ipAddress,
@@ -219,15 +237,35 @@ class PrinterSqlite {
   }
 
   /// Retrieves all LAN printer records from the local SQLite table.
-  Future<List<Map<String, dynamic>>> getLanPrinters({String? businessId}) async {
+  Future<List<Map<String, dynamic>>> getLanPrinters({
+    String? businessId,
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
     await open();
     if (_db != null) {
       try {
         if (businessId != null && businessId.isNotEmpty) {
+          if (locId > 0) {
+            return await _db!.query(
+              'printers',
+              where: "connection_type = 'lan' AND business_id = ? AND location_id = ?",
+              whereArgs: [businessId, locId],
+              orderBy: 'is_default DESC, printer_name ASC',
+            );
+          }
           return await _db!.query(
             'printers',
             where: "connection_type = 'lan' AND business_id = ?",
             whereArgs: [businessId],
+            orderBy: 'is_default DESC, printer_name ASC',
+          );
+        }
+        if (locId > 0) {
+          return await _db!.query(
+            'printers',
+            where: "connection_type = 'lan' AND location_id = ?",
+            whereArgs: [locId],
             orderBy: 'is_default DESC, printer_name ASC',
           );
         }
@@ -241,6 +279,24 @@ class PrinterSqlite {
       }
     }
     return [];
+  }
+
+  /// Drops LAN printers belonging to any other business or location.
+  Future<void> retainOnly(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
+    _inMemoryLanReports.clear();
+    await open();
+    if (_db != null) {
+      try {
+        await _db!.delete(
+          'printers',
+          where: 'business_id != ? OR location_id != ?',
+          whereArgs: [businessId, locId],
+        );
+      } catch (e) {
+        debugPrint('PrinterSqlite retainOnly warning: $e');
+      }
+    }
   }
 
   /// Removes a LAN printer from the SQLite table.

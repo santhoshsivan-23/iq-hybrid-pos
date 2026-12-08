@@ -331,6 +331,16 @@ class FloorTableRepository {
   }
 
   /// Clears all cached data — called on business change.
+  Future<void> retainLocationContext(
+    String businessId, {
+    int? locationId,
+  }) async {
+    await _ensureCacheOpen();
+    await _withCacheTimeout(
+      () => cache.retainOnly(businessId, locationId: locationId),
+    );
+  }
+
   Future<void> clearAll() async {
     await _ensureCacheOpen();
     await _withCacheTimeout(() => cache.clear());

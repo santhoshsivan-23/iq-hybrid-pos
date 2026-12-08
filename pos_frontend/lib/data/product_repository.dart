@@ -167,6 +167,25 @@ class ProductRepository {
   /// Whether the catalogue will survive a restart on this device.
   bool get isCachePersistent => cache.isPersistent;
 
+  /// Ensures local cache & images match `(businessId, locationId)`, purging stale rows if switched.
+  Future<void> retainLocationContext(
+    String businessId, {
+    int? locationId,
+  }) async {
+    if (businessId.trim().isEmpty) return;
+    final dropped = await _guard(() async {
+      await cache.open();
+      return cache.retainOnly(businessId, locationId: locationId);
+    }, 'retain location');
+    if (dropped == true) {
+      try {
+        await ImageSyncService.instance.clearAllImages();
+      } catch (e) {
+        debugPrint('Image cache clear on location switch failed: $e');
+      }
+    }
+  }
+
   /// Forgets every business's stored catalogue and deletes all cached local
   /// product images.
   Future<void> clearCache() async {

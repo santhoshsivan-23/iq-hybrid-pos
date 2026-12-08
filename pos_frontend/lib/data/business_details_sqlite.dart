@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import '../models/business_module_config.dart';
+import '../services/location_service.dart';
 
 /// Daily state for the License Expiration Reminder popup stored in SQLite.
 ///
@@ -45,8 +46,16 @@ class BusinessDetailsSqlite {
   bool _opened = false;
 
   static const String _fileName = 'pos_business_details.db';
-  static const int _schemaVersion = 4;
+  static const int _schemaVersion = 5;
   static const String _reminderTable = 'license_expiration_reminder';
+
+  static int _effectiveLocationId(int? locationId) {
+    if (locationId != null && locationId >= 0) return locationId;
+    return LocationService.instance.currentLocationId ?? 0;
+  }
+
+  static String _memKey(String businessId, int locationId) =>
+      '${businessId.trim()}:$locationId';
 
   /// Temporary directory override for unit and integration testing.
   @visibleForTesting
@@ -105,7 +114,8 @@ class BusinessDetailsSqlite {
   static Future<void> _createSchema(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS business_details (
-        business_id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        location_id INTEGER NOT NULL DEFAULT 0,
         company_name TEXT,
         industry TEXT,
         owner_name TEXT,
@@ -129,7 +139,8 @@ class BusinessDetailsSqlite {
         expiration_date TEXT,
         license_days_remaining INTEGER,
         is_license_expired INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (business_id, location_id)
       )
     ''');
     await _createReminderTable(db);
@@ -177,9 +188,68 @@ class BusinessDetailsSqlite {
       if (!columns.contains('is_license_expired')) {
         await db.execute('ALTER TABLE business_details ADD COLUMN is_license_expired INTEGER NOT NULL DEFAULT 0');
       }
+      if (!columns.contains('location_id')) {
+        await _migrateToCompositePrimaryKey(db);
+      }
     } catch (e) {
       debugPrint('BusinessDetailsSqlite migration warning: $e');
     }
+  }
+
+  static Future<void> _migrateToCompositePrimaryKey(Database db) async {
+    await db.transaction((txn) async {
+      await txn.execute('''
+        CREATE TABLE IF NOT EXISTS business_details_v5 (
+          business_id TEXT NOT NULL,
+          location_id INTEGER NOT NULL DEFAULT 0,
+          company_name TEXT,
+          industry TEXT,
+          owner_name TEXT,
+          email TEXT,
+          phone TEXT,
+          status TEXT,
+          address TEXT,
+          addr_line1 TEXT,
+          addr_line2 TEXT,
+          logo_path TEXT,
+          logo_url TEXT,
+          module_dine_in INTEGER NOT NULL DEFAULT 0,
+          module_quick_sale INTEGER NOT NULL DEFAULT 1,
+          module_analytics_dashboard INTEGER NOT NULL DEFAULT 0,
+          module_printers INTEGER NOT NULL DEFAULT 0,
+          module_barcode INTEGER NOT NULL DEFAULT 0,
+          module_email_configuration INTEGER NOT NULL DEFAULT 0,
+          module_stock_management INTEGER NOT NULL DEFAULT 0,
+          module_smart_ordering INTEGER NOT NULL DEFAULT 0,
+          module_sales_commission INTEGER NOT NULL DEFAULT 0,
+          expiration_date TEXT,
+          license_days_remaining INTEGER,
+          is_license_expired INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (business_id, location_id)
+        )
+      ''');
+      await txn.execute('''
+        INSERT OR REPLACE INTO business_details_v5 (
+          business_id, location_id, company_name, industry, owner_name, email,
+          phone, status, address, addr_line1, addr_line2, logo_path, logo_url,
+          module_dine_in, module_quick_sale, module_analytics_dashboard,
+          module_printers, module_barcode, module_email_configuration,
+          module_stock_management, module_smart_ordering, module_sales_commission,
+          expiration_date, license_days_remaining, is_license_expired, updated_at
+        )
+        SELECT
+          business_id, 0, company_name, industry, owner_name, email,
+          phone, status, address, addr_line1, addr_line2, logo_path, logo_url,
+          module_dine_in, module_quick_sale, module_analytics_dashboard,
+          module_printers, module_barcode, module_email_configuration,
+          module_stock_management, module_smart_ordering, module_sales_commission,
+          expiration_date, license_days_remaining, is_license_expired, updated_at
+        FROM business_details
+      ''');
+      await txn.execute('DROP TABLE business_details');
+      await txn.execute('ALTER TABLE business_details_v5 RENAME TO business_details');
+    });
   }
 
   /// Retrieves the most recently updated business details from SQLite.
@@ -194,7 +264,7 @@ class BusinessDetailsSqlite {
         );
         if (rows.isNotEmpty) {
           final config = BusinessModuleConfig.fromMap(rows.first);
-          _memoryFallback[config.businessId] = config;
+          _memoryFallback[_memKey(config.businessId, config.locationId)] = config;
           return config;
         }
       } catch (e) {
@@ -207,40 +277,50 @@ class BusinessDetailsSqlite {
     return null;
   }
 
-  /// Retrieves saved business details and module configuration from SQLite.
-  Future<BusinessModuleConfig?> getBusinessDetails(String businessId) async {
+  /// Retrieves saved business details and module configuration for `(businessId, locationId)`.
+  Future<BusinessModuleConfig?> getBusinessDetails(
+    String businessId, {
+    int? locationId,
+  }) async {
+    final locId = _effectiveLocationId(locationId);
+    final key = _memKey(businessId, locId);
     await open();
     if (_db != null) {
       try {
         final rows = await _db!.query(
           'business_details',
-          where: 'business_id = ?',
-          whereArgs: [businessId],
+          where: 'business_id = ? AND location_id = ?',
+          whereArgs: [businessId, locId],
           limit: 1,
         );
         if (rows.isNotEmpty) {
           final config = BusinessModuleConfig.fromMap(rows.first);
-          _memoryFallback[businessId] = config;
+          _memoryFallback[key] = config;
           return config;
         }
       } catch (e) {
         debugPrint('Error querying business_details from SQLite: $e');
       }
     }
-    return _memoryFallback[businessId];
+    return _memoryFallback[key];
   }
 
   /// Inserts or replaces business details and module configuration in SQLite.
-  Future<void> upsertBusinessDetails(BusinessModuleConfig config) async {
+  Future<void> upsertBusinessDetails(
+    BusinessModuleConfig config, {
+    int? locationId,
+  }) async {
     if (config.businessId.trim().isEmpty) return;
+    final locId = locationId ?? (config.locationId > 0 ? config.locationId : _effectiveLocationId(null));
+    final scoped = config.locationId == locId ? config : config.copyWith(locationId: locId);
     await open();
-    _memoryFallback[config.businessId] = config;
+    _memoryFallback[_memKey(scoped.businessId, locId)] = scoped;
 
     if (_db != null) {
       try {
         await _db!.insert(
           'business_details',
-          config.toMap(),
+          scoped.toMap(),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       } catch (e) {
@@ -249,19 +329,52 @@ class BusinessDetailsSqlite {
     }
   }
 
-  /// Clears stored business details for a given business ID.
-  Future<void> clearBusinessDetails(String businessId) async {
+  /// Clears stored business details for a given business ID (optionally scoped to [locationId]).
+  Future<void> clearBusinessDetails(String businessId, {int? locationId}) async {
     await open();
-    _memoryFallback.remove(businessId);
+    if (locationId != null && locationId >= 0) {
+      _memoryFallback.remove(_memKey(businessId, locationId));
+    } else {
+      _memoryFallback.removeWhere((k, v) => v.businessId == businessId);
+    }
+    if (_db != null) {
+      try {
+        if (locationId != null && locationId >= 0) {
+          await _db!.delete(
+            'business_details',
+            where: 'business_id = ? AND location_id = ?',
+            whereArgs: [businessId, locationId],
+          );
+        } else {
+          await _db!.delete(
+            'business_details',
+            where: 'business_id = ?',
+            whereArgs: [businessId],
+          );
+        }
+      } catch (e) {
+        debugPrint('Error deleting business_details from SQLite: $e');
+      }
+    }
+  }
+
+  /// Drops business_details entries belonging to other businesses or branches
+  /// while retaining the business-level fallback row (`location_id = 0`).
+  Future<void> retainOnly(String businessId, {int? locationId}) async {
+    final locId = _effectiveLocationId(locationId);
+    await open();
+    final keepKey = _memKey(businessId, locId);
+    final keepBaseKey = _memKey(businessId, 0);
+    _memoryFallback.removeWhere((k, _) => k != keepKey && k != keepBaseKey);
     if (_db != null) {
       try {
         await _db!.delete(
           'business_details',
-          where: 'business_id = ?',
-          whereArgs: [businessId],
+          where: 'business_id != ? OR (location_id != ? AND location_id != 0)',
+          whereArgs: [businessId, locId],
         );
       } catch (e) {
-        debugPrint('Error deleting business_details from SQLite: $e');
+        debugPrint('Error pruning business_details from SQLite: $e');
       }
     }
   }

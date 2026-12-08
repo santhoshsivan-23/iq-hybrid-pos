@@ -28,6 +28,19 @@ class FloorTableService {
     }
   }
 
+  Future<String> _contextQuery(
+    String businessId, {
+    Map<String, String>? extra,
+  }) async {
+    final locId = await AuthService.instance.getLocationId();
+    final params = <String, String>{
+      ...?extra,
+      if (businessId.isNotEmpty) 'business_id': businessId,
+      if (locId != null && locId > 0) 'location_id': '$locId',
+    };
+    return params.isNotEmpty ? '?${Uri(queryParameters: params).query}' : '';
+  }
+
   // ── FLOOR APIs ────────────────────────────────────
 
   /// Get list of floors.
@@ -57,7 +70,7 @@ class FloorTableService {
 
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
       final response = await client
           .get(uri, headers: await AuthService.instance.getAuthHeaders())
@@ -103,13 +116,18 @@ class FloorTableService {
   Future<Map<String, dynamic>> addFloor(String name) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
       final response = await client
           .post(
             uri,
             headers: await AuthService.instance.getAuthHeaders(isJson: true),
-            body: jsonEncode({'name': name, if (businessId.isNotEmpty) 'business_id': businessId}),
+            body: jsonEncode({
+              'name': name,
+              if (businessId.isNotEmpty) 'business_id': businessId,
+              if (locId != null && locId > 0) 'location_id': locId,
+            }),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -138,7 +156,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> updateFloor(int id, String name) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id$q');
       final response = await client
           .put(
@@ -171,7 +189,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> deleteFloor(int id) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$id$q');
       final response = await client
           .delete(uri, headers: await AuthService.instance.getAuthHeaders())
@@ -219,11 +237,10 @@ class FloorTableService {
 
     try {
       final businessId = await _resolveBusinessId();
-      final queryParams = <String, String>{
-        if (floorId != null) 'floor_id': floorId.toString(),
-        if (businessId.isNotEmpty) 'business_id': businessId,
-      };
-      final q = queryParams.isNotEmpty ? '?${Uri(queryParameters: queryParams).query}' : '';
+      final q = await _contextQuery(
+        businessId,
+        extra: {if (floorId != null) 'floor_id': floorId.toString()},
+      );
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
       final response = await client
           .get(uri, headers: await AuthService.instance.getAuthHeaders())
@@ -268,7 +285,8 @@ class FloorTableService {
   }) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final locId = await AuthService.instance.getLocationId();
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
       final response = await client
           .post(
@@ -279,6 +297,7 @@ class FloorTableService {
               'table_name': tableName,
               'status': status,
               if (businessId.isNotEmpty) 'business_id': businessId,
+              if (locId != null && locId > 0) 'location_id': locId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -308,7 +327,7 @@ class FloorTableService {
   }) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id$q');
       final response = await client
           .put(
@@ -347,7 +366,7 @@ class FloorTableService {
       int id, String status) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/tables/$id/status$q');
       final response = await client
@@ -379,7 +398,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> deleteTable(int id) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id$q');
       final response = await client
           .delete(uri, headers: await AuthService.instance.getAuthHeaders())
@@ -408,7 +427,7 @@ class FloorTableService {
   }) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty ? '?business_id=${Uri.encodeComponent(businessId)}' : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/$floorId/floor-plan$q');
       final response = await client
           .put(
@@ -438,9 +457,7 @@ class FloorTableService {
   Future<Map<String, dynamic>> getFloorTableStatuses() async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty
-          ? '?business_id=${Uri.encodeComponent(businessId)}'
-          : '';
+      final q = await _contextQuery(businessId);
       final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/statuses$q');
       final response = await client
           .get(uri, headers: await AuthService.instance.getAuthHeaders())

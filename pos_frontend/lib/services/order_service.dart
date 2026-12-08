@@ -132,6 +132,7 @@ class OrderService {
       // Only the id is sent; the backend looks the name and type up in the
       // terminals table so an order cannot mislabel which station rang it.
       final terminalId = TerminalService.instance.current?.id;
+      final locId = await AuthService.instance.getLocationId();
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final activeShiftId = shiftId ??
           CashFloatService.instance.currentShift.value?.id ??
@@ -153,6 +154,7 @@ class OrderService {
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               'business_id':    resolvedBusinessId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'terminal_id':    terminalId,
               if (activeShiftId != null && activeShiftId > 0)
                 'shift_id':     activeShiftId,
@@ -204,6 +206,8 @@ class OrderService {
           final serverOrder = body['order'] is Map
               ? Map<String, dynamic>.from(body['order'] as Map)
               : const <String, dynamic>{};
+          final resolvedOrderLocId =
+              body['location_id'] ?? serverOrder['location_id'] ?? locId;
           await OrderSqlite.instance.saveOrderFromMap({
             ...body,
             ...serverOrder,
@@ -212,6 +216,7 @@ class OrderService {
             'business_id': body['business_id'] ??
                 serverOrder['business_id'] ??
                 (resolvedBusinessId.isNotEmpty ? resolvedBusinessId : null),
+            'location_id': ?resolvedOrderLocId,
             'order_number': body['order_number'] ?? serverOrder['order_number'],
             'table_id': tableId,
             'table_name': tableName,
@@ -281,10 +286,12 @@ class OrderService {
   }) async {
     try {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final qParams = <String>[
         'page=$page',
         'limit=$limit',
         if (resolvedBusinessId.isNotEmpty) 'business_id=$resolvedBusinessId',
+        if (locId != null && locId > 0) 'location_id=$locId',
         if (status.isNotEmpty)    'status=$status',
         if (floorId != null)      'floor_id=$floorId',
         if (tableId != null)      'table_id=$tableId',
@@ -365,8 +372,10 @@ class OrderService {
       final resolvedTerminalId =
           terminalId ?? TerminalService.instance.current?.id;
       final bId = await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
       final payload = <String, dynamic>{
         if (bId.isNotEmpty) 'business_id': bId,
+        if (locId != null && locId > 0) 'location_id': locId,
         'refund_type': refundType,
         'items': items,
         'refund_reason': refundReason,
@@ -599,12 +608,14 @@ class OrderService {
     try {
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch');
+      final locId = await AuthService.instance.getLocationId();
       final response = await client
           .post(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+              if (locId != null && locId > 0) 'location_id': locId,
               'terminal_id': TerminalService.instance.current?.id,
             }),
           )
@@ -749,12 +760,14 @@ class OrderService {
       final effectiveRemoveCoupon = removeCoupon || (hasCouponsList && coupons.isEmpty);
       final salesCommissionEnabled =
           await SettingsService.instance.getSalesCommissionEnabled();
+      final locId = await AuthService.instance.getLocationId();
       final response = await client
           .put(
             uri,
             headers: await _authedJsonHeaders(),
             body: jsonEncode({
               if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+              if (locId != null && locId > 0) 'location_id': locId,
               'order_status': newStatus,
               if (pax != null && pax > 0) 'pax': pax,
               if (activeShiftId != null && activeShiftId > 0)
@@ -814,9 +827,11 @@ class OrderService {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
           : await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
 
       final qParams = <String>[
         if (effectiveBizId.isNotEmpty) 'business_id=${Uri.encodeComponent(effectiveBizId)}',
+        if (locId != null && locId > 0) 'location_id=$locId',
         if (status.isNotEmpty)    'status=$status',
         if (orderType.isNotEmpty) 'order_type=$orderType',
       ];
@@ -908,10 +923,12 @@ class OrderService {
     required String businessId,
   }) async {
     try {
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
         'status': 'ongoing',
         'order_source': 'Smart Ordering',
         if (businessId.isNotEmpty) 'business_id': businessId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
       };
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders')
           .replace(queryParameters: queryParams);
@@ -935,10 +952,12 @@ class OrderService {
     required String endTime,
   }) async {
     try {
+      final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
         'status': 'completed',
         'order_source': 'Smart Ordering',
         if (businessId.isNotEmpty) 'business_id': businessId,
+        if (locId != null && locId > 0) 'location_id': '$locId',
         'start_time': startTime,
         'end_time': endTime,
       };
