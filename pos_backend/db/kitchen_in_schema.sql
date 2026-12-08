@@ -7,7 +7,7 @@
 --  Run this script once in MySQL to fix the Kitchen In flow.
 -- ============================================================
 
-USE pos_db;
+USE pos_dbs;
 
 -- ── STEP 1: Add order_status column if it doesn't exist ──────
 -- (The original enhancements_schema.sql did NOT include this column)
@@ -48,7 +48,7 @@ SELECT
   IS_NULLABLE,
   COLUMN_DEFAULT
 FROM information_schema.COLUMNS
-WHERE TABLE_SCHEMA = 'pos_db'
+WHERE TABLE_SCHEMA = 'pos_dbs'
   AND TABLE_NAME   = 'orders'
 ORDER BY ORDINAL_POSITION;
 

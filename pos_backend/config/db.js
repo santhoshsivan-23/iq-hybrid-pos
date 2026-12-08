@@ -7,7 +7,7 @@ const pool = mysql2.createPool({
   port: parseInt(process.env.DB_PORT, 10) || 3306,
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'pos_db',
+  database: process.env.DB_NAME || 'pos_dbs',
   waitForConnections: true,
   connectionLimit: 10,
   maxIdle: 10,

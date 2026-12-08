@@ -53,7 +53,7 @@ async function runTests() {
     host: 'localhost',
     user: 'root',
     password: '',
-    database: 'pos_db',
+    database: 'pos_dbs',
     waitForConnections: true,
     connectionLimit: 5,
   });
@@ -63,14 +63,14 @@ async function runTests() {
     `SELECT id, business_id, terminal_name, terminal_type FROM terminals WHERE status = 'Active'`
   );
   if (terminals.length === 0) {
-    throw new Error('No active terminals found in pos_db.');
+    throw new Error('No active terminals found in pos_dbs.');
   }
 
   const primaryTerminal = terminals.find(t => t.terminal_type === 'Primary');
   const subTerminal = terminals.find(t => t.terminal_type === 'Sub');
 
   if (!primaryTerminal) {
-    throw new Error('No Primary terminal found in pos_db.');
+    throw new Error('No Primary terminal found in pos_dbs.');
   }
   const businessId = primaryTerminal.business_id;
   console.log(`[Setup] Business ID: ${businessId}`);

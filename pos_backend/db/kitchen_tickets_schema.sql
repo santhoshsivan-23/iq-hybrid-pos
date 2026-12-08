@@ -19,7 +19,7 @@
 --  in config/ensureSchema.js on every server start).
 -- ============================================================
 
-USE pos_db;
+USE pos_dbs;
 
 CREATE TABLE IF NOT EXISTS kitchen_tickets (
   id                    INT AUTO_INCREMENT PRIMARY KEY,

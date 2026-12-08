@@ -1,6 +1,6 @@
 -- Database Schema for Categories and Products
 
-USE pos_db;
+USE pos_dbs;
 
 -- 1. Categories Table
 CREATE TABLE IF NOT EXISTS categories (

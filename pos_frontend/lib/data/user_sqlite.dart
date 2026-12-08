@@ -12,7 +12,7 @@ import '../models/user_model.dart';
 /// Authenticated user record persisted locally in SQLite for fast switching
 /// and session validation on launch / logout.
 ///
-/// Mirrors the reference MySQL `pos_db.users` schema without ever persisting a
+/// Mirrors the reference MySQL `pos_dbs.users` schema without ever persisting a
 /// plaintext password — validation relies on the server-issued [sessionToken].
 class StoredUserRecord {
   final UserModel user;

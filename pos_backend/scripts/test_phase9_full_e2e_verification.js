@@ -75,7 +75,7 @@ async function runPhase9Verification() {
     host: 'localhost',
     user: 'root',
     password: '',
-    database: 'pos_db',
+    database: 'pos_dbs',
     waitForConnections: true,
     connectionLimit: 10,
   });
@@ -88,7 +88,7 @@ async function runPhase9Verification() {
   const subTerminal = terminals.find(t => t.terminal_type === 'Sub');
 
   if (!primaryTerminal) {
-    throw new Error('No active Primary terminal found in pos_db.');
+    throw new Error('No active Primary terminal found in pos_dbs.');
   }
 
   const businessId = primaryTerminal.business_id;
@@ -115,7 +115,7 @@ async function runPhase9Verification() {
     { expiresIn: '2h' }
   );
 
-  // Close any existing active shifts in pos_db so we start clean
+  // Close any existing active shifts in pos_dbs so we start clean
   await pool.query(
     `UPDATE cash_shifts SET status = 'Closed', closed_at = NOW() WHERE business_id = ? AND status = 'Open'`,
     [businessId]

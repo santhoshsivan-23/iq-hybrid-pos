@@ -8,7 +8,7 @@
 --
 -- Nothing generates a separate barcode number, and nothing rewrites the SKU.
 
-USE pos_db;
+USE pos_dbs;
 
 -- 1. The SKU has to identify exactly one product now that a scan resolves
 --    against it: two products sharing one would make the answer depend on

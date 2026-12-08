@@ -1,6 +1,6 @@
 -- Database Schema for Product Enhancements (Modifiers and Combo Products)
 
-USE pos_db;
+USE pos_dbs;
 
 -- 1. Add product_type column to products table if not existing
 ALTER TABLE products 

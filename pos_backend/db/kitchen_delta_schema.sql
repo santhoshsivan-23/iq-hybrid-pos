@@ -21,7 +21,7 @@
 --  SAFE TO RUN MULTIPLE TIMES (idempotent).
 -- ============================================================
 
-USE pos_db;
+USE pos_dbs;
 
 -- ── What the kitchen already knows about, per order ───────────
 --

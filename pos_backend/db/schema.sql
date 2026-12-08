@@ -1,8 +1,8 @@
 -- POS Flutter Database Schema
 -- Run this script once to set up the database
 
-CREATE DATABASE IF NOT EXISTS pos_db;
-USE pos_db;
+CREATE DATABASE IF NOT EXISTS pos_dbs;
+USE pos_dbs;
 
 CREATE TABLE IF NOT EXISTS users (
   id            INT AUTO_INCREMENT PRIMARY KEY,

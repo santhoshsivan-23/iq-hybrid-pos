@@ -12,7 +12,7 @@
 --        scripts.
 -- ============================================================
 
-USE pos_db;
+USE pos_dbs;
 
 ALTER TABLE orders
   ADD COLUMN IF NOT EXISTS customer_name  VARCHAR(150) NULL,

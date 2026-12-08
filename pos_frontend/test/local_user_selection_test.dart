@@ -111,7 +111,7 @@ void main() {
   });
 
   group('SQLite users table & deduplication', () {
-    test('creates users table matching pos_db.users without plaintext password and preserves multiple users', () async {
+    test('creates users table matching pos_dbs.users without plaintext password and preserves multiple users', () async {
       final tempDir = Directory.systemTemp.createTempSync('user_sqlite_test_');
       addTearDown(() async {
         await UserSqlite.instance.resetForTests();

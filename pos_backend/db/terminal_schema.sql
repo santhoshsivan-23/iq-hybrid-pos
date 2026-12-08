@@ -3,7 +3,7 @@
 -- Applied automatically at boot by config/ensureSchema.js (ensureTerminalPortalSchema).
 -- Kept here as the readable reference / for setting up a database by hand.
 
-USE pos_db;
+USE pos_dbs;
 
 -- ─────────────────────────────────────────────────────────────
 -- terminals

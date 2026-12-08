@@ -2993,7 +2993,7 @@ async function ensureReportGenerationJobsSchema() {
     } else {
       await ensureColumn('report_generation_jobs', 'sidequest_job_id', 'BIGINT NULL');
       await ensureColumn('report_generation_jobs', 'generated_by_name', 'VARCHAR(150) NULL');
-      // Match existing pos_db table collation (utf8mb4_general_ci) to avoid cross-table join errors
+      // Match existing pos_dbs table collation (utf8mb4_general_ci) to avoid cross-table join errors
       const [colRows] = await db.execute(
         `SELECT TABLE_COLLATION
            FROM information_schema.TABLES

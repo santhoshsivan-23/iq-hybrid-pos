@@ -1,6 +1,6 @@
 -- Database Schema for Settings, Orders, and Order Items
 
-USE pos_db;
+USE pos_dbs;
 
 -- 1. Settings Table
 CREATE TABLE IF NOT EXISTS settings (

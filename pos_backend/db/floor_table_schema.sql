@@ -1,6 +1,6 @@
 -- Database Schema for Floors, Tables, and Dine-In Orders
 
-USE pos_db;
+USE pos_dbs;
 
 -- 1. Floors Table
 CREATE TABLE IF NOT EXISTS floors (
