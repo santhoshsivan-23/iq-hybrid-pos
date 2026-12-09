@@ -7,6 +7,7 @@ import {
   FaCalendarCheck,
   FaCalendarPlus,
   FaChartPie,
+  FaCheck,
   FaCircleCheck,
   FaCircleInfo,
   FaCirclePause,
@@ -16,6 +17,8 @@ import {
   FaEnvelope,
   FaEye,
   FaFloppyDisk,
+  FaKey,
+  FaLocationDot,
   FaLock,
   FaMagnifyingGlass,
   FaMobileScreenButton,
@@ -142,18 +145,376 @@ const MODULE_ITEMS = [
   },
 ];
 
-function extractModules(biz) {
+function extractModules(obj) {
   return {
-    module_dine_in: Boolean(biz?.module_dine_in),
+    module_dine_in: Boolean(obj?.module_dine_in),
     module_quick_sale: true,
-    module_analytics_dashboard: Boolean(biz?.module_analytics_dashboard),
-    module_printers: Boolean(biz?.module_printers),
-    module_barcode: Boolean(biz?.module_barcode),
-    module_email_configuration: Boolean(biz?.module_email_configuration),
-    module_stock_management: Boolean(biz?.module_stock_management),
-    module_smart_ordering: Boolean(biz?.module_smart_ordering),
-    module_sales_commission: Boolean(biz?.module_sales_commission),
+    module_analytics_dashboard: Boolean(obj?.module_analytics_dashboard),
+    module_printers: Boolean(obj?.module_printers),
+    module_barcode: Boolean(obj?.module_barcode),
+    module_email_configuration: Boolean(obj?.module_email_configuration),
+    module_stock_management: Boolean(obj?.module_stock_management),
+    module_smart_ordering: Boolean(obj?.module_smart_ordering),
+    module_sales_commission: Boolean(obj?.module_sales_commission),
   };
+}
+
+function renewalStatusPillClass(status) {
+  switch (String(status || 'None').toLowerCase()) {
+    case 'approved':
+      return 'status-approved';
+    case 'pending':
+      return 'status-pending';
+    case 'rejected':
+      return 'status-rejected';
+    default:
+      return 'status-none';
+  }
+}
+
+function formatLocationAddress(loc) {
+  const parts = [loc?.address || loc?.addr_line1, loc?.city, loc?.state, loc?.country]
+    .map((s) => (s || '').trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join(', ') : '—';
+}
+
+function LocationConfigCard({ businessId, index, location, onLocationSynced, showToast }) {
+  const [modules, setModules] = useState(() => extractModules(location));
+  const [expDateInput, setExpDateInput] = useState(location.expiration_date || '');
+  const [renewalDateInput, setRenewalDateInput] = useState(location.renewal_date || '');
+  const [renewalStatusInput, setRenewalStatusInput] = useState(location.renewal_status || 'None');
+  const [savingModules, setSavingModules] = useState(false);
+  const [updatingField, setUpdatingField] = useState(null);
+
+  useEffect(() => {
+    setModules(extractModules(location));
+    setExpDateInput(location.expiration_date || '');
+    setRenewalDateInput(location.renewal_date || '');
+    setRenewalStatusInput(location.renewal_status || 'None');
+  }, [location]);
+
+  const isLocActive = String(location.status || 'Active') === 'Active';
+
+  const sendRenewalPatch = async (field, bodyPayload, successMessage) => {
+    setUpdatingField(field);
+    try {
+      const data = await SuperAdminApi.patch(
+        `/api/superadmin/businesses/${businessId}/locations/${location.id}/renewal`,
+        bodyPayload
+      );
+      if (data.expiration_date !== undefined) setExpDateInput(data.expiration_date || '');
+      if (data.renewal_date !== undefined) setRenewalDateInput(data.renewal_date || '');
+      if (data.renewal_status !== undefined) setRenewalStatusInput(data.renewal_status || 'None');
+
+      onLocationSynced(location.id, {
+        expiration_date: data.expiration_date || null,
+        renewal_date: data.renewal_date || null,
+        renewal_status: data.renewal_status || 'None',
+      });
+      showToast(successMessage);
+    } catch (err) {
+      showToast(err.message || 'Failed to update license configuration.', 'error');
+    } finally {
+      setUpdatingField(null);
+    }
+  };
+
+  const handleSaveLocationModules = async () => {
+    const payload = { ...modules, module_quick_sale: true };
+    setSavingModules(true);
+    try {
+      const res = await SuperAdminApi.patch(
+        `/api/superadmin/businesses/${businessId}/locations/${location.id}/modules`,
+        payload
+      );
+      onLocationSynced(location.id, payload);
+      showToast(res.message || `Module configuration for "${location.name}" saved successfully!`);
+    } catch (err) {
+      showToast(err.message || 'Failed to save module configuration.', 'error');
+    } finally {
+      setSavingModules(false);
+    }
+  };
+
+  return (
+    <div className="sa-location-card">
+      <div className="sa-location-card-header">
+        <div className="sa-location-card-title-group">
+          <div className="sa-location-card-icon">
+            <FaLocationDot />
+          </div>
+          <div>
+            <div className="sa-location-card-name">
+              <span>
+                {index + 1}. {location.name || `Location #${location.id}`}
+              </span>
+              {location.is_default ? (
+                <span className="sa-location-default-badge">Default Location</span>
+              ) : null}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--sa-text-muted)', marginTop: 2 }}>
+              Code:{' '}
+              <span className="sa-biz-id-tag" style={{ padding: '1px 5px', fontSize: 10.5 }}>
+                {location.location_code || 'N/A'}
+              </span>{' '}
+              &bull; Location ID: #{location.id}
+            </div>
+          </div>
+        </div>
+        <span className={`sa-badge-pill ${isLocActive ? 'sa-badge-active' : 'sa-badge-inactive'}`}>
+          {isLocActive ? <FaCircleCheck /> : <FaCircleXmark />}
+          <span>{location.status || 'Active'}</span>
+        </span>
+      </div>
+
+      <div className="sa-location-card-body">
+        {/* 1. Location Information */}
+        <div className="sa-location-subsection">
+          <div className="sa-modal-section-title">
+            <FaStore style={{ color: '#38bdf8' }} />
+            <span>Location Information</span>
+          </div>
+          <div className="sa-biz-info-grid">
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">Location Email</span>
+              <span className="sa-biz-info-value">{location.email || '—'}</span>
+            </div>
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">Location Phone</span>
+              <span className="sa-biz-info-value">{location.phone || '—'}</span>
+            </div>
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">Address / Region</span>
+              <span className="sa-biz-info-value">{formatLocationAddress(location)}</span>
+            </div>
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">Timezone &amp; Totals</span>
+              <span className="sa-biz-info-value">
+                {location.timezone || 'UTC'} &bull;{' '}
+                <span style={{ color: '#38bdf8' }}>{location.terminal_count || 0} Terminals</span>{' '}
+                &bull;{' '}
+                <span style={{ color: '#a78bfa' }}>{location.order_count || 0} Orders</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* 2. License Configuration */}
+        <div className="sa-location-subsection">
+          <div className="sa-location-subsection-header">
+            <div className="sa-modal-section-title">
+              <FaKey style={{ color: '#f59e0b' }} />
+              <span>License Configuration</span>
+            </div>
+            <span className={`sa-renewal-pill ${renewalStatusPillClass(location.renewal_status)}`}>
+              Renewal: {location.renewal_status || 'None'}
+            </span>
+          </div>
+          <div className="sa-biz-info-grid">
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">License Expiration Date</span>
+              <div className="sa-date-row">
+                <input
+                  type="date"
+                  className="sa-date-input"
+                  value={expDateInput}
+                  onChange={(e) => setExpDateInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="sa-date-update-btn"
+                  style={{ background: '#f59e0b' }}
+                  disabled={updatingField !== null}
+                  onClick={() => {
+                    if (!expDateInput) {
+                      showToast('Please select a valid expiration date.', 'error');
+                      return;
+                    }
+                    sendRenewalPatch(
+                      'exp',
+                      { expiration_date: expDateInput },
+                      'Location expiration date updated successfully!'
+                    );
+                  }}
+                >
+                  {updatingField === 'exp' ? (
+                    <span className="sa-spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
+                  ) : (
+                    <>
+                      <FaCalendarCheck />
+                      <span>Update</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">License Renewal Date</span>
+              <div className="sa-date-row">
+                <input
+                  type="date"
+                  className="sa-date-input"
+                  value={renewalDateInput}
+                  onChange={(e) => setRenewalDateInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="sa-date-update-btn"
+                  style={{ background: '#6366f1' }}
+                  disabled={updatingField !== null}
+                  onClick={() => {
+                    if (!renewalDateInput) {
+                      showToast('Please select a valid renewal date.', 'error');
+                      return;
+                    }
+                    sendRenewalPatch(
+                      'renewal',
+                      { renewal_date: renewalDateInput },
+                      'Location renewal date updated successfully!'
+                    );
+                  }}
+                >
+                  {updatingField === 'renewal' ? (
+                    <span className="sa-spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
+                  ) : (
+                    <>
+                      <FaArrowsRotate />
+                      <span>Update</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="sa-biz-info-item">
+              <span className="sa-biz-info-label">Renewal Status</span>
+              <div className="sa-date-row">
+                <select
+                  className="sa-status-select"
+                  value={renewalStatusInput}
+                  onChange={(e) => setRenewalStatusInput(e.target.value)}
+                >
+                  <option value="None">None</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Approved">Approved</option>
+                  <option value="Rejected">Rejected</option>
+                </select>
+                <button
+                  type="button"
+                  className="sa-date-update-btn"
+                  style={{ background: '#10b981' }}
+                  disabled={updatingField !== null}
+                  onClick={() =>
+                    sendRenewalPatch(
+                      'status',
+                      { renewal_status: renewalStatusInput },
+                      'Location renewal status updated successfully!'
+                    )
+                  }
+                >
+                  {updatingField === 'status' ? (
+                    <span className="sa-spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
+                  ) : (
+                    <>
+                      <FaCheck />
+                      <span>Update</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 3. POS Module Configuration */}
+        <div className="sa-location-subsection">
+          <div className="sa-location-subsection-header">
+            <div>
+              <div className="sa-modal-section-title">
+                <FaCubesStacked style={{ color: '#10b981' }} />
+                <span>POS Module Configuration</span>
+              </div>
+              <div className="sa-modal-section-desc">
+                Enable or disable feature modules independently for {location.name || 'this location'}.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="sa-btn-save-modules"
+              style={{ padding: '7px 14px', fontSize: 12.5 }}
+              disabled={savingModules}
+              onClick={handleSaveLocationModules}
+            >
+              {savingModules ? (
+                <>
+                  <span className="sa-spinner" style={{ width: 12, height: 12, borderWidth: 1.5 }} />{' '}
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <FaFloppyDisk />
+                  <span>Save Modules</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="sa-module-config-list">
+            {MODULE_ITEMS.map((mod) => {
+              const Icon = mod.icon;
+              const checked = mod.locked ? true : Boolean(modules[mod.key]);
+              return (
+                <div
+                  key={mod.key}
+                  className={`sa-module-config-card ${mod.locked ? 'is-locked' : ''}`}
+                >
+                  <div className="sa-mod-card-left">
+                    <div className="sa-mod-icon-box" style={mod.iconStyle}>
+                      <Icon />
+                    </div>
+                    <div>
+                      <div className="sa-mod-title">
+                        <span>{mod.title}</span>
+                        {mod.locked ? (
+                          <span className="sa-badge-locked">
+                            <FaLock /> Locked &bull; Always Enabled
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="sa-mod-desc">{mod.desc}</div>
+                    </div>
+                  </div>
+                  <label
+                    className="sa-toggle-switch"
+                    title={
+                      mod.locked
+                        ? 'Quick Sale must remain enabled and locked'
+                        : `Toggle ${mod.title}`
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={mod.locked}
+                      onChange={(e) =>
+                        setModules((prev) => ({
+                          ...prev,
+                          [mod.key]: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span className="sa-slider" />
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
@@ -168,12 +529,8 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
 
   // Modal state
   const [modalBusiness, setModalBusiness] = useState(null);
-  const [modalModules, setModalModules] = useState(extractModules(null));
-  const [expDateInput, setExpDateInput] = useState('');
-  const [renewalDateInput, setRenewalDateInput] = useState('');
-  const [savingModules, setSavingModules] = useState(false);
-  const [updatingExp, setUpdatingExp] = useState(false);
-  const [updatingRenewal, setUpdatingRenewal] = useState(false);
+  const [modalLocations, setModalLocations] = useState([]);
+  const [loadingModalLocations, setLoadingModalLocations] = useState(false);
 
   const loadData = useCallback(async ({ isRefresh = false } = {}) => {
     if (isRefresh) setRefreshing(true);
@@ -259,33 +616,50 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
     });
   }, [businesses, search, statusFilter]);
 
-  const syncBusinessInState = useCallback((id, patch) => {
+  const syncLocationInState = useCallback((bizId, locId, patch) => {
+    const updateLocs = (list) =>
+      Array.isArray(list)
+        ? list.map((l) => (Number(l.id) === Number(locId) ? { ...l, ...patch } : l))
+        : list;
+
     setBusinesses((prev) =>
-      prev.map((item) => (String(item.id) === String(id) ? { ...item, ...patch } : item))
+      prev.map((item) =>
+        String(item.id) === String(bizId)
+          ? { ...item, locations: updateLocs(item.locations) }
+          : item
+      )
     );
+    setModalLocations((prev) => updateLocs(prev));
     setModalBusiness((prev) =>
-      prev && String(prev.id) === String(id) ? { ...prev, ...patch } : prev
+      prev && String(prev.id) === String(bizId)
+        ? { ...prev, locations: updateLocs(prev.locations) }
+        : prev
     );
   }, []);
 
   const openDetailsModal = async (biz) => {
     setModalBusiness(biz);
-    setModalModules(extractModules(biz));
-    setExpDateInput(biz.expiration_date || '');
-    setRenewalDateInput(biz.renewal_date || biz.expiration_date || '');
+    const cachedLocs = Array.isArray(biz.locations) ? biz.locations : [];
+    setModalLocations(cachedLocs);
+    setLoadingModalLocations(!Array.isArray(biz.locations));
 
     try {
       const res = await SuperAdminApi.get(`/api/superadmin/businesses/${biz.id}`);
       if (res?.business) {
-        const fresh = res.business;
-        syncBusinessInState(biz.id, fresh);
-        setModalBusiness(fresh);
-        setModalModules(extractModules(fresh));
-        setExpDateInput(fresh.expiration_date || '');
-        setRenewalDateInput(fresh.renewal_date || fresh.expiration_date || '');
+        const freshLocs = Array.isArray(res.locations)
+          ? res.locations
+          : res.business.locations || [];
+        const freshBiz = { ...res.business, locations: freshLocs };
+        setBusinesses((prev) =>
+          prev.map((item) => (String(item.id) === String(biz.id) ? { ...item, ...freshBiz } : item))
+        );
+        setModalBusiness(freshBiz);
+        setModalLocations(freshLocs);
       }
     } catch {
       // Keep cached row data if background re-fetch fails
+    } finally {
+      setLoadingModalLocations(false);
     }
   };
 
@@ -311,85 +685,6 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
       showToast(err.message || 'Failed to update business status.', 'error');
     } finally {
       setTogglingId(null);
-    }
-  };
-
-  const handleUpdateExpiration = async () => {
-    if (!modalBusiness) return;
-    if (!expDateInput) {
-      showToast('Please select a valid expiration date.', 'error');
-      return;
-    }
-
-    setUpdatingExp(true);
-    try {
-      const data = await SuperAdminApi.patch(
-        `/api/superadmin/businesses/${modalBusiness.id}/renewal`,
-        { expiration_date: expDateInput }
-      );
-      setExpDateInput(data.expiration_date || expDateInput);
-      syncBusinessInState(modalBusiness.id, {
-        expiration_date: data.expiration_date,
-        renewal_status: data.renewal_status,
-      });
-      showToast('License expiration date updated successfully!');
-    } catch (err) {
-      showToast(err.message || 'Failed to update expiration date.', 'error');
-    } finally {
-      setUpdatingExp(false);
-    }
-  };
-
-  const handleUpdateRenewal = async () => {
-    if (!modalBusiness) return;
-    if (!renewalDateInput) {
-      showToast('Please select a valid renewal date.', 'error');
-      return;
-    }
-
-    setUpdatingRenewal(true);
-    try {
-      const data = await SuperAdminApi.patch(
-        `/api/superadmin/businesses/${modalBusiness.id}/renewal`,
-        { renewal_date: renewalDateInput }
-      );
-      setRenewalDateInput(data.renewal_date || renewalDateInput);
-      if (data.expiration_date) {
-        setExpDateInput(data.expiration_date);
-      }
-      syncBusinessInState(modalBusiness.id, {
-        renewal_date: data.renewal_date,
-        expiration_date: data.expiration_date,
-        renewal_status: data.renewal_status,
-      });
-      showToast('License renewal date updated successfully!');
-    } catch (err) {
-      showToast(err.message || 'Failed to update renewal date.', 'error');
-    } finally {
-      setUpdatingRenewal(false);
-    }
-  };
-
-  const handleSaveModules = async () => {
-    if (!modalBusiness) return;
-    const id = modalBusiness.id;
-    const name =
-      modalBusiness.company_name || modalBusiness.business_name || modalBusiness.business_id;
-
-    const payload = {
-      ...modalModules,
-      module_quick_sale: true,
-    };
-
-    setSavingModules(true);
-    try {
-      await SuperAdminApi.patch(`/api/superadmin/businesses/${id}/modules`, payload);
-      syncBusinessInState(id, payload);
-      showToast(`Module configuration for "${name}" saved successfully!`);
-    } catch (err) {
-      showToast(err.message || 'Failed to save module configuration.', 'error');
-    } finally {
-      setSavingModules(false);
     }
   };
 
@@ -734,8 +1029,13 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                   </div>
 
                   <div className="sa-biz-info-item">
-                    <span className="sa-biz-info-label">Terminals &amp; Orders</span>
+                    <span className="sa-biz-info-label">Business Overview</span>
                     <span className="sa-biz-info-value">
+                      <span style={{ color: '#34d399', fontWeight: 700 }}>
+                        <FaLocationDot style={{ marginRight: 4 }} />
+                        {modalLocations.length || modalBusiness.location_count || 0} Locations
+                      </span>{' '}
+                      &bull;{' '}
                       <span style={{ color: '#38bdf8', fontWeight: 700 }}>
                         <FaDesktop style={{ marginRight: 4 }} />
                         {modalBusiness.terminal_count || modalBusiness.total_terminals || 0} Terminals
@@ -747,134 +1047,34 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                       </span>
                     </span>
                   </div>
-
-                  <div className="sa-biz-info-item">
-                    <span className="sa-biz-info-label">License Expiration Date</span>
-                    <div className="sa-date-row">
-                      <input
-                        type="date"
-                        className="sa-date-input"
-                        value={expDateInput}
-                        onChange={(e) => setExpDateInput(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="sa-date-update-btn"
-                        style={{ background: '#f59e0b' }}
-                        disabled={updatingExp}
-                        onClick={handleUpdateExpiration}
-                      >
-                        {updatingExp ? (
-                          <span
-                            className="sa-spinner"
-                            style={{ width: 12, height: 12, borderWidth: 1.5 }}
-                          />
-                        ) : (
-                          <>
-                            <FaCalendarCheck />
-                            <span>Update</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="sa-biz-info-item">
-                    <span className="sa-biz-info-label">License Renewal Date</span>
-                    <div className="sa-date-row">
-                      <input
-                        type="date"
-                        className="sa-date-input"
-                        value={renewalDateInput}
-                        onChange={(e) => setRenewalDateInput(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="sa-date-update-btn"
-                        style={{ background: '#6366f1' }}
-                        disabled={updatingRenewal}
-                        onClick={handleUpdateRenewal}
-                      >
-                        {updatingRenewal ? (
-                          <span
-                            className="sa-spinner"
-                            style={{ width: 12, height: 12, borderWidth: 1.5 }}
-                          />
-                        ) : (
-                          <>
-                            <FaArrowsRotate />
-                            <span>Update</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
                 </div>
               </div>
 
-              {/* Section 2: Module Configuration */}
-              <div className="sa-modal-section-box" style={{ marginTop: 20 }}>
-                <div className="sa-modal-section-header">
-                  <div className="sa-modal-section-title">
-                    <FaCubesStacked style={{ color: '#10b981' }} />
-                    <span>POS Module Configuration</span>
+              {/* Section 2+: Dynamic Per-Location Cards */}
+              <div className="sa-location-cards-list">
+                {loadingModalLocations ? (
+                  <div className="sa-modal-section-box" style={{ textAlign: 'center', color: 'var(--sa-text-muted)' }}>
+                    <span className="sa-spinner" />
+                    <p style={{ marginTop: 10 }}>Loading location configurations...</p>
                   </div>
-                  <div className="sa-modal-section-desc">
-                    Enable or disable feature modules for this business. Disabled modules cannot be
-                    accessed by terminals.
+                ) : modalLocations.length === 0 ? (
+                  <div className="sa-modal-section-box" style={{ textAlign: 'center', color: 'var(--sa-text-muted)' }}>
+                    No locations registered for this business yet.
                   </div>
-                </div>
-
-                <div className="sa-module-config-list">
-                  {MODULE_ITEMS.map((mod) => {
-                    const Icon = mod.icon;
-                    const checked = mod.locked ? true : Boolean(modalModules[mod.key]);
-                    return (
-                      <div
-                        key={mod.key}
-                        className={`sa-module-config-card ${mod.locked ? 'is-locked' : ''}`}
-                      >
-                        <div className="sa-mod-card-left">
-                          <div className="sa-mod-icon-box" style={mod.iconStyle}>
-                            <Icon />
-                          </div>
-                          <div>
-                            <div className="sa-mod-title">
-                              <span>{mod.title}</span>
-                              {mod.locked ? (
-                                <span className="sa-badge-locked">
-                                  <FaLock /> Locked &bull; Always Enabled
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="sa-mod-desc">{mod.desc}</div>
-                          </div>
-                        </div>
-                        <label
-                          className="sa-toggle-switch"
-                          title={
-                            mod.locked
-                              ? 'Quick Sale must remain enabled and locked'
-                              : `Toggle ${mod.title}`
-                          }
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={mod.locked}
-                            onChange={(e) =>
-                              setModalModules((prev) => ({
-                                ...prev,
-                                [mod.key]: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span className="sa-slider" />
-                        </label>
-                      </div>
-                    );
-                  })}
-                </div>
+                ) : (
+                  modalLocations.map((loc, idx) => (
+                    <LocationConfigCard
+                      key={loc.id}
+                      businessId={modalBusiness.id}
+                      index={idx}
+                      location={loc}
+                      showToast={showToast}
+                      onLocationSynced={(locId, patch) =>
+                        syncLocationInState(modalBusiness.id, locId, patch)
+                      }
+                    />
+                  ))
+                )}
               </div>
             </div>
 
@@ -882,7 +1082,7 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
               <div className="sa-footer-left">
                 <span style={{ fontSize: 12, color: 'var(--sa-text-dark)' }}>
                   <FaShieldHalved style={{ color: '#64748b', marginRight: 5 }} />
-                  Changes take effect immediately on next terminal synchronization.
+                  Each location maintains independent license dates and POS module settings.
                 </span>
               </div>
               <div className="sa-footer-right">
@@ -891,28 +1091,7 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                   className="sa-btn-cancel-modal"
                   onClick={() => setModalBusiness(null)}
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="sa-btn-save-modules"
-                  disabled={savingModules}
-                  onClick={handleSaveModules}
-                >
-                  {savingModules ? (
-                    <>
-                      <span
-                        className="sa-spinner"
-                        style={{ width: 12, height: 12, borderWidth: 1.5 }}
-                      />{' '}
-                      Saving...
-                    </>
-                  ) : (
-                    <>
-                      <FaFloppyDisk />
-                      <span>Save Changes</span>
-                    </>
-                  )}
+                  Close
                 </button>
               </div>
             </div>

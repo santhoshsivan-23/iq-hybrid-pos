@@ -70,8 +70,9 @@ function parseCommissionEnabledFlag(raw) {
 }
 
 /**
- * Checks whether the Sales Commission module is permitted & active for a business
- * (`businesses` / `users` Super Admin flag AND `pos_modules` customer selection).
+ * Checks whether the Sales Commission module is permitted & active for a
+ * business location (`locations.module_sales_commission` AND `pos_modules`
+ * customer selection).
  * Gracefully falls back to `true` when tenant module tables/rows are absent
  * (e.g., offline mocked connection in unit tests).
  */
@@ -79,14 +80,29 @@ async function isSalesCommissionModuleEnabled(runner, businessId, locationId = n
   const cleanBiz = businessId ? String(businessId).trim() : '';
   if (!runner || !cleanBiz) return false;
   try {
+    const locNum = Number(locationId);
+    const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
     let superAdminAllowed = null;
+    let resolvedLocId = hasLoc ? locNum : null;
+
     try {
-      const [bRows] = await runner.execute(
-        'SELECT module_sales_commission FROM businesses WHERE business_id = ? LIMIT 1',
-        [cleanBiz]
-      );
-      if (bRows.length > 0 && bRows[0].module_sales_commission !== undefined) {
-        superAdminAllowed = Number(bRows[0].module_sales_commission) === 1;
+      const [locRows] = hasLoc
+        ? await runner.execute(
+            'SELECT id, module_sales_commission FROM locations WHERE business_id = ? AND id = ? LIMIT 1',
+            [cleanBiz, locNum]
+          )
+        : await runner.execute(
+            `SELECT l.id, l.module_sales_commission
+               FROM locations l
+               LEFT JOIN businesses b ON b.business_id = l.business_id
+              WHERE l.business_id = ?
+              ORDER BY (l.id = b.default_location_id) DESC, l.is_default DESC, l.id ASC
+              LIMIT 1`,
+            [cleanBiz]
+          );
+      if (locRows.length > 0 && locRows[0].module_sales_commission !== undefined) {
+        superAdminAllowed = Number(locRows[0].module_sales_commission) === 1;
+        if (!resolvedLocId && locRows[0].id) resolvedLocId = Number(locRows[0].id);
       }
     } catch (err) {
       if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
@@ -94,33 +110,13 @@ async function isSalesCommissionModuleEnabled(runner, businessId, locationId = n
       }
     }
 
-    if (superAdminAllowed === null) {
-      try {
-        const [uRows] = await runner.execute(
-          `SELECT module_sales_commission FROM users
-            WHERE business_id = ?
-            ORDER BY (role = 'Admin') DESC, id ASC LIMIT 1`,
-          [cleanBiz]
-        );
-        if (uRows.length > 0 && uRows[0].module_sales_commission !== undefined) {
-          superAdminAllowed = Number(uRows[0].module_sales_commission) === 1;
-        }
-      } catch (err) {
-        if (!err || (err.code !== 'ER_NO_SUCH_TABLE' && err.code !== 'ER_BAD_FIELD_ERROR')) {
-          throw err;
-        }
-      }
-    }
-
     if (superAdminAllowed === false) return false;
 
-    const locNum = Number(locationId);
-    const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
     try {
-      if (hasLoc) {
+      if (resolvedLocId && resolvedLocId > 0) {
         const [locPmRows] = await runner.execute(
           'SELECT module_sales_commission FROM pos_modules WHERE business_id = ? AND location_id = ? LIMIT 1',
-          [cleanBiz, locNum]
+          [cleanBiz, resolvedLocId]
         );
         if (locPmRows.length > 0 && locPmRows[0].module_sales_commission !== undefined) {
           return Number(locPmRows[0].module_sales_commission) === 1;

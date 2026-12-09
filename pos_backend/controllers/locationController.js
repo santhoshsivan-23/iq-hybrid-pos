@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { seedDefaultSettingsForLocation } = require('../config/ensureSchema');
+const { toDateString } = require('../utils/license');
 const {
   LOCATION_SELECT_FIELDS,
   getDefaultLocationForBusiness,
@@ -35,6 +36,18 @@ function formatLocationRow(row, counts = {}) {
     timezone: row.timezone || 'UTC',
     is_default: Boolean(row.is_default),
     status: row.status || 'Active',
+    expiration_date: toDateString(row.expiration_date),
+    renewal_date: toDateString(row.renewal_date),
+    renewal_status: row.renewal_status || 'None',
+    module_dine_in: Boolean(row.module_dine_in),
+    module_quick_sale: true,
+    module_analytics_dashboard: Boolean(row.module_analytics_dashboard),
+    module_printers: Boolean(row.module_printers),
+    module_barcode: Boolean(row.module_barcode),
+    module_email_configuration: Boolean(row.module_email_configuration),
+    module_stock_management: Boolean(row.module_stock_management),
+    module_smart_ordering: Boolean(row.module_smart_ordering),
+    module_sales_commission: Boolean(row.module_sales_commission),
     terminals_count: Number(c.terminals_count || 0),
     tables_count: Number(c.tables_count || 0),
     staff_count: Number(c.staff_count || 0),
@@ -217,8 +230,12 @@ async function createLocation(req, res) {
     const [ins] = await conn.execute(
       `INSERT INTO locations
          (business_id, location_code, name, email, phone, address, addr_line1, addr_line2,
-          city, state, postal_code, country, timezone, is_default, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          city, state, postal_code, country, timezone, is_default, status,
+          expiration_date, renewal_date, renewal_status,
+          module_dine_in, module_quick_sale, module_analytics_dashboard,
+          module_printers, module_barcode, module_email_configuration,
+          module_stock_management, module_smart_ordering, module_sales_commission)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'None', 0, 1, 0, 0, 0, 0, 0, 0, 0)`,
       [
         businessId,
         locationCode,

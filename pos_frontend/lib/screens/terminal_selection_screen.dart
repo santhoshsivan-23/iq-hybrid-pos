@@ -2,7 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../data/business_details_sqlite.dart';
 import '../data/user_sqlite.dart';
+import '../models/business_module_config.dart';
 import '../models/location_model.dart';
 import '../models/terminal_model.dart';
 import '../models/user_model.dart';
@@ -17,6 +19,7 @@ import '../widgets/api_error_toaster.dart';
 import '../widgets/app_dropdown.dart';
 import '../widgets/cash_float/open_shift_dialog.dart';
 import '../widgets/cash_float/register_closed_dialog.dart';
+import '../widgets/license_expired_dialog.dart';
 
 /// Sits between sign-in and the POS: the cashier says which station this
 /// device is before any order can be rung up.
@@ -203,6 +206,63 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
     final resolvedBizId = terminal.businessId.isNotEmpty
         ? terminal.businessId
         : (_user?.businessId ?? '');
+
+    // Load the selected location's independent license & POS module config before opening /main
+    if (effectiveLocation != null &&
+        effectiveLocation.id > 0 &&
+        resolvedBizId.isNotEmpty) {
+      BusinessModuleConfig? locModuleConfig;
+      try {
+        locModuleConfig = await BusinessModuleService.instance
+            .refreshFromBackend(
+              resolvedBizId,
+              locationId: effectiveLocation.id,
+            )
+            .timeout(const Duration(seconds: 6));
+      } catch (_) {}
+
+      final localLocDetails = locModuleConfig ??
+          await BusinessDetailsSqlite.instance.getBusinessDetails(
+            resolvedBizId,
+            locationId: effectiveLocation.id,
+          );
+      final locExpDate =
+          localLocDetails?.expirationDate ?? effectiveLocation.expirationDate;
+      final isLocExpired = (localLocDetails?.isLicenseExpired == true) ||
+          AuthService.instance.isLicenseExpired(locExpDate);
+
+      if (isLocExpired) {
+        if (!mounted) return;
+        setState(() {
+          _isSelecting = false;
+          _pendingId = null;
+        });
+        final serverChallenge = await AuthService.instance
+            .validateLocationLicense(effectiveLocation.id);
+        if (!mounted) return;
+        final baseBizName =
+            localLocDetails?.companyName.trim().isNotEmpty == true
+                ? localLocDetails!.companyName.trim()
+                : (_user?.companyName ?? '');
+        await LicenseExpiredDialog.show(
+          context,
+          response: serverChallenge ??
+              {
+                'expiration_date': locExpDate,
+                'business_name': baseBizName.isNotEmpty
+                    ? '$baseBizName (${effectiveLocation.name})'
+                    : effectiveLocation.name,
+                'customer_id': _user?.customerId,
+                'location_id': effectiveLocation.id,
+                'location_name': effectiveLocation.name,
+                'can_renew': _user?.isAdmin == true,
+                'renewal_status': effectiveLocation.renewalStatus,
+              },
+        );
+        return;
+      }
+    }
+
     var didSwitchBranch = false;
     if (effectiveLocation != null && effectiveLocation.id > 0 && resolvedBizId.isNotEmpty) {
       didSwitchBranch = await switchLocationCacheIfNeeded(
@@ -248,10 +308,17 @@ class _TerminalSelectionScreenState extends State<TerminalSelectionScreen> {
       });
     }
 
-    // Refresh branch-specific module flags & operational settings if switching locations.
-    if (didSwitchBranch && resolvedBizId.isNotEmpty) {
-      unawaited(BusinessModuleService.instance.refreshFromBackend(resolvedBizId));
-      unawaited(SettingsService.instance.syncSettings());
+    // Ensure active location's module flags & settings stay synced cleanly
+    if (resolvedBizId.isNotEmpty) {
+      unawaited(
+        BusinessModuleService.instance.refreshFromBackend(
+          resolvedBizId,
+          locationId: effectiveLocation?.id,
+        ),
+      );
+      if (didSwitchBranch) {
+        unawaited(SettingsService.instance.syncSettings());
+      }
     }
 
     // Persist the newly active user (`is_active = 1`) once terminal selection

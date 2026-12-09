@@ -358,7 +358,7 @@ async function runTests() {
     db.execute = async (sql) => {
       const s = sql.replace(/\s+/g, ' ').trim();
       if (s.includes('FROM locations')) {
-        return [[{ id: 1, business_id: '100', name: 'Main Location', status: 'Active', is_default: 1 }]];
+        return [[{ id: 1, business_id: '100', name: 'Main Location', status: 'Active', is_default: 1, module_sales_commission: 0 }]];
       }
       if (s.includes('FROM businesses')) return [[{ module_sales_commission: 0 }]];
       if (s.includes('FROM sales_commission_configs')) {

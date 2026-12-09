@@ -55,7 +55,7 @@ async function requireBusinessId(req, res, next) {
   try {
     // 3. FIRST DATABASE OPERATION: Query dedicated businesses table
     let [rows] = await db.execute(
-      `SELECT id, business_id, company_name, owner_name, email, phone, status, expiration_date 
+      `SELECT id, business_id, company_name, owner_name, email, phone, status, default_location_id
        FROM businesses 
        WHERE business_id = ? 
        LIMIT 1`,

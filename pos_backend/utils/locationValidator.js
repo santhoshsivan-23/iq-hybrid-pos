@@ -3,13 +3,23 @@ const db = require('../config/db');
 const LOCATION_SELECT_FIELDS = `
   id, business_id, location_code, name, email, phone, address,
   addr_line1, addr_line2, city, state, postal_code, country,
-  timezone, is_default, status, created_at, updated_at
+  timezone, is_default, status,
+  expiration_date, renewal_date, renewal_status,
+  module_dine_in, module_quick_sale, module_analytics_dashboard,
+  module_printers, module_barcode, module_email_configuration,
+  module_stock_management, module_smart_ordering, module_sales_commission,
+  created_at, updated_at
 `;
 
 const LOCATION_SELECT_FIELDS_L = `
   l.id, l.business_id, l.location_code, l.name, l.email, l.phone, l.address,
   l.addr_line1, l.addr_line2, l.city, l.state, l.postal_code, l.country,
-  l.timezone, l.is_default, l.status, l.created_at, l.updated_at
+  l.timezone, l.is_default, l.status,
+  l.expiration_date, l.renewal_date, l.renewal_status,
+  l.module_dine_in, l.module_quick_sale, l.module_analytics_dashboard,
+  l.module_printers, l.module_barcode, l.module_email_configuration,
+  l.module_stock_management, l.module_smart_ordering, l.module_sales_commission,
+  l.created_at, l.updated_at
 `;
 
 /**

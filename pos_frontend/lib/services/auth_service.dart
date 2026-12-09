@@ -249,9 +249,11 @@ class AuthService {
     }
 
     try {
+      final activeLocId = (await getLocationId()) ?? record.user.locationId;
       final headers = AppConstants.authedHeaders(
         token: cleanToken,
         businessId: record.user.businessId,
+        locationId: activeLocId,
         isJson: true,
       );
       final validateUri = Uri.parse(
@@ -264,6 +266,8 @@ class AuthService {
             body: jsonEncode({
               'user_id': record.user.id,
               'business_id': record.user.businessId,
+              if (activeLocId != null && activeLocId > 0)
+                'location_id': activeLocId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -344,6 +348,43 @@ class AuthService {
       if (decoded is Map) return Map<String, dynamic>.from(decoded);
     } catch (_) {}
     return <String, dynamic>{};
+  }
+
+  /// Queries `/api/auth/validate-session` for a specific [locationId] and returns
+  /// the server's `LICENSE_EXPIRED` payload (with a location-scoped `renewal_token`
+  /// if Admin) when that location's license is expired, or `null` otherwise.
+  Future<Map<String, dynamic>?> validateLocationLicense(int locationId) async {
+    try {
+      final token = await getToken();
+      final user = await getStoredUser();
+      if (token == null || token.isEmpty || user == null) return null;
+
+      final headers = AppConstants.authedHeaders(
+        token: token,
+        businessId: user.businessId,
+        locationId: locationId,
+        isJson: true,
+      );
+      final uri = Uri.parse(
+        '${AppConstants.baseUrl}${AppConstants.validateSessionEndpoint}',
+      );
+      final response = await client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode({
+              'user_id': user.id,
+              'business_id': user.businessId,
+              'location_id': locationId,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      final body = _tryDecodeMap(response.body);
+      if (body['code'] == 'LICENSE_EXPIRED') {
+        return body;
+      }
+    } catch (_) {}
+    return null;
   }
 
   // ── Session helpers ───────────────────────────────

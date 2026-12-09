@@ -59,30 +59,44 @@ async function runPhase6Tests() {
   }
 
   try {
+    const { ensureMandatoryBusinessIdSchema, ensureLocationSchema } = require('../config/ensureSchema');
     await ensureBusinessModulesSchema();
+    await ensureMandatoryBusinessIdSchema();
+    await ensureLocationSchema();
 
     // ── Setup Test Tenants ──
     const tenantA = '991';
     const tenantB = '992';
 
     // Clean any residual test fixtures
+    await db.query('DELETE FROM locations WHERE business_id IN (?, ?)', [tenantA, tenantB]);
+    await db.query('DELETE FROM businesses WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM users WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM pos_modules WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM tables WHERE table_name LIKE ?', ['Test Table 991%']);
     await db.query('DELETE FROM floors WHERE name LIKE ?', ['Main Dining Room 991%']);
 
-    // Insert Tenant A and Tenant B
     await db.query(`
-      INSERT INTO users (business_id, username, email, password, role, company_name, module_quick_sale)
+      INSERT INTO businesses (business_id, company_name, owner_name, email, status)
+      VALUES (?, 'Restaurant 991', 'admin991', 'admin991@pos.test', 'Active'),
+             (?, 'Restaurant 992', 'admin992', 'admin992@pos.test', 'Active')
+    `, [tenantA, tenantB]);
+
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const locA = await getDefaultLocationForBusiness(tenantA, db);
+    const locB = await getDefaultLocationForBusiness(tenantB, db);
+
+    // Insert Tenant A and Tenant B Admin users
+    await db.query(`
+      INSERT INTO users (business_id, username, email, password, role, company_name)
       VALUES 
-      (?, 'admin991', 'admin991@pos.test', 'hashedpw', 'Admin', 'Restaurant 991', 1),
-      (?, 'admin992', 'admin992@pos.test', 'hashedpw', 'Admin', 'Restaurant 992', 1)
+      (?, 'admin991', 'admin991@pos.test', 'hashedpw', 'Admin', 'Restaurant 991'),
+      (?, 'admin992', 'admin992@pos.test', 'hashedpw', 'Admin', 'Restaurant 992')
     `, [tenantA, tenantB]);
 
     const userRowA = (await db.query('SELECT * FROM users WHERE business_id = ?', [tenantA]))[0][0];
-    const userRowB = (await db.query('SELECT * FROM users WHERE business_id = ?', [tenantB]))[0][0];
 
-    // ── Test 1: Super Admin grants modules to Tenant A ──
+    // ── Test 1: Super Admin grants modules to Tenant A location ──
     const reqSa = mockReq({ role: 'superadmin' }, {
       module_dine_in: true,
       module_quick_sale: true,
@@ -91,7 +105,7 @@ async function runPhase6Tests() {
       module_barcode: true,
       module_email_configuration: false,
       module_stock_management: false,
-    }, { id: userRowA.id });
+    }, { id: tenantA, locationId: String(locA.id) });
     const resSa = mockRes();
     await superAdminController.updateBusinessModules(reqSa, resSa);
 
@@ -104,11 +118,11 @@ async function runPhase6Tests() {
     });
 
     // ── Test 2: Multi-Tenant Isolation ──
-    const [bizBRows] = await db.query('SELECT * FROM users WHERE business_id = ?', [tenantB]);
+    const [locBRows] = await db.query('SELECT * FROM locations WHERE business_id = ? AND id = ?', [tenantB, locB.id]);
     test('Step 2: Tenant B remains unaffected by Tenant A changes (Tenant Isolation)', () => {
-      assert.strictEqual(bizBRows[0].module_dine_in, 0);
-      assert.strictEqual(bizBRows[0].module_analytics_dashboard, 0);
-      assert.strictEqual(bizBRows[0].module_quick_sale, 1);
+      assert.strictEqual(locBRows[0].module_dine_in, 0);
+      assert.strictEqual(locBRows[0].module_analytics_dashboard, 0);
+      assert.strictEqual(locBRows[0].module_quick_sale, 1);
     });
 
     // ── Test 3: Customer Admin fetches modules ──
@@ -192,7 +206,7 @@ async function runPhase6Tests() {
       module_barcode: true,
       module_email_configuration: false,
       module_stock_management: false,
-    }, { id: userRowA.id });
+    }, { id: tenantA, locationId: String(locA.id) });
     const resRevokeDineIn = mockRes();
     await superAdminController.updateBusinessModules(reqRevokeDineIn, resRevokeDineIn);
 
@@ -224,7 +238,7 @@ async function runPhase6Tests() {
       module_barcode: true,
       module_email_configuration: false,
       module_stock_management: false,
-    }, { id: userRowA.id });
+    }, { id: tenantA, locationId: String(locA.id) });
     await superAdminController.updateBusinessModules(reqRestoreDineIn, mockRes());
 
     const resPosAcc3 = mockRes();
@@ -235,6 +249,8 @@ async function runPhase6Tests() {
     });
 
     // ── Teardown & Cleanup Test Fixtures ──
+    await db.query('DELETE FROM locations WHERE business_id IN (?, ?)', [tenantA, tenantB]);
+    await db.query('DELETE FROM businesses WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM users WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM pos_modules WHERE business_id IN (?, ?)', [tenantA, tenantB]);
     await db.query('DELETE FROM tables WHERE table_name LIKE ?', ['Test Table 991%']);

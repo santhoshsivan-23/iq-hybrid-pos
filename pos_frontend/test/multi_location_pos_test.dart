@@ -492,6 +492,162 @@ void main() {
     );
 
     testWidgets(
+      'TerminalSelectionScreen loads per-location modules and blocks entering /main if selected location license is expired',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1280, 900);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final mockClient = MockClient((req) async {
+          if (req.url.path == AppConstants.locationsEndpoint) {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'locations': sampleLocations,
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (req.url.path == '/api/terminals') {
+            final locId =
+                int.tryParse(req.url.queryParameters['location_id'] ?? '') ?? 10;
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'terminals': terminalsByLoc[locId] ?? const [],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (req.url.path == '/api/cash-float/status') {
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'isOpen': true,
+                'activeShift': {'id': 501, 'status': 'Open'},
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (req.url.path == AppConstants.accountModulesEndpoint) {
+            final locId =
+                int.tryParse(req.url.queryParameters['location_id'] ?? '') ?? 10;
+            final isExpLoc = locId == 20;
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'location_id': locId,
+                'expiration_date': isExpLoc ? '2024-01-01' : '2028-12-31',
+                'is_license_expired': isExpLoc,
+                'business': {
+                  'business_id': '988',
+                  'company_name': 'Warehouse Demo',
+                  'location_id': locId,
+                  'expiration_date': isExpLoc ? '2024-01-01' : '2028-12-31',
+                  'is_license_expired': isExpLoc,
+                },
+                'effective_modules': {
+                  'module_dine_in': locId == 10 ? false : true,
+                  'module_quick_sale': true,
+                  'module_analytics_dashboard': locId == 10 ? true : false,
+                  'module_printers': false,
+                  'module_barcode': false,
+                  'module_email_configuration': false,
+                  'module_stock_management': false,
+                  'module_smart_ordering': false,
+                  'module_sales_commission': locId == 10 ? false : true,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (req.url.path == AppConstants.validateSessionEndpoint) {
+            final bodyMap = jsonDecode(req.body) as Map<String, dynamic>;
+            if (bodyMap['location_id'] == 20) {
+              return http.Response(
+                jsonEncode({
+                  'success': false,
+                  'code': 'LICENSE_EXPIRED',
+                  'can_renew': true,
+                  'expiration_date': '2024-01-01',
+                  'renewal_status': 'None',
+                  'customer_id': 'CUST-988',
+                  'location_id': 20,
+                  'location_name': 'Airport Concourse',
+                  'business_name': 'Warehouse Demo',
+                  'renewal_token': 'renew-tok-loc20',
+                }),
+                403,
+                headers: {'content-type': 'application/json'},
+              );
+            }
+          }
+          return http.Response('{"success":true}', 200);
+        });
+
+        AuthService.instance.client = mockClient;
+        TerminalService.instance.client = mockClient;
+        CashFloatService.instance.client = mockClient;
+        SettingsService.instance.client = mockClient;
+        BusinessModuleService.instance.client = mockClient;
+        FloorTableService.instance.client = mockClient;
+        addTearDown(() => AuthService.instance.client = http.Client());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: const TerminalSelectionScreen(),
+            routes: {
+              '/main': (_) => const Scaffold(body: Text('MAIN_SCREEN_READY')),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Switch to Airport Concourse (loc 20, expired) and select terminal -> LicenseExpiredDialog blocks /main!
+        await tester.tap(find.byKey(const Key('terminal_location_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Airport Concourse (AP-02)').last);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Airport Primary'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('License Expired'), findsOneWidget);
+        expect(find.text('MAIN_SCREEN_READY'), findsNothing);
+        expect(TerminalService.instance.current, isNull);
+
+        // Dismiss dialog ('Cancel' when can_renew is true)
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // 2. Switch to Downtown Flagship (loc 10, active & distinct module config) -> enters /main with loc 10 modules!
+        await tester.tap(find.byKey(const Key('terminal_location_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Downtown Flagship (DT-01)').last);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Downtown Counter'));
+        await tester.pump();
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(find.text('MAIN_SCREEN_READY'), findsOneWidget);
+        expect(LocationService.instance.currentLocationId, 10);
+        expect(BusinessModuleService.instance.isDineInEnabled(), isFalse);
+        expect(BusinessModuleService.instance.isAnalyticsEnabled(), isTrue);
+        expect(BusinessModuleService.instance.isQuickSaleEnabled(), isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
       'single-location business disables dropdown seamlessly and 0 authorized locations blocks Staff access',
       (tester) async {
         tester.view.devicePixelRatio = 1.0;

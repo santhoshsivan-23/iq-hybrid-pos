@@ -97,12 +97,16 @@ class BusinessModuleService {
   ///    from the API, saves it to SQLite, and updates [configNotifier].
   /// 4. Stores the retrieved module configuration locally so that it remains accessible
   ///    throughout the session even when offline.
-  Future<BusinessModuleConfig> initializeForSession(String businessId) async {
+  Future<BusinessModuleConfig> initializeForSession(
+    String businessId, {
+    int? locationId,
+  }) async {
     if (businessId.isEmpty) {
       return configNotifier.value;
     }
 
-    final effectiveLocId = LocationService.instance.currentLocationId ?? 0;
+    final effectiveLocId =
+        locationId ?? LocationService.instance.currentLocationId ?? 0;
     // Step 1 & 2: Check SQLite first
     final localConfig = await BusinessDetailsSqlite.instance.getBusinessDetails(
       businessId,
@@ -113,12 +117,17 @@ class BusinessModuleService {
       configNotifier.value = localConfig;
       // Trigger background update if online to keep SQLite synced with latest Admin changes.
       // When offline or if the API fails, SQLite and configNotifier remain untouched.
-      unawaited(_fetchAndSaveFromApi(businessId));
+      unawaited(
+        _fetchAndSaveFromApi(businessId, locationIdOverride: locationId),
+      );
       return localConfig;
     }
 
     // Step 3: No local SQLite details available; fetch from API and save to SQLite
-    final remoteConfig = await _fetchAndSaveFromApi(businessId);
+    final remoteConfig = await _fetchAndSaveFromApi(
+      businessId,
+      locationIdOverride: locationId,
+    );
     if (remoteConfig != null) {
       configNotifier.value = remoteConfig;
       return remoteConfig;
@@ -143,11 +152,18 @@ class BusinessModuleService {
   ///
   /// When offline or when the API fails / returns invalid data, existing SQLite
   /// module data is preserved untouched.
-  Future<BusinessModuleConfig?> refreshFromBackend(String businessId) async {
-    final remote = await _fetchAndSaveFromApi(businessId);
+  Future<BusinessModuleConfig?> refreshFromBackend(
+    String businessId, {
+    int? locationId,
+  }) async {
+    final remote = await _fetchAndSaveFromApi(
+      businessId,
+      locationIdOverride: locationId,
+    );
     if (remote != null) return remote;
 
-    final effectiveLocId = LocationService.instance.currentLocationId ?? 0;
+    final effectiveLocId =
+        locationId ?? LocationService.instance.currentLocationId ?? 0;
     if (businessId.isNotEmpty &&
         (configNotifier.value.businessId != businessId ||
             configNotifier.value.locationId != effectiveLocId)) {
@@ -163,9 +179,13 @@ class BusinessModuleService {
   }
 
   /// Internal helper to query API, persist to SQLite only on valid success, and update [configNotifier].
-  Future<BusinessModuleConfig?> _fetchAndSaveFromApi(String businessId) async {
+  Future<BusinessModuleConfig?> _fetchAndSaveFromApi(
+    String businessId, {
+    int? locationIdOverride,
+  }) async {
     final trimmedBizId = businessId.trim();
-    final activeLocId = LocationService.instance.currentLocationId;
+    final activeLocId =
+        locationIdOverride ?? LocationService.instance.currentLocationId;
     final effectiveLocId = activeLocId ?? 0;
     http.Response response;
     try {

@@ -44,20 +44,33 @@ async function runTests() {
 
     const bizList = mockRes.jsonData.businesses;
     const firstBiz = bizList[0];
+    const firstLoc = (firstBiz.locations && firstBiz.locations[0]) || null;
+    assert(firstLoc !== null, 'firstBiz includes per-location configs in locations array');
 
-    // Verify module fields presence
-    assert(typeof firstBiz.module_dine_in === 'boolean', 'firstBiz has boolean module_dine_in');
-    assert(firstBiz.module_quick_sale === true, 'firstBiz has module_quick_sale = true');
-    assert(typeof firstBiz.module_analytics_dashboard === 'boolean', 'firstBiz has boolean module_analytics_dashboard');
-    assert(typeof firstBiz.module_printers === 'boolean', 'firstBiz has boolean module_printers');
-    assert(typeof firstBiz.module_barcode === 'boolean', 'firstBiz has boolean module_barcode');
-    assert(typeof firstBiz.module_email_configuration === 'boolean', 'firstBiz has boolean module_email_configuration');
-    assert(typeof firstBiz.module_stock_management === 'boolean', 'firstBiz has boolean module_stock_management');
-    assert(typeof firstBiz.module_sales_commission === 'boolean', 'firstBiz has boolean module_sales_commission');
+    // Verify module fields presence on first location
+    assert(typeof firstLoc.module_dine_in === 'boolean', 'firstLoc has boolean module_dine_in');
+    assert(firstLoc.module_quick_sale === true, 'firstLoc has module_quick_sale = true');
+    assert(typeof firstLoc.module_analytics_dashboard === 'boolean', 'firstLoc has boolean module_analytics_dashboard');
+    assert(typeof firstLoc.module_printers === 'boolean', 'firstLoc has boolean module_printers');
+    assert(typeof firstLoc.module_barcode === 'boolean', 'firstLoc has boolean module_barcode');
+    assert(typeof firstLoc.module_email_configuration === 'boolean', 'firstLoc has boolean module_email_configuration');
+    assert(typeof firstLoc.module_stock_management === 'boolean', 'firstLoc has boolean module_stock_management');
+    assert(typeof firstLoc.module_sales_commission === 'boolean', 'firstLoc has boolean module_sales_commission');
 
-    // 2. Test updateBusinessModules on firstBiz
+    const origLocModules = {
+      module_dine_in: firstLoc.module_dine_in,
+      module_analytics_dashboard: firstLoc.module_analytics_dashboard,
+      module_printers: firstLoc.module_printers,
+      module_barcode: firstLoc.module_barcode,
+      module_email_configuration: firstLoc.module_email_configuration,
+      module_stock_management: firstLoc.module_stock_management,
+      module_smart_ordering: firstLoc.module_smart_ordering,
+      module_sales_commission: firstLoc.module_sales_commission,
+    };
+
+    // 2. Test updateBusinessModules on firstBiz / firstLoc
     let updateReq = {
-      params: { id: String(firstBiz.id) },
+      params: { id: String(firstBiz.id), locationId: String(firstLoc.id) },
       body: {
         module_dine_in: true,
         module_quick_sale: false, // Attempt to disable Quick Sale (MUST BE ENFORCED TO TRUE)
@@ -92,45 +105,51 @@ async function runTests() {
     assert(updateRes.jsonData.modules.module_barcode === true, 'Barcode updated to true');
     assert(updateRes.jsonData.modules.module_sales_commission === true, 'Sales Commission updated to true');
 
-    // 3. Verify in database that firstBiz was updated
+    // 3. Verify in database (`locations` table) that firstLoc was updated
     const [dbRows] = await db.query(
-      'SELECT module_dine_in, module_quick_sale, module_analytics_dashboard, module_printers, module_barcode FROM users WHERE id = ?',
-      [firstBiz.id]
+      'SELECT module_dine_in, module_quick_sale, module_analytics_dashboard, module_printers, module_barcode FROM locations WHERE id = ?',
+      [firstLoc.id]
     );
-    assert(dbRows.length === 1, 'Database row exists for firstBiz');
+    assert(dbRows.length === 1, 'Database row exists for firstLoc');
     assert(dbRows[0].module_dine_in === 1, 'DB module_dine_in is 1');
     assert(dbRows[0].module_quick_sale === 1, 'DB module_quick_sale is 1');
     assert(dbRows[0].module_analytics_dashboard === 1, 'DB module_analytics_dashboard is 1');
     assert(dbRows[0].module_printers === 0, 'DB module_printers is 0');
     assert(dbRows[0].module_barcode === 1, 'DB module_barcode is 1');
 
-    // 4. Test Tenant Isolation
-    // Create a temporary dummy business B to ensure modifying business A does not affect business B
+    // 4. Test Tenant & Location Isolation
     const dummyBizId = '888';
+    await db.query('DELETE FROM locations WHERE business_id = ?', [dummyBizId]);
+    await db.query('DELETE FROM businesses WHERE business_id = ?', [dummyBizId]);
     await db.query('DELETE FROM users WHERE business_id = ?', [dummyBizId]);
-    await db.query(`
-      INSERT INTO users (
-        business_id, company_name, username, email, phone, password, industry, role,
-        module_dine_in, module_quick_sale, module_analytics_dashboard, module_printers, module_barcode
-      ) VALUES (?, 'Isolated Restaurant', 'isolated_admin', 'isolated@test.com', '9999988888', 'dummy_hash', 'Restaurant', 'Admin', 0, 1, 0, 0, 0)
-    `, [dummyBizId]);
+    await db.query(
+      "INSERT INTO businesses (business_id, company_name, status) VALUES (?, 'Isolated Restaurant', 'Active')",
+      [dummyBizId]
+    );
+    await db.query(
+      "INSERT INTO locations (business_id, location_code, name, is_default, status, module_dine_in, module_quick_sale) VALUES (?, 'MAIN', 'Main Location', 1, 'Active', 0, 1)",
+      [dummyBizId]
+    );
 
-    // Check dummy business initial state
-    const [bizBBefore] = await db.query('SELECT module_dine_in FROM users WHERE business_id = ?', [dummyBizId]);
+    const [bizBBefore] = await db.query('SELECT module_dine_in FROM locations WHERE business_id = ?', [dummyBizId]);
     assert(bizBBefore[0].module_dine_in === 0, 'Business B initial Dine-In is 0');
 
-    // Update Business A again (disable Dine-In on A)
+    // Update Business A location again (disable Dine-In on firstLoc)
     await updateBusinessModules({
-      params: { id: String(firstBiz.id) },
+      params: { id: String(firstBiz.id), locationId: String(firstLoc.id) },
       body: { module_dine_in: false, module_quick_sale: true },
     }, { status() { return this; }, json() {} });
 
-    // Verify Business B is completely unaffected
-    const [bizBAfter] = await db.query('SELECT module_dine_in FROM users WHERE business_id = ?', [dummyBizId]);
+    const [bizBAfter] = await db.query('SELECT module_dine_in FROM locations WHERE business_id = ?', [dummyBizId]);
     assert(bizBAfter[0].module_dine_in === 0, 'Business B Dine-In remains 0 after Business A was modified (Tenant Isolation Verified)');
 
-    // Cleanup dummy business
-    await db.query('DELETE FROM users WHERE business_id = ?', [dummyBizId]);
+    // Restore original modules on firstLoc & cleanup dummy business
+    await updateBusinessModules({
+      params: { id: String(firstBiz.id), locationId: String(firstLoc.id) },
+      body: origLocModules,
+    }, { status() { return this; }, json() {} });
+    await db.query('DELETE FROM locations WHERE business_id = ?', [dummyBizId]);
+    await db.query('DELETE FROM businesses WHERE business_id = ?', [dummyBizId]);
 
     console.log(`\n🏁 Phase 2 Tests Completed: ${passed} Passed, ${failed} Failed.`);
     if (failed > 0) process.exit(1);

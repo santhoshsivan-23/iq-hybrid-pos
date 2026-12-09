@@ -68,6 +68,8 @@ async function cleanup() {
     await db.execute('DELETE FROM terminals WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM settings WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM pos_modules WHERE business_id = ?', [biz]).catch(() => {});
+    await db.execute('DELETE FROM user_locations WHERE business_id = ?', [biz]).catch(() => {});
+    await db.execute('DELETE FROM locations WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM users WHERE business_id = ?', [biz]).catch(() => {});
     await db.execute('DELETE FROM businesses WHERE business_id = ?', [biz]).catch(() => {});
   }
@@ -99,13 +101,17 @@ async function run() {
     await ensureSchema.ensureLocationSchema().catch(() => {});
     const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
     await db.execute(
-      `INSERT INTO businesses (business_id, company_name, owner_name, email, status, module_sales_commission)
-       VALUES (?, 'Commission Cafe A', 'Owner A', 'comm_a@example.com', 'Active', 1),
-              (?, 'Commission Cafe B', 'Owner B', 'comm_b@example.com', 'Active', 1)`,
+      `INSERT INTO businesses (business_id, company_name, owner_name, email, status)
+       VALUES (?, 'Commission Cafe A', 'Owner A', 'comm_a@example.com', 'Active'),
+              (?, 'Commission Cafe B', 'Owner B', 'comm_b@example.com', 'Active')`,
       [BIZ_A, BIZ_B]
     );
     const defLocA = await getDefaultLocationForBusiness(BIZ_A, db);
     const defLocB = await getDefaultLocationForBusiness(BIZ_B, db);
+    await db.execute(
+      'UPDATE locations SET module_sales_commission = 1 WHERE business_id IN (?, ?)',
+      [BIZ_A, BIZ_B]
+    );
     await db.execute(
       `INSERT INTO settings (business_id, setting_key, setting_value)
        VALUES (?, 'tax_percentage', '0'), (?, 'round_off_enabled', 'false'),

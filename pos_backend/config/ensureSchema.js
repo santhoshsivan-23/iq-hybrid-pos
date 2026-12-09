@@ -2044,23 +2044,11 @@ async function ensureMandatoryBusinessIdSchema() {
         logo_path TEXT NULL,
         status ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active',
         customer_id VARCHAR(255) NULL,
-        expiration_date DATE NULL,
-        renewal_date DATE NULL,
-        renewal_status ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None',
-        module_dine_in TINYINT(1) NOT NULL DEFAULT 0,
-        module_quick_sale TINYINT(1) NOT NULL DEFAULT 1,
-        module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
-        module_printers TINYINT(1) NOT NULL DEFAULT 0,
-        module_barcode TINYINT(1) NOT NULL DEFAULT 0,
-        module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
-        module_stock_management TINYINT(1) NOT NULL DEFAULT 0,
-        module_smart_ordering TINYINT(1) NOT NULL DEFAULT 0,
-        module_sales_commission TINYINT(1) NOT NULL DEFAULT 0,
+        default_location_id INT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_businesses_biz (business_id),
-        INDEX idx_businesses_status (status),
-        INDEX idx_businesses_expiration (expiration_date)
+        INDEX idx_businesses_status (status)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
     `);
 
@@ -2072,7 +2060,7 @@ async function ensureMandatoryBusinessIdSchema() {
       await db.query('ALTER TABLE businesses CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci');
     }
 
-    // Ensure columns on businesses if table already existed
+    // Ensure profile columns on businesses if table already existed
     await ensureColumn('businesses', 'company_name', 'VARCHAR(255) NULL');
     await ensureColumn('businesses', 'owner_name', 'VARCHAR(255) NULL');
     await ensureColumn('businesses', 'email', 'VARCHAR(255) NULL');
@@ -2084,31 +2072,16 @@ async function ensureMandatoryBusinessIdSchema() {
     await ensureColumn('businesses', 'logo_path', 'TEXT NULL');
     await ensureColumn('businesses', 'status', "ENUM('Active', 'Inactive', 'Suspended') NOT NULL DEFAULT 'Active'");
     await ensureColumn('businesses', 'customer_id', 'VARCHAR(255) NULL');
-    await ensureColumn('businesses', 'expiration_date', 'DATE NULL');
-    await ensureColumn('businesses', 'renewal_date', 'DATE NULL');
-    await ensureColumn('businesses', 'renewal_status', "ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None'");
-    await ensureColumn('businesses', 'module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1');
-    await ensureColumn('businesses', 'module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_printers', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('businesses', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn('businesses', 'default_location_id', 'INT NULL');
 
-    // 8. Safely migrate existing business data from users table into businesses base table
+    // 8. Safely migrate existing business profile data from users table into businesses base table
     const hasUserStatusCol = await columnExists('users', 'status');
     const userStatusSelect = hasUserStatusCol ? "COALESCE(u.status, 'Active')" : "'Active'";
     const userStatusUpdate = hasUserStatusCol ? 'status = VALUES(status),\n        ' : '';
     await db.query(`
       INSERT INTO businesses (
         business_id, company_name, owner_name, email, phone, industry,
-        address, addr_line1, addr_line2, logo_path, status, customer_id,
-        expiration_date, renewal_date, renewal_status,
-        module_dine_in, module_quick_sale, module_analytics_dashboard,
-        module_printers, module_barcode, module_email_configuration,
-        module_stock_management, module_smart_ordering, module_sales_commission, created_at
+        address, addr_line1, addr_line2, logo_path, status, customer_id, created_at
       )
       SELECT 
         u.business_id,
@@ -2120,16 +2093,6 @@ async function ensureMandatoryBusinessIdSchema() {
         u.address, u.addr_line1, u.addr_line2, u.logo_path,
         ${userStatusSelect} AS status,
         u.customer_id,
-        u.expiration_date, u.renewal_date, COALESCE(u.renewal_status, 'None') AS renewal_status,
-        COALESCE(u.module_dine_in, 0),
-        1,
-        COALESCE(u.module_analytics_dashboard, 0),
-        COALESCE(u.module_printers, 0),
-        COALESCE(u.module_barcode, 0),
-        COALESCE(u.module_email_configuration, 0),
-        COALESCE(u.module_stock_management, 0),
-        COALESCE(u.module_smart_ordering, 0),
-        COALESCE(u.module_sales_commission, 0),
         u.created_at
       FROM users u
       WHERE (u.role = 'Admin' OR u.company_name IS NOT NULL)
@@ -2145,19 +2108,7 @@ async function ensureMandatoryBusinessIdSchema() {
         addr_line1 = VALUES(addr_line1),
         addr_line2 = VALUES(addr_line2),
         logo_path = VALUES(logo_path),
-        ${userStatusUpdate}customer_id = VALUES(customer_id),
-        expiration_date = VALUES(expiration_date),
-        renewal_date = VALUES(renewal_date),
-        renewal_status = VALUES(renewal_status),
-        module_dine_in = VALUES(module_dine_in),
-        module_quick_sale = 1,
-        module_analytics_dashboard = VALUES(module_analytics_dashboard),
-        module_printers = VALUES(module_printers),
-        module_barcode = VALUES(module_barcode),
-        module_email_configuration = VALUES(module_email_configuration),
-        module_stock_management = VALUES(module_stock_management),
-        module_smart_ordering = VALUES(module_smart_ordering),
-        module_sales_commission = VALUES(module_sales_commission);
+        ${userStatusUpdate}customer_id = VALUES(customer_id);
     `);
     console.log('🛠️  Ensured base table businesses, columns/indexes, and migrated data from users');
   } catch (error) {
@@ -3466,6 +3417,22 @@ async function ensureJunctionOverrideColumns() {
  */
 async function ensureLocationSchema() {
   try {
+    const locLicenseModuleDefs = [
+      ['expiration_date', 'DATE NULL'],
+      ['renewal_date', 'DATE NULL'],
+      ['renewal_status', "ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None'"],
+      ['module_dine_in', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_quick_sale', 'TINYINT(1) NOT NULL DEFAULT 1'],
+      ['module_analytics_dashboard', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_printers', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_barcode', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_email_configuration', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_stock_management', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_smart_ordering', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ];
+    const addedLocLicenseCols = new Map();
+
     // 1. Create `locations` master table
     if (!(await tableExists('locations'))) {
       await db.query(`
@@ -3487,14 +3454,30 @@ async function ensureLocationSchema() {
           is_default    TINYINT(1)   NOT NULL DEFAULT 0,
           default_guard VARCHAR(64)  GENERATED ALWAYS AS (IF(is_default = 1, business_id, NULL)) STORED,
           status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
+          expiration_date DATE NULL,
+          renewal_date    DATE NULL,
+          renewal_status  ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None',
+          module_dine_in             TINYINT(1) NOT NULL DEFAULT 0,
+          module_quick_sale          TINYINT(1) NOT NULL DEFAULT 1,
+          module_analytics_dashboard TINYINT(1) NOT NULL DEFAULT 0,
+          module_printers            TINYINT(1) NOT NULL DEFAULT 0,
+          module_barcode             TINYINT(1) NOT NULL DEFAULT 0,
+          module_email_configuration TINYINT(1) NOT NULL DEFAULT 0,
+          module_stock_management    TINYINT(1) NOT NULL DEFAULT 0,
+          module_smart_ordering      TINYINT(1) NOT NULL DEFAULT 0,
+          module_sales_commission    TINYINT(1) NOT NULL DEFAULT 0,
           created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uq_locations_biz_code (business_id, location_code),
           UNIQUE KEY uq_locations_biz_name (business_id, name),
           UNIQUE KEY uq_locations_single_default (default_guard),
-          KEY idx_locations_biz_status (business_id, status)
+          KEY idx_locations_biz_status (business_id, status),
+          KEY idx_locations_expiration (expiration_date)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
       `);
+      for (const [colName] of locLicenseModuleDefs) {
+        addedLocLicenseCols.set(colName, true);
+      }
       console.log('🛠️  Created table locations');
     } else {
       await ensureColumn('locations', 'addr_line1', 'VARCHAR(255) NULL');
@@ -3505,7 +3488,12 @@ async function ensureLocationSchema() {
       await ensureColumn('locations', 'country', 'VARCHAR(100) NULL');
       await ensureColumn('locations', 'timezone', "VARCHAR(64) NOT NULL DEFAULT 'UTC'");
       await ensureColumn('locations', 'is_default', 'TINYINT(1) NOT NULL DEFAULT 0');
+      for (const [colName, colDef] of locLicenseModuleDefs) {
+        const added = await ensureColumn('locations', colName, colDef);
+        addedLocLicenseCols.set(colName, added);
+      }
       await ensureIndex('locations', 'idx_locations_biz_status', 'business_id, status');
+      await ensureIndex('locations', 'idx_locations_expiration', 'expiration_date');
       // Avoid MariaDB 10.4 InnoDB ER_AUTOINC_READ_FAILED on indexed VIRTUAL columns
       const [dgCols] = await db.execute(
         `SELECT EXTRA
@@ -3526,6 +3514,8 @@ async function ensureLocationSchema() {
         console.log('🛠️  Upgraded locations.default_guard from VIRTUAL to STORED');
       }
     }
+
+    await db.query('UPDATE locations SET module_quick_sale = 1 WHERE module_quick_sale IS NULL OR module_quick_sale <> 1');
 
     if (await tableExists('businesses')) {
       await ensureColumn('businesses', 'default_location_id', 'INT NULL');
@@ -3601,6 +3591,117 @@ async function ensureLocationSchema() {
           'UPDATE businesses SET default_location_id = ? WHERE business_id = ? AND (default_location_id IS NULL OR default_location_id = 0)',
           [defId, bizId]
         );
+      }
+    }
+
+    // 2b. Repeat-safe migration of license & POS module config from `businesses` -> default `locations` row,
+    //     preserving any pre-existing location values, then clean up the 12 moved columns from `businesses`.
+    if (await tableExists('businesses')) {
+      const bizColsPresent = [];
+      for (const [colName] of locLicenseModuleDefs) {
+        if (await columnExists('businesses', colName)) {
+          bizColsPresent.push(colName);
+        }
+      }
+
+      if (bizColsPresent.length > 0) {
+        // Safety net: guarantee every business in `businesses` has at least one location row mapped to default_location_id
+        const [unmappedBiz] = await db.query(
+          `SELECT b.business_id, b.email, b.phone, b.address, b.addr_line1, b.addr_line2, b.status
+             FROM businesses b
+            WHERE b.business_id IS NOT NULL AND TRIM(b.business_id) <> ''
+              AND (
+                b.default_location_id IS NULL
+                OR b.default_location_id = 0
+                OR NOT EXISTS (
+                  SELECT 1 FROM locations l
+                   WHERE l.id = b.default_location_id AND l.business_id = b.business_id
+                )
+              )`
+        );
+        for (const ub of unmappedBiz) {
+          const cleanBiz = String(ub.business_id).trim();
+          if (!cleanBiz) continue;
+          const [candRows] = await db.execute(
+            'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+            [cleanBiz]
+          );
+          let resolvedDefId = candRows[0]?.id || null;
+          if (!resolvedDefId) {
+            const locStatus = String(ub.status || 'Active') === 'Inactive' ? 'Inactive' : 'Active';
+            const [ins] = await db.execute(
+              `INSERT INTO locations
+                 (business_id, location_code, name, email, phone, address, addr_line1, addr_line2, is_default, status, module_quick_sale)
+               VALUES (?, 'MAIN', 'Main Location', ?, ?, ?, ?, ?, 1, ?, 1)`,
+              [cleanBiz, ub.email || null, ub.phone || null, ub.address || null, ub.addr_line1 || null, ub.addr_line2 || null, locStatus]
+            );
+            resolvedDefId = ins.insertId;
+            console.log(`🛠️  Created fallback Main Location (#${resolvedDefId}) during license migration for business ${cleanBiz}`);
+          } else {
+            await db.execute('UPDATE locations SET is_default = 0 WHERE business_id = ? AND id <> ?', [cleanBiz, resolvedDefId]);
+            await db.execute('UPDATE locations SET is_default = 1 WHERE id = ?', [resolvedDefId]);
+          }
+          defaultLocByBiz.set(cleanBiz, resolvedDefId);
+          await db.execute('UPDATE businesses SET default_location_id = ? WHERE business_id = ?', [resolvedDefId, cleanBiz]);
+        }
+
+        // Copy business-level config into each business's default location only (never overwriting existing location values)
+        const setFragments = [];
+        if (bizColsPresent.includes('expiration_date')) {
+          setFragments.push('l.expiration_date = COALESCE(l.expiration_date, b.expiration_date)');
+        }
+        if (bizColsPresent.includes('renewal_date')) {
+          setFragments.push('l.renewal_date = COALESCE(l.renewal_date, b.renewal_date)');
+        }
+        if (bizColsPresent.includes('renewal_status')) {
+          setFragments.push(
+            "l.renewal_status = CASE WHEN l.renewal_status IS NULL OR l.renewal_status = 'None' THEN COALESCE(b.renewal_status, 'None') ELSE l.renewal_status END"
+          );
+        }
+        const moduleBoolCols = [
+          'module_dine_in',
+          'module_analytics_dashboard',
+          'module_printers',
+          'module_barcode',
+          'module_email_configuration',
+          'module_stock_management',
+          'module_smart_ordering',
+          'module_sales_commission',
+        ];
+        for (const mCol of moduleBoolCols) {
+          if (!bizColsPresent.includes(mCol)) continue;
+          if (addedLocLicenseCols.get(mCol)) {
+            setFragments.push(`l.\`${mCol}\` = COALESCE(b.\`${mCol}\`, 0)`);
+          } else {
+            setFragments.push(
+              `l.\`${mCol}\` = CASE WHEN l.\`${mCol}\` = 0 THEN COALESCE(b.\`${mCol}\`, 0) ELSE l.\`${mCol}\` END`
+            );
+          }
+        }
+        setFragments.push('l.module_quick_sale = 1');
+
+        if (setFragments.length > 0) {
+          await db.query(`
+            UPDATE locations l
+            INNER JOIN businesses b
+               ON b.business_id = l.business_id
+              AND l.id = COALESCE(
+                    NULLIF(b.default_location_id, 0),
+                    (SELECT l2.id FROM locations l2 WHERE l2.business_id = b.business_id ORDER BY l2.is_default DESC, l2.id ASC LIMIT 1)
+                  )
+               SET ${setFragments.join(',\n                   ')}
+          `);
+          console.log('🛠️  Migrated license & POS module configurations from businesses -> default locations');
+        }
+
+        // Drop the migrated columns and expiration index from `businesses` (keeping default_location_id intact)
+        await dropIndex('businesses', 'idx_businesses_expiration');
+        for (const colName of bizColsPresent) {
+          await dropColumn('businesses', colName);
+        }
+        console.log('🛠️  Cleaned moved license/module columns from businesses table');
+      } else {
+        await dropIndex('businesses', 'idx_businesses_expiration');
       }
     }
 

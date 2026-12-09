@@ -1,67 +1,121 @@
 /**
- * License checks for the login path.
+ * License checks for login, session validation, and renewal syncing.
  *
- * The license belongs to the *business*, not to whoever is signing in, and the
- * row that carries it is the business's Admin. Every login therefore resolves
- * the Admin row first and judges that date — otherwise a cashier created after
- * the license lapsed would sail through with an empty `expiration_date` of
- * their own while the owner was locked out.
+ * Each location carries its own independent `expiration_date`, `renewal_date`,
+ * and `renewal_status` in the `locations` table. Queries resolve either an
+ * explicit `locationId` (validated against `businessId`) or fall back to the
+ * business's default location (`businesses.default_location_id` / `is_default`).
  */
 const db = require('../config/db');
 const registry = require('./customerRegistry');
 const { toDateString, isExpired, daysRemaining } = require('../utils/license');
 
 /**
- * The Admin row that holds `businessId`'s license.
- *
- * Registration creates exactly one Admin per business and the portal cannot
- * create a second, but `ORDER BY id` pins the answer to the original owner if
- * one is ever added by hand.
+ * Resolves the license-holding `locations` record (joined with `businesses`
+ * and the Admin `users` row) for `(businessId, locationId?)`.
  */
-async function findLicenseHolder(businessId) {
-  if (!businessId) return null;
+async function findLicenseHolder(businessId, locationId = null) {
+  const cleanBiz = String(businessId || '').trim();
+  if (!cleanBiz) return null;
 
-  try {
-    const [bizRows] = await db.execute(
-      `SELECT b.id, b.business_id, b.customer_id, b.company_name, b.owner_name,
-              COALESCE(u.username, b.owner_name) AS username,
-              b.email, b.phone, b.expiration_date, b.renewal_status
-         FROM businesses b
-         LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
-        WHERE b.business_id = ?
+  const parsedLoc =
+    locationId !== null && locationId !== undefined && String(locationId).trim() !== ''
+      ? parseInt(locationId, 10)
+      : null;
+
+  if (parsedLoc && Number.isFinite(parsedLoc) && parsedLoc > 0) {
+    const [locRows] = await db.execute(
+      `SELECT
+          COALESCE(u.id, b.id) AS id,
+          u.id AS admin_user_id,
+          l.business_id,
+          l.id AS location_id,
+          l.name AS location_name,
+          l.location_code,
+          COALESCE(b.customer_id, u.customer_id) AS customer_id,
+          COALESCE(b.company_name, u.company_name) AS company_name,
+          COALESCE(b.owner_name, u.owner_name) AS owner_name,
+          COALESCE(u.username, b.owner_name) AS username,
+          COALESCE(b.email, l.email, u.email) AS email,
+          COALESCE(b.phone, l.phone, u.phone) AS phone,
+          l.expiration_date,
+          l.renewal_date,
+          COALESCE(l.renewal_status, 'None') AS renewal_status
+         FROM locations l
+         LEFT JOIN businesses b ON b.business_id = l.business_id
+         LEFT JOIN users u ON u.business_id = l.business_id AND u.role = 'Admin'
+        WHERE l.business_id = ? AND l.id = ?
+        ORDER BY u.id ASC
         LIMIT 1`,
-      [businessId]
+      [cleanBiz, parsedLoc]
     );
-
-    if (bizRows.length > 0) {
-      return bizRows[0];
+    if (locRows.length > 0) {
+      return locRows[0];
     }
-  } catch (_) {}
+  }
 
-  const [rows] = await db.execute(
-    `SELECT id, business_id, customer_id, company_name, owner_name, username,
-            email, phone, expiration_date, renewal_status
-       FROM users
-      WHERE business_id = ? AND role = 'Admin'
-      ORDER BY id ASC
+  // Fallback to business default location (matching default_location_id or is_default = 1)
+  const [defRows] = await db.execute(
+    `SELECT
+        COALESCE(u.id, b.id) AS id,
+        u.id AS admin_user_id,
+        l.business_id,
+        l.id AS location_id,
+        l.name AS location_name,
+        l.location_code,
+        COALESCE(b.customer_id, u.customer_id) AS customer_id,
+        COALESCE(b.company_name, u.company_name) AS company_name,
+        COALESCE(b.owner_name, u.owner_name) AS owner_name,
+        COALESCE(u.username, b.owner_name) AS username,
+        COALESCE(b.email, l.email, u.email) AS email,
+        COALESCE(b.phone, l.phone, u.phone) AS phone,
+        l.expiration_date,
+        l.renewal_date,
+        COALESCE(l.renewal_status, 'None') AS renewal_status
+       FROM locations l
+       LEFT JOIN businesses b ON b.business_id = l.business_id
+       LEFT JOIN users u ON u.business_id = l.business_id AND u.role = 'Admin'
+      WHERE l.business_id = ?
+      ORDER BY (l.id = b.default_location_id) DESC, l.is_default DESC, CASE WHEN l.status = 'Active' THEN 0 ELSE 1 END, l.id ASC, u.id ASC
       LIMIT 1`,
-    [businessId]
+    [cleanBiz]
   );
 
-  return rows[0] || null;
+  if (defRows.length > 0) {
+    return defRows[0];
+  }
+
+  // Edge fallback if a business has no location row yet (no license restriction configured)
+  const [bizRows] = await db.execute(
+    `SELECT
+        COALESCE(u.id, b.id) AS id,
+        u.id AS admin_user_id,
+        b.business_id,
+        NULL AS location_id,
+        NULL AS location_name,
+        NULL AS location_code,
+        COALESCE(b.customer_id, u.customer_id) AS customer_id,
+        b.company_name,
+        b.owner_name,
+        COALESCE(u.username, b.owner_name) AS username,
+        b.email,
+        b.phone,
+        NULL AS expiration_date,
+        NULL AS renewal_date,
+        'None' AS renewal_status
+       FROM businesses b
+       LEFT JOIN users u ON u.business_id = b.business_id AND u.role = 'Admin'
+      WHERE b.business_id = ?
+      ORDER BY u.id ASC
+      LIMIT 1`,
+    [cleanBiz]
+  );
+
+  return bizRows[0] || null;
 }
 
 /**
- * Pulls an approved renewal down from Firestore into MySQL.
- *
- * Only called when the license has actually expired and the customer has a
- * renewal outstanding — that pairing is what keeps normal logins free of any
- * Firestore traffic. Returns the new expiration date, or null when the admin
- * has not approved yet.
- *
- * A Firestore failure here returns null rather than throwing: the customer is
- * no worse off than before the call, and they see "license expired" instead of
- * a server error.
+ * Pulls an approved renewal down from Firestore into MySQL (`locations`).
  */
 async function syncApprovedRenewal(holder) {
   if (!holder || !holder.customer_id) return null;
@@ -82,29 +136,30 @@ async function syncApprovedRenewal(holder) {
   // An approval with no new date, or one that is still in the past, is not
   // something to write — the customer stays expired and can ask again.
   if (!approved || !newExpiration || isExpired(newExpiration)) {
-    if (record.renewalStatus === registry.RENEWAL.rejected) {
+    if (record.renewalStatus === registry.RENEWAL.rejected && holder.location_id) {
       await db.execute(
-        "UPDATE users SET renewal_status = 'Rejected' WHERE id = ?",
-        [holder.id]
+        "UPDATE locations SET renewal_status = 'Rejected' WHERE id = ? AND business_id = ?",
+        [holder.location_id, holder.business_id]
       );
     }
     return null;
   }
 
-  // Update businesses base table
-  try {
+  if (holder.location_id) {
     await db.execute(
-      "UPDATE businesses SET expiration_date = ?, renewal_status = 'None' WHERE business_id = ?",
+      `UPDATE locations
+          SET expiration_date = ?, renewal_status = 'None'
+        WHERE business_id = ? AND (id = ? OR renewal_status = 'Pending')`,
+      [newExpiration, holder.business_id, holder.location_id]
+    );
+  } else {
+    await db.execute(
+      `UPDATE locations
+          SET expiration_date = ?, renewal_status = 'None'
+        WHERE business_id = ? AND (is_default = 1 OR renewal_status = 'Pending')`,
       [newExpiration, holder.business_id]
     );
-  } catch (_) {}
-
-  // Every user of the business gets the new date so any row read later agrees
-  // with the Admin's.
-  await db.execute(
-    "UPDATE users SET expiration_date = ?, renewal_status = 'None' WHERE business_id = ?",
-    [newExpiration, holder.business_id]
-  );
+  }
 
   // Best-effort: MySQL is now the source of truth for this date, so a failure
   // to tidy Firestore must not fail the login.
@@ -118,16 +173,14 @@ async function syncApprovedRenewal(holder) {
 }
 
 /**
- * Decides whether `businessId` may sign in today, syncing an approved renewal
- * first when one is waiting (Phase 8).
+ * Decides whether `businessId` (and optionally a specific `locationId`) may
+ * sign in today, syncing an approved renewal first when one is waiting.
  */
-async function evaluate(businessId) {
-  const holder = await findLicenseHolder(businessId);
+async function evaluate(businessId, locationId = null) {
+  const holder = await findLicenseHolder(businessId, locationId);
 
-  // No Admin row at all should not be possible, but locking everyone out on a
-  // data oddity is worse than letting them work.
   if (!holder) {
-    return { valid: true, expirationDate: null, renewalStatus: 'None' };
+    return { valid: true, locationId: null, expirationDate: null, renewalStatus: 'None' };
   }
 
   let expiration = toDateString(holder.expiration_date);
@@ -143,6 +196,7 @@ async function evaluate(businessId) {
   return {
     valid: !isExpired(expiration),
     holder,
+    locationId: holder.location_id ? Number(holder.location_id) : null,
     customerId: holder.customer_id,
     expirationDate: expiration,
     daysRemaining: daysRemaining(expiration),

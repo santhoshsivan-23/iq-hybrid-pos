@@ -21,6 +21,9 @@ class LocationModel {
   final int terminalsCount;
   final int tablesCount;
   final int staffCount;
+  final String? expirationDate;
+  final String? renewalDate;
+  final String renewalStatus;
 
   const LocationModel({
     required this.id,
@@ -42,6 +45,9 @@ class LocationModel {
     this.terminalsCount = 0,
     this.tablesCount = 0,
     this.staffCount = 0,
+    this.expirationDate,
+    this.renewalDate,
+    this.renewalStatus = 'None',
   });
 
   bool get isActive => status.toLowerCase() == 'active';
@@ -86,6 +92,9 @@ class LocationModel {
       terminalsCount: _parseInt(json['terminals_count']),
       tablesCount: _parseInt(json['tables_count']),
       staffCount: _parseInt(json['staff_count']),
+      expirationDate: json['expiration_date']?.toString(),
+      renewalDate: json['renewal_date']?.toString(),
+      renewalStatus: json['renewal_status']?.toString() ?? 'None',
     );
   }
 
@@ -109,6 +118,9 @@ class LocationModel {
         'terminals_count': terminalsCount,
         'tables_count': tablesCount,
         'staff_count': staffCount,
+        'expiration_date': expirationDate,
+        'renewal_date': renewalDate,
+        'renewal_status': renewalStatus,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -136,6 +148,9 @@ class LocationModel {
     int? terminalsCount,
     int? tablesCount,
     int? staffCount,
+    String? expirationDate,
+    String? renewalDate,
+    String? renewalStatus,
   }) {
     return LocationModel(
       id: id ?? this.id,
@@ -157,6 +172,9 @@ class LocationModel {
       terminalsCount: terminalsCount ?? this.terminalsCount,
       tablesCount: tablesCount ?? this.tablesCount,
       staffCount: staffCount ?? this.staffCount,
+      expirationDate: expirationDate ?? this.expirationDate,
+      renewalDate: renewalDate ?? this.renewalDate,
+      renewalStatus: renewalStatus ?? this.renewalStatus,
     );
   }
 

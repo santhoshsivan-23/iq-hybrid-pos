@@ -73,6 +73,9 @@ async function resolveUserLocationContext(user) {
         location_code: l.location_code,
         is_default: Boolean(l.is_default),
         status: l.status,
+        expiration_date: toDateString(l.expiration_date),
+        renewal_date: toDateString(l.renewal_date),
+        renewal_status: l.renewal_status || 'None',
       })),
     };
   } catch (_) {
@@ -142,11 +145,12 @@ function signSession(user, locationId = null) {
  * renewal endpoint still must not accept a bare customer id from anyone who can
  * guess one, so the expired login hands back this instead.
  */
-function signRenewalToken(user) {
+function signRenewalToken(user, locationId = null) {
   return jwt.sign(
     {
       id: user.id,
       business_id: user.business_id,
+      location_id: locationId ?? null,
       customer_id: user.customer_id,
       purpose: 'license_renewal',
     },
@@ -325,8 +329,8 @@ async function provisionFromRegistration(record) {
   const [result] = await db.execute(
     `INSERT INTO users
        (business_id, customer_id, company_name, owner_name, username, email,
-        phone, password, industry, role, expiration_date, renewal_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Admin', ?, 'None')`,
+        phone, password, industry, role)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Admin')`,
     [
       businessId,
       record.customerId,
@@ -337,21 +341,19 @@ async function provisionFromRegistration(record) {
       record.phone || null,
       record.passwordHash,
       record.industry || null,
-      expiration,
     ]
   );
 
-  // Also provision into dedicated businesses table
+  // Provision into dedicated businesses table & default location (which holds license & module permissions)
   try {
     await db.execute(
       `INSERT INTO businesses
-         (business_id, customer_id, company_name, owner_name, email, phone, industry, status, expiration_date, renewal_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, 'None')
+         (business_id, customer_id, company_name, owner_name, email, phone, industry, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Active')
        ON DUPLICATE KEY UPDATE
          company_name = VALUES(company_name),
          owner_name = VALUES(owner_name),
-         status = VALUES(status),
-         expiration_date = VALUES(expiration_date)`,
+         status = VALUES(status)`,
       [
         businessId,
         record.customerId,
@@ -360,23 +362,33 @@ async function provisionFromRegistration(record) {
         (record.email || '').toLowerCase(),
         record.phone || null,
         record.industry || null,
-        expiration,
       ]
     );
 
     let defaultLocId = 0;
     try {
       const [existingLoc] = await db.execute(
-        'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+        'SELECT id, expiration_date FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
         [businessId]
       );
       if (existingLoc.length > 0) {
         defaultLocId = existingLoc[0].id;
+        if (!existingLoc[0].expiration_date && expiration) {
+          await db.execute(
+            "UPDATE locations SET expiration_date = ?, renewal_status = 'None' WHERE id = ?",
+            [expiration, defaultLocId]
+          );
+        }
       } else {
         const [locRes] = await db.execute(
-          `INSERT INTO locations (business_id, location_code, name, email, phone, is_default, status)
-           VALUES (?, 'MAIN', 'Main Location', ?, ?, 1, 'Active')`,
-          [businessId, (record.email || '').toLowerCase() || null, record.phone || null]
+          `INSERT INTO locations
+             (business_id, location_code, name, email, phone, is_default, status,
+              expiration_date, renewal_date, renewal_status,
+              module_dine_in, module_quick_sale, module_analytics_dashboard,
+              module_printers, module_barcode, module_email_configuration,
+              module_stock_management, module_smart_ordering, module_sales_commission)
+           VALUES (?, 'MAIN', 'Main Location', ?, ?, 1, 'Active', ?, NULL, 'None', 0, 1, 0, 0, 0, 0, 0, 0, 0)`,
+          [businessId, (record.email || '').toLowerCase() || null, record.phone || null, expiration]
         );
         defaultLocId = locRes.insertId;
       }
@@ -432,6 +444,7 @@ function expiredResponse(res, user, license) {
   // Only the Admin may ask for a renewal, so only the Admin is handed the token
   // that lets them. Staff see the same wall with no button.
   const isAdmin = user.role === 'Admin';
+  const locId = license.locationId || license.holder?.location_id || null;
 
   return res.status(403).json({
     success: false,
@@ -441,24 +454,21 @@ function expiredResponse(res, user, license) {
     can_renew: isAdmin,
     renewal_status: license.renewalStatus,
     customer_id: license.customerId || user.customer_id || null,
+    location_id: locId,
+    location_name: license.holder?.location_name || null,
     expiration_date: license.expirationDate,
     business_name: (license.holder && license.holder.company_name) || null,
     role: user.role,
     renewal_token: isAdmin
-      ? signRenewalToken({ ...user, customer_id: license.customerId })
+      ? signRenewalToken({ ...user, customer_id: license.customerId }, locId)
       : undefined,
   });
 }
 
 /**
  * Finishes a login for an account that already exists in MySQL.
- *
- * Reached both by the ordinary lookup and by an approved registration that turns
- * out to have been provisioned already, so the password is always judged against
- * the MySQL hash — the customer may have changed it since the registration
- * document was written, and that document is never updated when they do.
  */
-async function loginExistingUser(res, user, password) {
+async function loginExistingUser(res, user, password, requestedLocationId = null) {
   const passwordMatch = await bcrypt.compare(password, user.password);
   if (!passwordMatch) {
     return res.status(401).json({
@@ -476,9 +486,17 @@ async function loginExistingUser(res, user, password) {
     });
   }
 
-  // Phases 5 and 8. The business's Admin row carries the license, so a cashier
-  // is judged by the owner's date, not their own.
-  const license = await licenseService.evaluate(user.business_id);
+  const parsedRequestedLoc = requestedLocationId ? parseInt(requestedLocationId, 10) : null;
+  if (
+    parsedRequestedLoc &&
+    Number.isFinite(parsedRequestedLoc) &&
+    locCtx.allowed_locations.some((l) => Number(l.id) === parsedRequestedLoc)
+  ) {
+    locCtx.location_id = parsedRequestedLoc;
+  }
+
+  // Evaluate license for the active / default location of this login.
+  const license = await licenseService.evaluate(user.business_id, locCtx.location_id);
   if (!license.valid) return expiredResponse(res, user, license);
 
   // Check tenant status from businesses table
@@ -528,6 +546,8 @@ async function loginExistingUser(res, user, password) {
 async function login(req, res) {
   try {
     const { email_or_username, password } = req.body;
+    const requestedLocationId =
+      req.body?.location_id ?? req.body?.locationId ?? req.headers?.['x-location-id'] ?? null;
     const identifier = email_or_username.trim();
 
     // ── Rule 1: MySQL first, always ──
@@ -538,7 +558,7 @@ async function login(req, res) {
 
     // ── Case A: the user exists. Firestore is not touched, whatever happens. ──
     if (rows.length > 0) {
-      return loginExistingUser(res, rows[0], password);
+      return loginExistingUser(res, rows[0], password, requestedLocationId);
     }
 
     // ── Case B: no such user. Only now does Firestore get a look. ──
@@ -588,7 +608,7 @@ async function login(req, res) {
     );
 
     if (provisioned.length > 0) {
-      return loginExistingUser(res, provisioned[0], password);
+      return loginExistingUser(res, provisioned[0], password, requestedLocationId);
     }
 
     // Accepted. The password still has to be right before an account is made —
@@ -626,10 +646,9 @@ async function login(req, res) {
       throw error;
     }
 
-    const license = await licenseService.evaluate(user.business_id);
-    if (!license.valid) return expiredResponse(res, user, license);
-
     const locCtx = await resolveUserLocationContext(user);
+    const license = await licenseService.evaluate(user.business_id, locCtx.location_id);
+    if (!license.valid) return expiredResponse(res, user, license);
   if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
     const [ulCount] = await db.execute(
       'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
@@ -701,12 +720,23 @@ async function renewLicense(req, res) {
       });
     }
 
-    const holder = await licenseService.findLicenseHolder(payload.business_id);
-    if (!holder || holder.id !== payload.id) {
-      return res.status(403).json({
-        success: false,
-        message: 'Only the Admin account can request a license renewal.',
-      });
+    const targetLocationId = payload.location_id || req.body?.location_id || null;
+    const holder = await licenseService.findLicenseHolder(payload.business_id, targetLocationId);
+    const matchesAdminUser =
+      holder &&
+      ((holder.admin_user_id != null && Number(holder.admin_user_id) === Number(payload.id)) ||
+        Number(holder.id) === Number(payload.id));
+    if (!matchesAdminUser) {
+      const [uCheck] = await db.execute(
+        "SELECT id FROM users WHERE id = ? AND business_id = ? AND role = 'Admin' LIMIT 1",
+        [payload.id, payload.business_id]
+      );
+      if (!holder || uCheck.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Only the Admin account can request a license renewal.',
+        });
+      }
     }
 
     if (!holder.customer_id) {
@@ -723,6 +753,7 @@ async function renewLicense(req, res) {
         success: true,
         already_requested: true,
         customer_id: holder.customer_id,
+        location_id: holder.location_id || null,
         message:
           'A renewal request has already been sent. Please wait for admin approval.',
       });
@@ -741,14 +772,22 @@ async function renewLicense(req, res) {
       return firestoreFailure(res, error, 'renewal request');
     }
 
-    await db.execute(
-      "UPDATE users SET renewal_status = 'Pending' WHERE business_id = ?",
-      [holder.business_id]
-    );
+    if (holder.location_id) {
+      await db.execute(
+        "UPDATE locations SET renewal_status = 'Pending' WHERE id = ? AND business_id = ?",
+        [holder.location_id, holder.business_id]
+      );
+    } else {
+      await db.execute(
+        "UPDATE locations SET renewal_status = 'Pending' WHERE business_id = ? AND is_default = 1",
+        [holder.business_id]
+      );
+    }
 
     return res.status(200).json({
       success: true,
       customer_id: holder.customer_id,
+      location_id: holder.location_id || null,
       message:
         'Renewal request sent successfully. Please wait for admin approval.',
     });
@@ -912,7 +951,23 @@ async function validateSession(req, res) {
       });
     }
 
-    const license = await licenseService.evaluate(user.business_id);
+    const rawRequestedLoc =
+      req.body?.location_id ??
+      req.body?.locationId ??
+      req.query?.location_id ??
+      req.headers?.['x-location-id'] ??
+      payload.location_id ??
+      null;
+    const requestedLocId = rawRequestedLoc ? parseInt(rawRequestedLoc, 10) : null;
+    if (
+      requestedLocId &&
+      Number.isFinite(requestedLocId) &&
+      locCtx.allowed_locations.some((l) => Number(l.id) === requestedLocId)
+    ) {
+      locCtx.location_id = requestedLocId;
+    }
+
+    const license = await licenseService.evaluate(user.business_id, locCtx.location_id);
     if (!license.valid) return expiredResponse(res, user, license);
 
     let businessCompanyName = user.company_name;

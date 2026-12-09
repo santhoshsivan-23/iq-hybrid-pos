@@ -61,12 +61,13 @@ async function runTests() {
   }
 
   try {
-    // 0. Ensure schema
+    // Ensure schema
+    const { ensureMandatoryBusinessIdSchema, ensureLocationSchema } = require('../config/ensureSchema');
     await ensureBusinessModulesSchema();
+    await ensureMandatoryBusinessIdSchema();
+    await ensureLocationSchema();
 
-    // Setup Test Businesses in MySQL
-    // Business 1: '001' (Owner: testadmin001)
-    // Business 2: '002' (Owner: testadmin002)
+    // Setup Test Businesses & Locations in MySQL
     const [existing1] = await db.execute('SELECT id, business_id FROM users WHERE business_id = "001" LIMIT 1');
     let biz1Id;
     if (existing1.length === 0) {
@@ -91,11 +92,18 @@ async function runTests() {
       biz2Id = existing2[0].id;
     }
 
-    // Configure Super Admin permissions:
-    // Business 1 ('001'):
-    // Super Admin permits: Dine-In (1), Quick Sale (1), Analytics (1), Printers (0), Barcode (1), Email (0), Stock (0)
     await db.execute(
-      `UPDATE users
+      `INSERT IGNORE INTO businesses (business_id, company_name, owner_name, email, status)
+       VALUES ("001", "Taste of Italy", "admin001", "admin001@example.com", "Active"),
+              ("002", "Burger Barn", "admin002", "admin002@example.com", "Active")`
+    );
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const loc001 = await getDefaultLocationForBusiness('001', db);
+    const loc002 = await getDefaultLocationForBusiness('002', db);
+
+    // Configure Super Admin permissions on default locations:
+    await db.execute(
+      `UPDATE locations
        SET module_dine_in = 1,
            module_quick_sale = 1,
            module_analytics_dashboard = 1,
@@ -103,13 +111,12 @@ async function runTests() {
            module_barcode = 1,
            module_email_configuration = 0,
            module_stock_management = 0
-       WHERE business_id = "001"`
+       WHERE business_id = "001" AND id = ?`,
+      [loc001.id]
     );
 
-    // Business 2 ('002'):
-    // Super Admin permits: Dine-In (0), Quick Sale (1), Analytics (0), Printers (1), Barcode (0), Email (1), Stock (1)
     await db.execute(
-      `UPDATE users
+      `UPDATE locations
        SET module_dine_in = 0,
            module_quick_sale = 1,
            module_analytics_dashboard = 0,
@@ -117,7 +124,8 @@ async function runTests() {
            module_barcode = 0,
            module_email_configuration = 1,
            module_stock_management = 1
-       WHERE business_id = "002"`
+       WHERE business_id = "002" AND id = ?`,
+      [loc002.id]
     );
 
     // Clear pos_modules for test repeatability

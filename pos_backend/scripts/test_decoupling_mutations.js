@@ -22,11 +22,12 @@ const createMockRes = () => ({
 async function runMutationTests() {
   console.log('--- TESTING WRITE MUTATIONS (USERS & BUSINESSES) ---');
 
-  // 1. Super Admin Module Update on Business 988
-  console.log('\n[TEST 1] Testing superAdminController.updateBusinessModules...');
+  // Verify default location row was updated directly (no module columns remain on `businesses`)
+  const targetBiz = (await db.query('SELECT business_id FROM businesses ORDER BY id ASC LIMIT 1'))[0][0]?.business_id || '686';
+  console.log(`\n[TEST 1] Testing superAdminController.updateBusinessModules for business ${targetBiz}...`);
   const resModUpdate = createMockRes();
   await superAdminController.updateBusinessModules({
-    params: { id: '988' },
+    params: { id: targetBiz },
     body: {
       module_dine_in: true,
       module_quick_sale: true,
@@ -36,22 +37,26 @@ async function runMutationTests() {
       module_email_configuration: true,
       module_stock_management: true,
       module_smart_ordering: true,
+      module_sales_commission: true,
     },
   }, resModUpdate);
   console.log('updateBusinessModules response:', resModUpdate.jsonData?.message);
   if (!resModUpdate.jsonData?.success) throw new Error('FAIL: updateBusinessModules');
 
-  // Verify businesses table was updated directly
-  const [bRows] = await db.query('SELECT module_smart_ordering FROM businesses WHERE business_id = "988"');
-  if (bRows[0]?.module_smart_ordering !== 1) throw new Error('FAIL: businesses table not updated with module_smart_ordering');
-  console.log('PASSED: businesses table updated by Super Admin.');
+  const [locRows] = await db.query(
+    'SELECT module_smart_ordering FROM locations WHERE id = ?',
+    [resModUpdate.jsonData.location_id]
+  );
+  if (locRows[0]?.module_smart_ordering !== 1) throw new Error('FAIL: locations table not updated with module_smart_ordering');
+  console.log('PASSED: locations table updated by Super Admin.');
 
   // 2. Customer Admin Module Update on pos_modules
   console.log('\n[TEST 2] Testing accountController.updateBusinessModules...');
   const resCustMod = createMockRes();
   await accountController.updateBusinessModules({
-    user: { business_id: '988' },
+    user: { business_id: targetBiz },
     body: {
+      location_id: resModUpdate.jsonData.location_id,
       module_dine_in: true,
       module_quick_sale: true,
       module_analytics_dashboard: true,
@@ -60,17 +65,18 @@ async function runMutationTests() {
       module_email_configuration: true,
       module_stock_management: true,
       module_smart_ordering: true,
+      module_sales_commission: true,
     },
   }, resCustMod);
   console.log('updateBusinessModules response:', resCustMod.jsonData?.message);
   if (!resCustMod.jsonData?.success) throw new Error('FAIL: Customer updateBusinessModules');
-  console.log('PASSED: Customer Admin modules saved to pos_modules and gated by businesses table.');
+  console.log('PASSED: Customer Admin modules saved to pos_modules and gated by locations table.');
 
   // 3. Super Admin Renewal Update
   console.log('\n[TEST 3] Testing superAdminController.updateBusinessRenewal...');
   const resRenewal = createMockRes();
   await superAdminController.updateBusinessRenewal({
-    params: { id: '988' },
+    params: { id: targetBiz, locationId: String(resModUpdate.jsonData.location_id) },
     body: {
       expiration_date: '2028-12-31',
       renewal_date: '2028-12-31',
@@ -79,19 +85,19 @@ async function runMutationTests() {
   console.log('updateBusinessRenewal response:', resRenewal.jsonData);
   if (!resRenewal.jsonData?.success) throw new Error('FAIL: updateBusinessRenewal');
 
-  // Verify businesses table expiration_date
-  const [bExp] = await db.query('SELECT expiration_date FROM businesses WHERE business_id = "988"');
-  const expStr = toDateString(bExp[0]?.expiration_date);
-  console.log(`businesses.expiration_date in DB: ${expStr}`);
-  if (expStr !== '2028-12-31') throw new Error(`FAIL: businesses table expiration_date was not updated, got ${expStr}`);
-  console.log('PASSED: businesses table expiration_date updated.');
+  const [lExp] = await db.query('SELECT expiration_date FROM locations WHERE id = ?', [resModUpdate.jsonData.location_id]);
+  const expStr = toDateString(lExp[0]?.expiration_date);
+  console.log(`locations.expiration_date in DB: ${expStr}`);
+  if (expStr !== '2028-12-31') throw new Error(`FAIL: locations table expiration_date was not updated, got ${expStr}`);
+  console.log('PASSED: locations table expiration_date updated.');
 
-  // Reset expiration date back to 2027-12-30
+  // Reset expiration date back
   await superAdminController.updateBusinessRenewal({
-    params: { id: '988' },
+    params: { id: targetBiz, locationId: String(resModUpdate.jsonData.location_id) },
     body: {
-      expiration_date: '2027-12-30',
-      renewal_date: '2027-12-30',
+      expiration_date: '2027-12-08',
+      renewal_date: null,
+      renewal_status: 'None',
     },
   }, createMockRes());
 

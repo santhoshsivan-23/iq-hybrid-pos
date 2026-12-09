@@ -211,12 +211,17 @@ async function run() {
     // Seed isolated test businesses & admin users
     await db.execute(
       `INSERT INTO businesses (
-         business_id, company_name, owner_name, email, status,
-         module_dine_in, module_quick_sale, module_analytics_dashboard, module_printers,
-         module_barcode, module_stock_management, module_smart_ordering, module_sales_commission
+         business_id, company_name, owner_name, email, status
        ) VALUES
-         (?, 'Phase1 Bistro L91', 'Owner L91', 'l91@example.com', 'Active', 1, 1, 1, 1, 1, 1, 1, 1),
-         (?, 'Phase1 Bistro L92', 'Owner L92', 'l92@example.com', 'Active', 1, 1, 1, 1, 1, 1, 1, 1)`,
+         (?, 'Phase1 Bistro L91', 'Owner L91', 'l91@example.com', 'Active'),
+         (?, 'Phase1 Bistro L92', 'Owner L92', 'l92@example.com', 'Active')`,
+      [BIZ_A, BIZ_B]
+    );
+    await db.execute(
+      `UPDATE locations
+          SET module_dine_in = 1, module_quick_sale = 1, module_analytics_dashboard = 1, module_printers = 1,
+              module_barcode = 1, module_stock_management = 1, module_smart_ordering = 1, module_sales_commission = 1
+        WHERE business_id IN (?, ?)`,
       [BIZ_A, BIZ_B]
     );
     await db.execute(

@@ -98,16 +98,22 @@ export default function BusinessDetailsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [business, setBusiness] = useState(null);
+  const [locations, setLocations] = useState([]);
+  const [selectedLocationId, setSelectedLocationId] = useState('');
   const [expirationDate, setExpirationDate] = useState(null);
   const [superPermissions, setSuperPermissions] = useState({});
   const [selections, setSelections] = useState({});
 
-  const loadDetails = async () => {
+  const loadDetails = async (locIdOverride = selectedLocationId) => {
     setLoading(true);
     setError('');
     try {
-      const res = await AdminApi.get('/api/account/modules');
+      const locQuery = locIdOverride ? `?location_id=${encodeURIComponent(locIdOverride)}` : '';
+      const res = await AdminApi.get(`/api/account/modules${locQuery}`);
       setBusiness(res.business || null);
+      if (res.location_id && !locIdOverride) {
+        setSelectedLocationId(String(res.location_id));
+      }
       setExpirationDate(res.expiration_date || res.business?.expiration_date || null);
       setSuperPermissions(res.super_admin_permissions || {});
       setSelections(res.customer_selections || {});
@@ -120,9 +126,28 @@ export default function BusinessDetailsPage() {
   };
 
   useEffect(() => {
-    loadDetails();
+    let active = true;
+    AdminApi.get('/api/locations')
+      .then((res) => {
+        if (!active || !Array.isArray(res?.locations)) return;
+        setLocations(res.locations);
+        const def = res.locations.find((l) => l.is_default) || res.locations[0];
+        if (def) {
+          setSelectedLocationId((prev) => prev || String(def.id));
+        }
+      })
+      .catch(() => {});
+    loadDetails('');
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleLocationChange = (nextLocId) => {
+    setSelectedLocationId(nextLocId);
+    loadDetails(nextLocId);
+  };
 
   const handleToggle = (key, checked) => {
     setSelections((prev) => ({ ...prev, [key]: checked }));
@@ -130,7 +155,9 @@ export default function BusinessDetailsPage() {
 
   const handleSave = async () => {
     setSaving(true);
-    const payload = {};
+    const payload = {
+      ...(selectedLocationId ? { location_id: Number(selectedLocationId) } : {}),
+    };
     MODULE_DEFINITIONS.forEach((mod) => {
       if (mod.locked) {
         payload[mod.key] = true;
@@ -164,9 +191,35 @@ export default function BusinessDetailsPage() {
           </div>
           <div>
             <h1>Business Details</h1>
-            <p>View business profile information and configure active POS modules.</p>
+            <p>View business profile information and configure active POS modules per location.</p>
           </div>
         </div>
+        {locations.length > 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <label htmlFor="bd-location-select" style={{ fontSize: 13, fontWeight: 600, color: '#475569' }}>
+              Location:
+            </label>
+            <select
+              id="bd-location-select"
+              value={selectedLocationId}
+              onChange={(e) => handleLocationChange(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: '1px solid #cbd5e1',
+                background: '#ffffff',
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              {locations.map((loc) => (
+                <option key={loc.id} value={String(loc.id)}>
+                  {loc.name} {loc.is_default ? '(Default)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
       </header>
 
       {/* BUSINESS INFORMATION */}
