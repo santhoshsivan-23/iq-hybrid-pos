@@ -332,6 +332,14 @@ exports.updateModifier = async (req, res) => {
           productIds: affectedProductIds,
           parentComboIds,
         });
+        emitToBusiness(businessId, 'modifier.updated', {
+          business_id: businessId,
+          location_id: assignedLocIds[0],
+          location_ids: assignedLocIds,
+          modifier_id: id,
+          modifier: updated,
+          affected_set_ids: affectedSetIds,
+        });
       }
       return res.json({
         success: true,
@@ -604,12 +612,18 @@ exports.deleteModifier = async (req, res) => {
       parentComboIds,
     });
 
-    emitToBusiness(businessId, 'modifier.deleted', {
-      business_id: businessId,
-      ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
-      modifier_id: id,
-      affected_set_ids: affectedSetIds,
-    });
+    const delModLocIds = oldLocIds.length > 0 ? oldLocIds : (req.locationId ? [Number(req.locationId)] : []);
+    if (delModLocIds.length > 0) {
+      emitToBusiness(businessId, 'modifier.deleted', {
+        business_id: businessId,
+        location_id: delModLocIds[0],
+        location_ids: delModLocIds,
+        modifier_id: id,
+        affected_set_ids: affectedSetIds,
+      });
+    } else {
+      console.warn(`[Modifiers] Skipping modifier.deleted emit for modifier ${id}: no valid location_ids.`);
+    }
 
     return res.json({
       success: true,
@@ -937,6 +951,14 @@ exports.updateModifierSet = async (req, res) => {
           modifierSets: [{ id, changeType: 'created' }],
           productIds: prodIds,
           parentComboIds,
+        });
+        emitToBusiness(businessId, 'modifier_set.updated', {
+          business_id: businessId,
+          location_id: assignedLocIds[0],
+          location_ids: assignedLocIds,
+          modifier_set_id: id,
+          modifier_set: updated,
+          affected_product_ids: prodIds,
         });
       }
       return res.json({
@@ -1319,12 +1341,18 @@ exports.deleteModifierSet = async (req, res) => {
       parentComboIds,
     });
 
-    emitToBusiness(businessId, 'modifier_set.deleted', {
-      business_id: businessId,
-      ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
-      modifier_set_id: id,
-      affected_product_ids: previouslyLinkedProductIds,
-    });
+    const delSetLocIds = oldLocIds.length > 0 ? oldLocIds : (req.locationId ? [Number(req.locationId)] : []);
+    if (delSetLocIds.length > 0) {
+      emitToBusiness(businessId, 'modifier_set.deleted', {
+        business_id: businessId,
+        location_id: delSetLocIds[0],
+        location_ids: delSetLocIds,
+        modifier_set_id: id,
+        affected_product_ids: previouslyLinkedProductIds,
+      });
+    } else {
+      console.warn(`[Modifiers] Skipping modifier_set.deleted emit for set ${id}: no valid location_ids.`);
+    }
 
     return res.json({
       success: true,

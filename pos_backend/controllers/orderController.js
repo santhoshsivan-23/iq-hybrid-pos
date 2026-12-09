@@ -3184,7 +3184,7 @@ async function deleteOrderById(req, res) {
     await conn.execute('DELETE FROM order_kitchen_items WHERE order_id = ?', [orderId]);
     await conn.execute('DELETE FROM kitchen_print_batches WHERE order_id = ?', [orderId]);
     const [ktRows] = await conn.execute(
-      'SELECT id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
+      'SELECT id, location_id, kitchen_ticket_status FROM kitchen_tickets WHERE order_id = ?',
       [orderId]
     );
     await conn.execute('DELETE FROM kitchen_tickets WHERE order_id = ?', [orderId]);
@@ -3203,6 +3203,14 @@ async function deleteOrderById(req, res) {
       await conn.execute('DELETE FROM transactions WHERE id = ?', [orderId]);
     }
 
+    let resolvedDeleteLocId = order.location_id || req.locationId || null;
+    if (!resolvedDeleteLocId && order.table_id) {
+      try {
+        const [tblLocRows] = await conn.execute('SELECT location_id FROM tables WHERE id = ? LIMIT 1', [order.table_id]);
+        if (tblLocRows[0]?.location_id) resolvedDeleteLocId = tblLocRows[0].location_id;
+      } catch (_) {}
+    }
+
     // 8. If DineIn table order, release table status to Available if no other active orders exist
     let releasedTableOnDelete = false;
     if (order.table_id) {
@@ -3213,14 +3221,16 @@ async function deleteOrderById(req, res) {
       if (activeCheck[0].active_cnt === 0) {
         releasedTableOnDelete = true;
         await conn.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [order.table_id]);
-        try {
-          emitToBusiness(actualBusinessId, 'table.updated', {
-            business_id: actualBusinessId,
-            location_id: order.location_id || null,
-            table_id: order.table_id,
-            status: 'Available',
-          });
-        } catch (_) { }
+        if (resolvedDeleteLocId) {
+          try {
+            emitToBusiness(actualBusinessId, 'table.updated', {
+              business_id: actualBusinessId,
+              location_id: resolvedDeleteLocId,
+              table_id: order.table_id,
+              status: 'Available',
+            });
+          } catch (_) { }
+        }
       }
     }
 
@@ -3241,20 +3251,23 @@ async function deleteOrderById(req, res) {
     // Broadcast kitchen ticket closed event so KDS / ODS immediately remove the card
     try {
       for (const kt of ktRows) {
+        const ktLocId = kt.location_id || resolvedDeleteLocId;
         const closedPayload = {
           ticket_id: kt.id,
           order_id: orderId,
           order_number: order.order_number,
           order_type: order.order_type,
           business_id: actualBusinessId,
-          location_id: order.location_id || null,
+          location_id: ktLocId,
           table_id: order.table_id,
           table_name: order.table_name,
           customer_name: order.customer_name,
           kitchen_ticket_status: 'Closed',
           is_voided: true,
         };
-        emitToBusiness(actualBusinessId, 'kitchen_ticket_closed', closedPayload);
+        if (ktLocId) {
+          emitToBusiness(actualBusinessId, 'kitchen_ticket_closed', closedPayload);
+        }
         if (order.table_id) {
           emitToTable(order.table_id, 'kitchen_ticket_closed', closedPayload, actualBusinessId);
         }
@@ -3262,20 +3275,24 @@ async function deleteOrderById(req, res) {
     } catch (_) { }
 
     // Broadcast delete event via sockets if available
-    try {
-      emitToBusiness(actualBusinessId, 'order:deleted', {
-        business_id: actualBusinessId,
-        location_id: order.location_id || null,
-        orderId,
-        orderNumber: order.order_number,
-      });
-      emitToBusiness(actualBusinessId, 'order:changed', {
-        business_id: actualBusinessId,
-        location_id: order.location_id || null,
-        action: 'delete',
-        orderId,
-      });
-    } catch (_) { }
+    if (resolvedDeleteLocId) {
+      try {
+        emitToBusiness(actualBusinessId, 'order:deleted', {
+          business_id: actualBusinessId,
+          location_id: resolvedDeleteLocId,
+          orderId,
+          orderNumber: order.order_number,
+        });
+        emitToBusiness(actualBusinessId, 'order:changed', {
+          business_id: actualBusinessId,
+          location_id: resolvedDeleteLocId,
+          action: 'delete',
+          orderId,
+        });
+      } catch (_) { }
+    } else {
+      console.warn(`[Orders] Skipping delete socket emits for order ${orderId}: missing location_id.`);
+    }
 
     return res.status(200).json({
       success: true,

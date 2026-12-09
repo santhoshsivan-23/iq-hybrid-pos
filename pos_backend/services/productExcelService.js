@@ -1225,6 +1225,17 @@ async function importValidatedExcelRows({
   if (runtimeCreatedEntries.length > 0) {
     try {
       const runtimeCreatedIds = runtimeCreatedEntries.map((e) => e.id);
+      const runtimeLocationMap = new Map();
+      const affectedImportLocSet = new Set();
+      for (const entry of runtimeCreatedEntries) {
+        const cleanIds = Array.isArray(entry.locationIds)
+          ? [...new Set(entry.locationIds.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0))]
+          : [];
+        runtimeLocationMap.set(Number(entry.id), cleanIds);
+        for (const lid of cleanIds) affectedImportLocSet.add(lid);
+      }
+      const affectedImportLocationIds = [...affectedImportLocSet];
+
       const syncEntities = runtimeCreatedEntries.map((e) => ({
         entityType: 'product',
         entityId: e.id,
@@ -1250,22 +1261,33 @@ async function importValidatedExcelRows({
           [...ovJoin.params, ...runtimeCreatedIds]
         );
         for (const row of newProds) {
+          const rowLocIds = runtimeLocationMap.get(Number(row.id)) || [];
+          if (rowLocIds.length === 0) {
+            console.warn(`[ProductExcelImport] Skipping product.created emit for product ${row.id}: no valid location_ids.`);
+            continue;
+          }
           emitToBusiness(effectiveBizId, 'product.created', {
             ...row,
             ...formatProductServingSchedule(row),
             business_id: effectiveBizId,
+            location_id: rowLocIds[0],
+            location_ids: rowLocIds,
             price: parseFloat(row.price) || 0,
             track_stock: Boolean(row.track_stock),
             label_printer_enabled: Boolean(row.label_printer_enabled),
             ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           });
         }
-      } else {
+      } else if (affectedImportLocationIds.length > 0) {
         emitToBusiness(effectiveBizId, 'products.bulk_imported', {
           business_id: effectiveBizId,
+          location_id: affectedImportLocationIds[0],
+          location_ids: affectedImportLocationIds,
           imported_count: runtimeCreatedIds.length,
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });
+      } else {
+        console.warn('[ProductExcelImport] Skipping products.bulk_imported emit: no affected locations found.');
       }
     } catch (syncErr) {
       console.error('[ProductExcelImport] sync/socket notification notice:', syncErr.message);

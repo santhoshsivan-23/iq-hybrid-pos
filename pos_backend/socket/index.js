@@ -605,31 +605,119 @@ function prepareScopedPayload(payload, targetBizId, event) {
   return { ok: true, payload };
 }
 
-function emitToLocation(businessId, locationId, event, payload) {
+/**
+ * Explicitly allowlisted business-wide events that intentionally target every
+ * authorized terminal across all locations of a business (`business:<businessId>`).
+ * Location-specific operational and catalog events must NEVER be placed here.
+ */
+const BUSINESS_WIDE_EVENTS = new Set([
+  'business.updated',
+  'business_modules.updated',
+  'license.updated',
+  'settings.updated',
+  'user.updated',
+  'location.created',
+  'location.updated',
+  'location.deleted',
+]);
+
+function isBusinessWideEvent(event) {
+  return BUSINESS_WIDE_EVENTS.has(String(event || '').trim());
+}
+
+function parseValidLocationId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const n = Number(str);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function extractValidLocationIds(rawList) {
+  if (!Array.isArray(rawList)) return { supplied: false, rawCount: 0, ids: [] };
+  const ids = rawList
+    .map(parseValidLocationId)
+    .filter((n) => n !== null);
+  return {
+    supplied: true,
+    rawCount: rawList.length,
+    ids: [...new Set(ids)],
+  };
+}
+
+/**
+ * Emit a genuinely business-wide event to all authenticated terminals of a
+ * business (`business:<businessId>`). Refuses location-scoped event names.
+ */
+function emitToBusinessWide(businessId, event, payload) {
   if (!io) return false;
   const biz = normalizeId(businessId);
-  const loc = parseInt(locationId, 10);
-  if (!biz || !Number.isFinite(loc) || loc <= 0) {
-    return emitToBusiness(businessId, event, payload);
+  if (!biz) {
+    console.warn(`⛔ [Socket] Refusing business-wide emit '${event}' without valid business_id.`);
+    return false;
+  }
+  if (!isBusinessWideEvent(event)) {
+    console.warn(
+      `⛔ [Socket] Refusing emitToBusinessWide for non-business-wide event '${event}'.`
+    );
+    return false;
   }
 
   const scoped = prepareScopedPayload(payload, biz, event);
   if (!scoped.ok) return false;
 
   const finalPayload =
-    scoped.payload && typeof scoped.payload === 'object' && !Array.isArray(scoped.payload) && !scoped.payload.location_id
-      ? { ...scoped.payload, location_id: loc }
+    scoped.payload && typeof scoped.payload === 'object' && !Array.isArray(scoped.payload)
+      ? { ...scoped.payload, event_scope: 'business' }
       : scoped.payload;
+
+  io.to(businessRoom(biz)).emit(event, finalPayload);
+  return true;
+}
+
+function emitToLocation(businessId, locationId, event, payload) {
+  if (!io) return false;
+  const biz = normalizeId(businessId);
+  const loc = parseValidLocationId(locationId);
+  if (!biz || !loc) {
+    console.warn(
+      `⛔ [Socket] Refusing emitToLocation('${event}') without valid business_id ('${businessId}') and location_id ('${locationId}').`
+    );
+    return false;
+  }
+
+  const scoped = prepareScopedPayload(payload, biz, event);
+  if (!scoped.ok) return false;
+
+  const p = scoped.payload;
+  if (p && typeof p === 'object' && !Array.isArray(p)) {
+    const rawPayloadLoc = p.location_id ?? p.locationId;
+    if (rawPayloadLoc !== undefined && rawPayloadLoc !== null && String(rawPayloadLoc).trim() !== '') {
+      const parsedPayloadLoc = parseValidLocationId(rawPayloadLoc);
+      if (!parsedPayloadLoc || parsedPayloadLoc !== loc) {
+        console.error(
+          `⛔ [Socket] Refusing location mismatch on '${event}': target=${loc} payload=${rawPayloadLoc}`
+        );
+        return false;
+      }
+    }
+  }
+
+  const finalPayload =
+    p && typeof p === 'object' && !Array.isArray(p) && !p.location_id
+      ? { ...p, location_id: loc }
+      : p;
 
   io.to(locationRoom(biz, loc)).emit(event, finalPayload);
   return true;
 }
 
 /**
- * Broadcast to one business's isolated staff room (or strictly to specific
- * location room(s) when `payload.location_id` / `payload.location_ids` is present).
- * Never broadcasts globally: missing/empty businessId or mismatched payload
- * business_id is rejected and returns false.
+ * Route an event for a single business:
+ * - Explicitly allowlisted business-wide events route to `business:<businessId>`.
+ * - Location-specific events route strictly to `location:<businessId>:<locationId>`
+ *   based on `payload.location_ids` or `payload.location_id`.
+ * - Missing/invalid location info NEVER falls back to `business:<businessId>`.
  */
 function emitToBusiness(businessId, event, payload) {
   if (!io) return false;
@@ -642,29 +730,41 @@ function emitToBusiness(businessId, event, payload) {
   const scoped = prepareScopedPayload(payload, biz, event);
   if (!scoped.ok) return false;
 
+  if (isBusinessWideEvent(event)) {
+    return emitToBusinessWide(biz, event, scoped.payload);
+  }
+
   const p = scoped.payload;
   if (p && typeof p === 'object' && !Array.isArray(p)) {
-    const rawIds = Array.isArray(p.location_ids)
-      ? p.location_ids.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0)
-      : [];
-    const uniqueIds = [...new Set(rawIds)];
-    if (uniqueIds.length > 0) {
+    const rawList = p.location_ids !== undefined ? p.location_ids : p.locationIds;
+    const extracted = extractValidLocationIds(rawList);
+    if (extracted.supplied && extracted.rawCount > 0 && extracted.ids.length === 0) {
+      console.warn(
+        `⛔ [Socket] Refusing location-scoped emit '${event}' for business '${biz}': all location_ids are invalid.`
+      );
+      return false;
+    }
+
+    if (extracted.ids.length > 0) {
       let target = io;
-      for (const lid of uniqueIds) {
+      for (const lid of extracted.ids) {
         target = target.to(locationRoom(biz, lid));
       }
       target.emit(event, p);
       return true;
     }
-    const singleLoc = parseInt(p.location_id, 10);
-    if (Number.isFinite(singleLoc) && singleLoc > 0) {
+
+    const singleLoc = parseValidLocationId(p.location_id ?? p.locationId);
+    if (singleLoc) {
       io.to(locationRoom(biz, singleLoc)).emit(event, p);
       return true;
     }
   }
 
-  io.to(businessRoom(biz)).emit(event, scoped.payload);
-  return true;
+  console.warn(
+    `⛔ [Socket] Refusing location-scoped emit '${event}' for business '${biz}': missing or invalid location_id/location_ids.`
+  );
+  return false;
 }
 
 /**
@@ -759,6 +859,7 @@ function disconnectTableSockets(businessId = null, locationId = null) {
 module.exports = {
   init,
   emitToBusiness,
+  emitToBusinessWide,
   emitToLocation,
   emitToTable,
   connectedTerminals,
@@ -766,5 +867,7 @@ module.exports = {
   businessRoom,
   locationRoom,
   tableRoom,
+  BUSINESS_WIDE_EVENTS,
+  isBusinessWideEvent,
 };
 

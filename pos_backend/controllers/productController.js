@@ -600,25 +600,30 @@ async function createProductForBusiness({
   const effectiveBizId = syncTrack.businessId || businessId;
 
   try {
-    emitToBusiness(effectiveBizId, 'product.created', {
-      ...formattedProduct,
-      business_id: effectiveBizId,
-      ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-    });
-    if (formattedProduct.track_stock) {
-      emitToBusiness(effectiveBizId, 'stock.updated', {
+    if (assignedLocationIds.length > 0) {
+      emitToBusiness(effectiveBizId, 'product.created', {
+        ...formattedProduct,
         business_id: effectiveBizId,
-        ...(assignedLocationIds.length > 0
-          ? { location_id: assignedLocationIds[0], location_ids: assignedLocationIds }
-          : {}),
+        location_id: assignedLocationIds[0],
+        location_ids: assignedLocationIds,
         ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-        updates: [{
-          product_id: formattedProduct.id,
-          stock: formattedProduct.stock,
-          track_stock: true,
-          stock_status: formattedProduct.stock_status,
-        }],
       });
+      if (formattedProduct.track_stock) {
+        emitToBusiness(effectiveBizId, 'stock.updated', {
+          business_id: effectiveBizId,
+          location_id: assignedLocationIds[0],
+          location_ids: assignedLocationIds,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          updates: [{
+            product_id: formattedProduct.id,
+            stock: formattedProduct.stock,
+            track_stock: true,
+            stock_status: formattedProduct.stock_status,
+          }],
+        });
+      }
+    } else {
+      console.warn(`[Products] Skipping product.created socket emit for product ${formattedProduct?.id}: no assigned locations.`);
     }
   } catch (_) { }
 
@@ -1882,15 +1887,19 @@ async function deleteProduct(req, res) {
       { excludeTerminalId: originTerminalId, locationIds: oldLocIds }
     );
     const bId = syncTrack.businessId || effectiveBizId;
-    if (bId) {
+    const delLocIds = oldLocIds.length > 0 ? oldLocIds : (req.locationId ? [Number(req.locationId)] : []);
+    if (bId && delLocIds.length > 0) {
       try {
         emitToBusiness(bId, 'product.deleted', {
           business_id: bId,
           product_id: parseInt(id, 10),
-          ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
+          location_id: delLocIds[0],
+          location_ids: delLocIds,
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
         });
       } catch (_) { }
+    } else if (bId) {
+      console.warn(`[Products] Skipping product.deleted socket emit for product ${id}: no valid location_ids.`);
     }
 
     return res.status(200).json({
@@ -2007,11 +2016,12 @@ async function updateStockStatus(req, res) {
     );
     const bId = syncTrack.businessId || effectiveBizId;
 
-    if (bId) {
+    if (bId && affectedLocIds.length > 0) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
-          ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
+          location_id: affectedLocIds[0],
+          location_ids: affectedLocIds,
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
@@ -2021,6 +2031,8 @@ async function updateStockStatus(req, res) {
           }],
         });
       } catch (_) { }
+    } else if (bId) {
+      console.warn(`[Products] Skipping stock.updated (status) socket emit for product ${id}: no affected locations.`);
     }
 
     return res.status(200).json({
@@ -2153,19 +2165,24 @@ async function adjustStock(req, res) {
           console.error('Failed to log stock movement on adjustStock:', smErr.message);
         }
 
-        try {
-          emitToBusiness(bId, 'stock.updated', {
-            business_id: bId,
-            ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
-            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-            updates: [{
-              product_id: parseInt(id, 10),
-              stock: null,
-              track_stock: false,
-              stock_status: 'InStock',
-            }],
-          });
-        } catch (_) { }
+        if (affectedLocIds.length > 0) {
+          try {
+            emitToBusiness(bId, 'stock.updated', {
+              business_id: bId,
+              location_id: affectedLocIds[0],
+              location_ids: affectedLocIds,
+              ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+              updates: [{
+                product_id: parseInt(id, 10),
+                stock: null,
+                track_stock: false,
+                stock_status: 'InStock',
+              }],
+            });
+          } catch (_) { }
+        } else {
+          console.warn(`[Products] Skipping stock.updated (disable tracking) emit for product ${id}: no affected locations.`);
+        }
       }
 
       return res.status(200).json({
@@ -2237,19 +2254,24 @@ async function adjustStock(req, res) {
         console.error('Failed to log stock movement on adjustStock:', smErr.message);
       }
 
-      try {
-        emitToBusiness(bId, 'stock.updated', {
-          business_id: bId,
-          ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
-          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          updates: [{
-            product_id: parseInt(id, 10),
-            stock: finalStock,
-            track_stock: true,
-            stock_status: newStockStatus,
-          }],
-        });
-      } catch (_) { }
+      if (affectedLocIds.length > 0) {
+        try {
+          emitToBusiness(bId, 'stock.updated', {
+            business_id: bId,
+            location_id: affectedLocIds[0],
+            location_ids: affectedLocIds,
+            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+            updates: [{
+              product_id: parseInt(id, 10),
+              stock: finalStock,
+              track_stock: true,
+              stock_status: newStockStatus,
+            }],
+          });
+        } catch (_) { }
+      } else {
+        console.warn(`[Products] Skipping stock.updated (adjust) emit for product ${id}: no affected locations.`);
+      }
     }
 
     const updatedStockOvJoin = targetLocId

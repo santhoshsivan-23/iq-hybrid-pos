@@ -274,7 +274,11 @@ async function createTicketForOrder({
           kitchen_ticket_status: 'Closed',
           is_voided: true,
         };
-        emitToBusiness(businessId, 'kitchen_ticket_closed', closedPayload);
+        if (resolvedLocationId) {
+          emitToBusiness(businessId, 'kitchen_ticket_closed', closedPayload);
+        } else {
+          console.warn(`[KitchenTicket] Skipping kitchen_ticket_closed staff emit for voided order ${orderId}: missing location_id.`);
+        }
         if (tableId) {
           emitToTable(tableId, 'kitchen_ticket_closed', closedPayload, businessId);
         }
@@ -432,11 +436,15 @@ async function createTicketForOrder({
       updated_at: updatedAtIso,
     };
 
-    emitToBusiness(
-      businessId,
-      isUpdate ? 'kitchen_ticket_updated' : 'kitchen_ticket_created',
-      payload
-    );
+    if (resolvedLocationId) {
+      emitToBusiness(
+        businessId,
+        isUpdate ? 'kitchen_ticket_updated' : 'kitchen_ticket_created',
+        payload
+      );
+    } else {
+      console.warn(`[KitchenTicket] Skipping kitchen_ticket_${isUpdate ? 'updated' : 'created'} staff emit for order ${orderId}: missing location_id.`);
+    }
     if (tableId) {
       emitToTable(tableId, 'kitchen_ticket_updated', payload, businessId);
     }
@@ -468,8 +476,20 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
 
     for (const kt of ktRows) {
       const biz = kt.business_id || businessId || orderFallback.business_id || null;
-      const locId = kt.location_id ?? orderFallback.location_id ?? null;
       const tId = kt.table_id ?? orderFallback.table_id ?? null;
+      let locId = kt.location_id ?? orderFallback.location_id ?? null;
+      if (!locId && kt.order_id) {
+        try {
+          const ordRow = await findOrderAcrossTables(kt.order_id, null);
+          if (ordRow?.location_id) locId = ordRow.location_id;
+        } catch (_) {}
+      }
+      if (!locId && tId) {
+        try {
+          const [tLocRows] = await db.execute('SELECT location_id FROM tables WHERE id = ? LIMIT 1', [tId]);
+          if (tLocRows[0]?.location_id) locId = tLocRows[0].location_id;
+        } catch (_) {}
+      }
       const closedPayload = {
         ticket_id: kt.id,
         order_id: kt.order_id,
@@ -483,7 +503,11 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
         kitchen_ticket_status: 'Closed',
         is_voided: true,
       };
-      emitToBusiness(biz, 'kitchen_ticket_closed', closedPayload);
+      if (locId) {
+        emitToBusiness(biz, 'kitchen_ticket_closed', closedPayload);
+      } else {
+        console.warn(`[KitchenTicket] Skipping kitchen_ticket_closed staff emit for ticket ${kt.id}: missing location_id.`);
+      }
       if (tId) {
         emitToTable(tId, 'kitchen_ticket_closed', closedPayload, biz);
       }
@@ -658,7 +682,7 @@ async function markTicketReady(req, res) {
          kt.id,
          kt.order_id,
          kt.business_id,
-         kt.location_id,
+         COALESCE(kt.location_id, o.location_id) AS location_id,
          kt.kitchen_ticket_status,
          COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
@@ -667,10 +691,10 @@ async function markTicketReady(req, res) {
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
        LEFT JOIN (
-         SELECT id, order_number, order_type, table_id, table_name, customer_id
+         SELECT id, location_id, order_number, order_type, table_id, table_name, customer_id
            FROM orders WHERE business_id = ?
          UNION ALL
-         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+         SELECT t.id, t.location_id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
            FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
@@ -693,19 +717,24 @@ async function markTicketReady(req, res) {
       [ticketId, businessId]
     );
 
+    const resolvedReadyLocId = ticket.location_id || req.locationId || null;
     const readyPayload = {
       ticket_id: ticketId,
       order_id: ticket.order_id,
       order_number: ticket.order_number,
       order_type: ticket.order_type,
       business_id: ticket.business_id,
-      location_id: ticket.location_id ?? null,
+      location_id: resolvedReadyLocId,
       table_id: ticket.table_id,
       table_name: ticket.table_name,
       customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Ready',
     };
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
+    if (resolvedReadyLocId) {
+      emitToBusiness(ticket.business_id, 'kitchen_ticket_ready', readyPayload);
+    } else {
+      console.warn(`[KitchenTicket] Skipping kitchen_ticket_ready staff emit for ticket ${ticketId}: missing location_id.`);
+    }
 
     // Notify patron's Smart Ordering device that food is ready.
     // Non-fatal no-op when Delivery module is off or table has no patron connected.
@@ -750,7 +779,7 @@ async function closeTicket(req, res) {
          kt.id,
          kt.order_id,
          kt.business_id,
-         kt.location_id,
+         COALESCE(kt.location_id, o.location_id) AS location_id,
          kt.kitchen_ticket_status,
          COALESCE(NULLIF(kt.order_number, ''), o.order_number, 'ORD-0000') AS order_number,
          COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale')     AS order_type,
@@ -759,10 +788,10 @@ async function closeTicket(req, res) {
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name
        FROM kitchen_tickets kt
        LEFT JOIN (
-         SELECT id, order_number, order_type, table_id, table_name, customer_id
+         SELECT id, location_id, order_number, order_type, table_id, table_name, customer_id
            FROM orders WHERE business_id = ?
          UNION ALL
-         SELECT t.id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
+         SELECT t.id, t.location_id, t.order_number, t.order_type, t.table_id, t.table_name, t.customer_id
            FROM transactions t WHERE t.business_id = ? AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
@@ -791,19 +820,24 @@ async function closeTicket(req, res) {
       [ticketId, businessId]
     );
 
+    const resolvedClosedLocId = ticket.location_id || req.locationId || null;
     const closedPayload = {
       ticket_id: ticketId,
       order_id: ticket.order_id,
       order_number: ticket.order_number,
       order_type: ticket.order_type,
       business_id: ticket.business_id,
-      location_id: ticket.location_id ?? null,
+      location_id: resolvedClosedLocId,
       table_id: ticket.table_id,
       table_name: ticket.table_name,
       customer_name: ticket.customer_name,
       kitchen_ticket_status: 'Closed',
     };
-    emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);
+    if (resolvedClosedLocId) {
+      emitToBusiness(ticket.business_id, 'kitchen_ticket_closed', closedPayload);
+    } else {
+      console.warn(`[KitchenTicket] Skipping kitchen_ticket_closed staff emit for ticket ${ticketId}: missing location_id.`);
+    }
 
     // Notify patron's Smart Ordering device that the ticket is closed.
     if (ticket.table_id) {

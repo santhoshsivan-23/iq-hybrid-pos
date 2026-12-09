@@ -24,6 +24,7 @@ const kitchenTicketController = require('../controllers/kitchenTicketController'
 const tableController = require('../controllers/tableController');
 const terminalController = require('../controllers/terminalController');
 const modifierController = require('../controllers/modifierController');
+const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
 const { resetOrderTransactionsHelperCache } = require('../utils/orderTransactionsHelper');
 
 const BIZ_A = 'T91';
@@ -226,6 +227,10 @@ async function run() {
               (?, 'qr_order_type', '0')`,
       [BIZ_A, BIZ_B, BIZ_A, BIZ_B, BIZ_A, BIZ_B, BIZ_A, BIZ_B]
     );
+
+    // Seed locations for BIZ_A & BIZ_B before connecting terminals
+    const defLocA = (await getDefaultLocationForBusiness(BIZ_A, db)).id;
+    const defLocB = (await getDefaultLocationForBusiness(BIZ_B, db)).id;
 
     // Seed terminals (Primary, Sub, KDS, ODS for each business)
     const insertTerminal = async (biz, name, code, type, printReceipt = 1) => {
@@ -517,14 +522,16 @@ async function run() {
     await terminalController.updateTerminalPrintReceipt(termReq.req, termReq.res);
     assert.strictEqual(termReq.res.statusCode, 200);
 
-    socketLayer.emitToBusiness(BIZ_A, 'product.created', { id: 777, name: 'Test Product A' });
-    socketLayer.emitToBusiness(BIZ_A, 'stock.updated', { updates: [{ product_id: 777, stock: 5 }] });
-    socketLayer.emitToBusiness(BIZ_A, 'cash_float:opened', { shift_id: shiftA, opening_float: 100 });
+    socketLayer.emitToBusiness(BIZ_A, 'product.created', { id: 777, name: 'Test Product A', location_id: defLocA });
+    socketLayer.emitToBusiness(BIZ_A, 'stock.updated', { location_id: defLocA, updates: [{ product_id: 777, stock: 5 }] });
+    socketLayer.emitToBusiness(BIZ_A, 'cash_float:opened', { location_id: defLocA, shift_id: shiftA, opening_float: 100 });
 
     // Missing or mismatched emits MUST fail closed and deliver ZERO events
-    assert.strictEqual(socketLayer.emitToBusiness('', 'order.created', { order_id: 999 }), false);
-    assert.strictEqual(socketLayer.emitToBusiness(null, 'product.created', { id: 999 }), false);
-    assert.strictEqual(socketLayer.emitToBusiness(BIZ_A, 'order.created', { order_id: 999, business_id: BIZ_B }), false);
+    assert.strictEqual(socketLayer.emitToBusiness('', 'order.created', { order_id: 999, location_id: defLocA }), false);
+    assert.strictEqual(socketLayer.emitToBusiness(null, 'product.created', { id: 999, location_id: defLocA }), false);
+    assert.strictEqual(socketLayer.emitToBusiness(BIZ_A, 'order.created', { order_id: 999, business_id: BIZ_B, location_id: defLocA }), false);
+    assert.strictEqual(socketLayer.emitToBusiness(BIZ_A, 'order.created', { order_id: 999 }), false);
+    assert.strictEqual(socketLayer.emitToLocation(BIZ_A, null, 'terminal.updated', { id: termA.primary }), false);
     assert.strictEqual(socketLayer.emitToTable(tableA, 'table.updated', { table_id: tableA }), false);
     assert.strictEqual(socketLayer.emitToTable(tableA, 'table.updated', { table_id: tableA, business_id: BIZ_B }, BIZ_A), false);
 
@@ -549,8 +556,8 @@ async function run() {
     const evReconn = attachCollector(aPrimaryReconnected);
     clearAll();
 
-    socketLayer.emitToBusiness(BIZ_B, 'terminal.updated', { id: termB.primary, print_receipt: false });
-    socketLayer.emitToBusiness(BIZ_A, 'terminal.updated', { id: termA.primary, print_receipt: true });
+    socketLayer.emitToBusiness(BIZ_B, 'terminal.updated', { id: termB.primary, print_receipt: false, location_id: defLocB });
+    socketLayer.emitToBusiness(BIZ_A, 'terminal.updated', { id: termA.primary, print_receipt: true, location_id: defLocA });
     await waitTicks();
 
     assert.strictEqual(evReconn.length, 1);

@@ -339,6 +339,9 @@ class SocketService {
   // Cash Float / Cash Drawer events
   final _cashFloatCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
+  // Explicitly business-wide configuration/module events (all locations)
+  final _businessEventCtrl = StreamController<Map<String, dynamic>>.broadcast();
+
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
   Stream<OrderEvent> get onOrderCreated => _orderCreatedCtrl.stream;
@@ -369,6 +372,9 @@ class SocketService {
 
   /// Live Cash Float / Drawer shift events (opened, transaction, closed)
   Stream<Map<String, dynamic>> get onCashFloatEvent => _cashFloatCtrl.stream;
+
+  /// Explicitly allowlisted business-wide events targeting all locations.
+  Stream<Map<String, dynamic>> get onBusinessEvent => _businessEventCtrl.stream;
 
   // ── Kitchen-ticket streams ────────────────────────────────
 
@@ -534,6 +540,19 @@ class SocketService {
     'modifier_set.deleted',
   ];
 
+  /// Explicitly allowlisted business-wide events that intentionally apply to
+  /// all authorized locations of the currently logged-in business.
+  static const Set<String> _businessWideEvents = <String>{
+    'business.updated',
+    'business_modules.updated',
+    'license.updated',
+    'settings.updated',
+    'user.updated',
+    'location.created',
+    'location.updated',
+    'location.deleted',
+  };
+
   bool _isAuthorizedBusinessPayload(dynamic data) {
     if (data is! Map) return false;
     final current = _connectedBusinessId?.trim() ?? '';
@@ -546,36 +565,50 @@ class SocketService {
   static int? _parseLocId(dynamic raw) {
     if (raw == null) return null;
     if (raw is int) return raw > 0 ? raw : null;
+    if (raw is double) {
+      return (raw.isFinite && raw == raw.truncateToDouble() && raw > 0)
+          ? raw.toInt()
+          : null;
+    }
     if (raw is num) {
       final v = raw.toInt();
       return v > 0 ? v : null;
     }
-    final parsed = int.tryParse(raw.toString().trim());
+    final str = raw.toString().trim();
+    if (str.isEmpty) return null;
+    final parsed = int.tryParse(str);
     return (parsed != null && parsed > 0) ? parsed : null;
   }
 
-  bool _isAuthorizedLocationPayload(Map data) {
-    final currentLoc = _connectedLocationId;
-    if (currentLoc == null || currentLoc <= 0) return true;
+  bool _isAuthorizedLocationPayload(Map data, {bool allowBusinessWide = false}) {
+    if (allowBusinessWide) return true;
 
-    final rawLoc = data['location_id'] ?? data['locationId'];
-    if (rawLoc != null && rawLoc.toString().trim().isNotEmpty) {
-      final incomingLoc = _parseLocId(rawLoc);
-      if (incomingLoc != null && incomingLoc != currentLoc) {
-        return false;
-      }
-      if (incomingLoc == currentLoc) {
-        return true;
-      }
+    final currentLoc = _connectedLocationId;
+    if (currentLoc == null || currentLoc <= 0) {
+      // ignore: avoid_print
+      print('[SocketService] Rejecting location-scoped event: no active location selected.');
+      return false;
     }
 
+    // Check shared multi-location assignment list first so shared items with
+    // both `location_id` (e.g. primary/first id) and `location_ids` are honored
+    // for every assigned location.
     final rawLocIds = data['location_ids'] ?? data['locationIds'];
     if (rawLocIds is List) {
       final allowed = rawLocIds.map(_parseLocId).whereType<int>().toSet();
       return allowed.contains(currentLoc);
     }
 
-    return true;
+    final rawLoc = data['location_id'] ?? data['locationId'];
+    if (rawLoc != null && rawLoc.toString().trim().isNotEmpty) {
+      final incomingLoc = _parseLocId(rawLoc);
+      return incomingLoc != null && incomingLoc == currentLoc;
+    }
+
+    // Never auto-authorize a location-specific event when location info is missing.
+    // ignore: avoid_print
+    print('[SocketService] Rejecting location-scoped event: missing location_id/location_ids.');
+    return false;
   }
 
   bool _isForCurrentBusiness(String? eventBusinessId) {
@@ -610,8 +643,13 @@ class SocketService {
       return false;
     }
     final payload = Map<String, dynamic>.from(data as Map);
-    if (!_isAuthorizedLocationPayload(payload)) {
+    final isBusinessWide = _businessWideEvents.contains(eventName);
+    if (!_isAuthorizedLocationPayload(payload, allowBusinessWide: isBusinessWide)) {
       return false;
+    }
+    if (isBusinessWide) {
+      _businessEventCtrl.add({'event': eventName, 'data': payload});
+      return true;
     }
 
     switch (eventName) {
@@ -690,7 +728,13 @@ class SocketService {
           final updates = (payload['updates'] as List)
               .whereType<Map>()
               .map((m) => Map<String, dynamic>.from(m))
-              .where(_isAuthorizedLocationPayload)
+              .where((item) {
+                final hasItemLoc = item.containsKey('location_id') ||
+                    item.containsKey('locationId') ||
+                    item.containsKey('location_ids') ||
+                    item.containsKey('locationIds');
+                return hasItemLoc ? _isAuthorizedLocationPayload(item) : true;
+              })
               .toList();
           if (updates.isNotEmpty) {
             _queueStockUpdates(updates);
@@ -905,6 +949,15 @@ class SocketService {
       }
     });
 
+    socket.on('terminal.registered', (data) {
+      if (data is Map) {
+        final regLoc = _parseLocId(data['location_id'] ?? data['locationId']);
+        if (_connectedLocationId == null && regLoc != null) {
+          _connectedLocationId = regLoc;
+        }
+      }
+    });
+
     socket.onDisconnect((reason) {
       _connected = false;
       if (_hasConnectedOnce) {
@@ -927,7 +980,7 @@ class SocketService {
       print('[SocketService] ❌ Connect error: $err');
     });
 
-    for (final evt in _businessScopedEvents) {
+    for (final evt in {..._businessScopedEvents, ..._businessWideEvents}) {
       socket.on(evt, (data) {
         unawaited(_handleIncomingEvent(evt, data));
       });

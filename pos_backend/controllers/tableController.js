@@ -660,7 +660,7 @@ async function updateTableStatus(req, res) {
     );
 
     const [updated] = await db.execute(
-      `SELECT t.*, f.name AS floor_name 
+      `SELECT t.*, f.name AS floor_name, COALESCE(t.location_id, f.location_id) AS resolved_location_id
        FROM tables t 
        JOIN floors f ON t.floor_id = f.id AND f.business_id = t.business_id
        WHERE t.id = ? AND t.business_id = ?`,
@@ -668,10 +668,17 @@ async function updateTableStatus(req, res) {
     );
 
     try {
-      const tablePayload = updated[0] && updated[0].business_id
-        ? updated[0]
-        : { ...updated[0], business_id: businessId };
-      socket.emitToBusiness(businessId, 'table.updated', tablePayload);
+      const resolvedLocId = updated[0]?.location_id || updated[0]?.resolved_location_id || req.locationId || null;
+      const tablePayload = {
+        ...(updated[0] || { id: Number(id) }),
+        business_id: (updated[0] && updated[0].business_id) || businessId,
+        ...(resolvedLocId ? { location_id: resolvedLocId } : {}),
+      };
+      if (resolvedLocId) {
+        socket.emitToBusiness(businessId, 'table.updated', tablePayload);
+      } else {
+        console.warn(`[Tables] Skipping business table.updated emit for table ${id}: missing location_id.`);
+      }
       socket.emitToTable(id, 'table.updated', tablePayload, businessId);
     } catch (_) { }
 

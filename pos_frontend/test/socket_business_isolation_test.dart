@@ -9,6 +9,7 @@ import 'package:flutter_frontend/constants/app_constants.dart';
 import 'package:flutter_frontend/data/printer_sqlite.dart';
 import 'package:flutter_frontend/models/receipt_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
+import 'package:flutter_frontend/services/location_service.dart';
 import 'package:flutter_frontend/services/notification_center.dart';
 import 'package:flutter_frontend/services/order_service.dart';
 import 'package:flutter_frontend/services/printer_service.dart';
@@ -60,11 +61,14 @@ void main() {
     });
   }
 
-  Future<void> loginAs(String businessId) async {
+  Future<void> loginAs(String businessId, {int? locationId = 1}) async {
+    await LocationService.instance.clearLocation();
     SharedPreferences.setMockInitialValues({
       AppConstants.prefToken: 'jwt-$businessId',
       AppConstants.prefUser: buildUserJson(businessId),
       AppConstants.prefEnableSendEmail: false,
+      if (locationId != null && locationId > 0)
+        AppConstants.prefLocationId: locationId,
     });
     SocketService.instance.skipConnectionForTest = true;
     await SocketService.instance.connect();
@@ -83,6 +87,7 @@ void main() {
     await NotificationCenter.instance.stop();
     NotificationCenter.instance.clear();
     await TerminalService.instance.clearTerminal();
+    await LocationService.instance.clearLocation();
     await ProductCatalog.instance.resetForTests();
     ProductCatalog.instance.resolveBusinessId = () async => bizA;
   });
@@ -95,6 +100,7 @@ void main() {
     await SocketService.instance.disconnect();
     ReceiptAutoPrint.instance.stop();
     await NotificationCenter.instance.stop();
+    await LocationService.instance.clearLocation();
     await ProductCatalog.instance.resetForTests();
   });
 
@@ -298,6 +304,7 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('order.created', {
           'business_id': bizA,
+          'location_id': 1,
           'order_id': 801,
           'order_number': 'A-801',
           'terminal_id': 99,
@@ -315,6 +322,7 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('kitchen_ticket_created', {
           'business_id': bizA,
+          'location_id': 1,
           'ticket_id': 801,
           'order_id': 801,
           'order_number': 'A-801',
@@ -327,6 +335,7 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('table.updated', {
           'business_id': bizA,
+          'location_id': 1,
           'table_id': 1,
           'status': 'Reserved',
         }),
@@ -335,6 +344,7 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('terminal.updated', {
           'business_id': bizA,
+          'location_id': 1,
           'id': 1,
           'terminal_name': 'POS A Main',
           'print_receipt': true,
@@ -344,6 +354,7 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('cash_float:opened', {
           'business_id': bizA,
+          'location_id': 1,
           'shift_id': 90,
           'opening_float': 250.0,
         }),
@@ -399,11 +410,265 @@ void main() {
       expect(
         await SocketService.instance.handleIncomingEventForTest('order.created', {
           'business_id': bizB,
+          'location_id': 1,
           'order_id': 3,
           'order_number': 'B-3',
         }),
         isTrue,
       );
+    });
+  });
+
+  group('Strict Location-Based SocketService Isolation', () {
+    test('rejects location-specific events when location info is missing or invalid', () async {
+      await loginAs('1', locationId: 1);
+
+      int delivered = 0;
+      final subs = <StreamSubscription<dynamic>>[
+        SocketService.instance.onOrderCreated.listen((_) => delivered++),
+        SocketService.instance.onOrderChanged.listen((_) => delivered++),
+        SocketService.instance.onTicketCreated.listen((_) => delivered++),
+        SocketService.instance.onTableUpdated.listen((_) => delivered++),
+        SocketService.instance.onTerminalUpdated.listen((_) => delivered++),
+        SocketService.instance.onCashFloatEvent.listen((_) => delivered++),
+      ];
+      addTearDown(() async {
+        for (final s in subs) {
+          await s.cancel();
+        }
+      });
+
+      final missingLocationPayloads = <String, Map<String, dynamic>>{
+        'order.created': {'business_id': '1', 'order_id': 10, 'order_number': 'L1-10'},
+        'order.updated': {'business_id': '1', 'order_id': 10, 'location_id': null},
+        'kitchen_ticket_created': {'business_id': '1', 'ticket_id': 10, 'location_id': 'abc'},
+        'table.updated': {'business_id': '1', 'table_id': 5, 'location_id': 0},
+        'terminal.updated': {'business_id': '1', 'id': 1, 'location_id': -2},
+        'cash_float:opened': {'business_id': '1', 'shift_id': 1, 'location_ids': []},
+        'products.bulk_imported': {'business_id': '1', 'imported_count': 30},
+        'product.created': {'business_id': '1', 'id': 99, 'name': 'Unscoped', 'location_ids': ['bad']},
+        'stock.updated': {
+          'business_id': '1',
+          'updates': [{'product_id': 99, 'stock': 5}],
+        },
+        'modifier.updated': {'business_id': '1', 'modifier_id': 1},
+        'modifier_set.updated': {'business_id': '1', 'modifier_set_id': 2},
+      };
+
+      for (final entry in missingLocationPayloads.entries) {
+        final accepted = await SocketService.instance.handleIncomingEventForTest(
+          entry.key,
+          entry.value,
+        );
+        expect(
+          accepted,
+          isFalse,
+          reason: '${entry.key} with missing/invalid location must be rejected',
+        );
+      }
+
+      // Also when no active location is selected (_connectedLocationId == null),
+      // location-specific events must NEVER auto-authorize.
+      SocketService.instance.setConnectedLocationIdForTest(null);
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'location_id': 1,
+          'order_id': 11,
+          'order_number': 'L1-11',
+        }),
+        isFalse,
+      );
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'order_id': 12,
+          'order_number': 'L1-12',
+        }),
+        isFalse,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(delivered, 0);
+      expect(ProductCatalog.instance.products, isEmpty);
+    });
+
+    test('isolates Location 1 vs Location 2 events while honoring shared location_ids', () async {
+      // Terminal connected to Business 1, Location 2
+      await loginAs('1', locationId: 2);
+
+      final ordersLoc2 = <OrderEvent>[];
+      final ticketsLoc2 = <KitchenTicketEvent>[];
+      final s1 = SocketService.instance.onOrderChanged.listen(ordersLoc2.add);
+      final s2 = SocketService.instance.onTicketCreated.listen(ticketsLoc2.add);
+      addTearDown(() async {
+        await s1.cancel();
+        await s2.cancel();
+      });
+
+      // Events targeting Location 1 MUST be rejected on Location 2 terminal
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'location_id': 1,
+          'order_id': 101,
+          'order_number': 'L1-101',
+        }),
+        isFalse,
+      );
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('kitchen_ticket_created', {
+          'business_id': '1',
+          'location_id': 1,
+          'ticket_id': 101,
+          'order_id': 101,
+          'order_number': 'L1-101',
+        }),
+        isFalse,
+      );
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('products.bulk_imported', {
+          'business_id': '1',
+          'location_id': 1,
+          'location_ids': [1],
+          'imported_count': 35,
+        }),
+        isFalse,
+      );
+
+      // Events targeting Location 2 MUST pass
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'location_id': 2,
+          'order_id': 202,
+          'order_number': 'L2-202',
+        }),
+        isTrue,
+      );
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('products.bulk_imported', {
+          'business_id': '1',
+          'location_id': 2,
+          'location_ids': [2],
+          'imported_count': 40,
+        }),
+        isTrue,
+      );
+
+      // Shared catalog event with BOTH `location_id: 1` AND `location_ids: [1, 2]`
+      // MUST be authorized on Location 2 AND rejected on Location 3!
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('product.created', {
+          'business_id': '1',
+          'location_id': 1,
+          'location_ids': [1, 2],
+          'id': 555,
+          'name': 'Shared Dish',
+          'price': 15.0,
+          'status': 'Active',
+        }),
+        isTrue,
+      );
+      expect(ProductCatalog.instance.products.any((p) => p.id == 555), isTrue);
+
+      // Location 2 stock update where outer payload has location_id: 2 and
+      // inner update items omit per-item location_id -> must authorize and pass!
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('stock.updated', {
+          'business_id': '1',
+          'location_id': 1,
+          'location_ids': [1, 2],
+          'updates': [
+            {
+              'product_id': 555,
+              'stock': 8,
+              'track_stock': true,
+              'stock_status': 'InStock',
+            }
+          ],
+        }),
+        isTrue,
+      );
+
+      // Switch to Location 3 (still Business 1) -> [1, 2] shared event must now be rejected
+      await loginAs('1', locationId: 3);
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('product.updated', {
+          'business_id': '1',
+          'location_id': 1,
+          'location_ids': [1, 2],
+          'id': 555,
+          'name': 'Shared Dish v2',
+          'price': 16.0,
+          'status': 'Active',
+        }),
+        isFalse,
+      );
+      // Old Location 2 order event must also be rejected after switching to Location 3
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'location_id': 2,
+          'order_id': 203,
+          'order_number': 'L2-203',
+        }),
+        isFalse,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(ordersLoc2.map((o) => o.orderId).toList(), [202]);
+      expect(ticketsLoc2, isEmpty);
+    });
+
+    test('keeps explicitly identified business-wide events working across locations without allowing spoofing', () async {
+      final bizEvents = <Map<String, dynamic>>[];
+      final sub = SocketService.instance.onBusinessEvent.listen(bizEvents.add);
+      addTearDown(sub.cancel);
+
+      // Even on Location 2 (or before a location is picked), business-wide events for same business work
+      await loginAs('1', locationId: 2);
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('settings.updated', {
+          'business_id': '1',
+          'event_scope': 'business',
+          'setting_key': 'tax_percentage',
+        }),
+        isTrue,
+      );
+
+      SocketService.instance.setConnectedLocationIdForTest(null);
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('business.updated', {
+          'business_id': '1',
+        }),
+        isTrue,
+      );
+
+      // Cross-business business-wide event MUST still be rejected
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('settings.updated', {
+          'business_id': '2',
+          'event_scope': 'business',
+        }),
+        isFalse,
+      );
+
+      // Spoofing event_scope='business' on a location-specific event MUST NOT bypass location checks
+      await loginAs('1', locationId: 2);
+      expect(
+        await SocketService.instance.handleIncomingEventForTest('order.created', {
+          'business_id': '1',
+          'event_scope': 'business',
+          'location_id': 1,
+          'order_id': 999,
+          'order_number': 'SPOOF',
+        }),
+        isFalse,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(bizEvents.map((e) => e['event']).toList(), ['settings.updated', 'business.updated']);
     });
   });
 }
