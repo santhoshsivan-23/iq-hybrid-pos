@@ -1,9 +1,10 @@
 import { io } from 'socket.io-client';
-import { API_BASE, getStoredBusinessId } from './api';
+import { API_BASE, getStoredBusinessId, getStoredLocationId } from './api';
 
 let _socket = null;
 let _connectedTableId = null;
 let _connectedBusinessId = null;
+let _connectedLocationId = null;
 const _reconnectCallbacks = new Set();
 const _listeners = new Map();
 
@@ -20,6 +21,12 @@ export function isAuthorizedTableEvent(payload) {
     return false;
   }
 
+  const currentLoc = normalizeId(_connectedLocationId);
+  const incomingLoc = normalizeId(payload.location_id ?? payload.locationId);
+  if (incomingLoc && currentLoc && incomingLoc !== currentLoc) {
+    return false;
+  }
+
   const currentTable = normalizeId(_connectedTableId);
   const incomingTable = normalizeId(payload.table_id ?? payload.id);
   if (incomingTable && currentTable && incomingTable !== currentTable) {
@@ -29,16 +36,18 @@ export function isAuthorizedTableEvent(payload) {
   return true;
 }
 
-export function connectTableSocket(tableId, businessId = null) {
+export function connectTableSocket(tableId, businessId = null, locationId = null) {
   const nextTableId = normalizeId(tableId);
   const nextBizId = normalizeId(businessId || getStoredBusinessId()) || null;
+  const nextLocId = normalizeId(locationId || getStoredLocationId()) || null;
   if (!nextTableId) return;
 
   if (
     _socket &&
     _socket.connected &&
     _connectedTableId === nextTableId &&
-    _connectedBusinessId === nextBizId
+    _connectedBusinessId === nextBizId &&
+    _connectedLocationId === nextLocId
   ) {
     return;
   }
@@ -46,6 +55,11 @@ export function connectTableSocket(tableId, businessId = null) {
   disconnectTableSocket();
   _connectedTableId = nextTableId;
   _connectedBusinessId = nextBizId;
+  _connectedLocationId = nextLocId;
+
+  const queryObj = {};
+  if (nextBizId) queryObj.business_id = nextBizId;
+  if (nextLocId) queryObj.location_id = nextLocId;
 
   _socket = io(API_BASE, {
     transports: ['websocket', 'polling'],
@@ -56,28 +70,33 @@ export function connectTableSocket(tableId, businessId = null) {
       client_type: 'table',
       table_id: nextTableId,
       business_id: nextBizId || undefined,
+      location_id: nextLocId || undefined,
     },
-    query: nextBizId ? { business_id: nextBizId } : {},
+    query: queryObj,
     extraHeaders: {
       'ngrok-skip-browser-warning': 'true',
       'bypass-tunnel-reminder': 'true',
       ...(nextBizId ? { 'x-business-id': nextBizId } : {}),
+      ...(nextLocId ? { 'x-location-id': nextLocId } : {}),
     },
   });
 
   _socket.on('connection.ready', (ready = {}) => {
     const serverTable = normalizeId(ready.table_id);
     const serverBiz = normalizeId(ready.business_id);
+    const serverLoc = normalizeId(ready.location_id);
     if (
       !serverBiz ||
       (serverTable && serverTable !== _connectedTableId) ||
-      (_connectedBusinessId && serverBiz !== _connectedBusinessId)
+      (_connectedBusinessId && serverBiz !== _connectedBusinessId) ||
+      (_connectedLocationId && serverLoc && serverLoc !== _connectedLocationId)
     ) {
       console.warn('Smart Ordering socket identity mismatch — disconnecting.');
       disconnectTableSocket();
       return;
     }
     _connectedBusinessId = serverBiz;
+    if (serverLoc) _connectedLocationId = serverLoc;
   });
 
   _socket.on('connect', () => {
@@ -102,6 +121,7 @@ export function connectTableSocket(tableId, businessId = null) {
 export function disconnectTableSocket() {
   _connectedTableId = null;
   _connectedBusinessId = null;
+  _connectedLocationId = null;
   if (!_socket) return;
   _socket.removeAllListeners();
   _socket.disconnect();

@@ -317,6 +317,29 @@ function init(httpServer) {
           );
         }
 
+        const claimedLocRaw =
+          auth.location_id ??
+          auth.locationId ??
+          socket.handshake.query?.location_id ??
+          socket.handshake.query?.locationId ??
+          socket.handshake.headers?.['x-location-id'];
+        if (
+          claimedLocRaw !== undefined &&
+          claimedLocRaw !== null &&
+          String(claimedLocRaw).trim() !== ''
+        ) {
+          const parsedClaimedLoc = parseInt(claimedLocRaw, 10);
+          if (
+            !Number.isFinite(parsedClaimedLoc) ||
+            parsedClaimedLoc <= 0 ||
+            (resolvedLocId && parsedClaimedLoc !== resolvedLocId)
+          ) {
+            return next(
+              new Error('Table does not belong to the requested location.')
+            );
+          }
+        }
+
         const bizCheck = await validateActiveBusiness(resolvedBiz);
         if (!bizCheck.valid) {
           return next(new Error(bizCheck.reason));

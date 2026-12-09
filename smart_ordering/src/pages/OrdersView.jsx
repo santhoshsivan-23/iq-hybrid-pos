@@ -117,6 +117,7 @@ export default function OrdersView({
   customer,
   token = '',
   businessId = null,
+  locationId = null,
   tableNameDisplay = '',
   onOpenAuth,
   onBackToMenu,
@@ -169,6 +170,7 @@ export default function OrdersView({
         cursor: null,
         search: debouncedSearch,
         businessId,
+        locationId,
       },
       token
     )
@@ -194,7 +196,7 @@ export default function OrdersView({
     return () => {
       isMounted = false;
     };
-  }, [customer, token, businessId, debouncedSearch]);
+  }, [customer, token, businessId, locationId, debouncedSearch]);
 
   // Fetch next 10 orders when scrolling to bottom (Infinite Scroll)
   const loadMoreOrders = useCallback(() => {
@@ -208,6 +210,7 @@ export default function OrdersView({
         cursor: nextCursor,
         search: debouncedSearch,
         businessId,
+        locationId,
       },
       token
     )

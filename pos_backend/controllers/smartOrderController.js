@@ -18,12 +18,17 @@ const {
   PRODUCT_OVERRIDE_COLS,
   buildEffectiveProductSelectSql,
   extractRawLocationId,
+  isAllLocationsToken,
   buildLocationFilterSql,
   buildOptionalLocationFilterSql,
   buildJunctionLocationFilterSql,
   resolveWriteLocationIds,
   getDefaultLocationForBusiness,
 } = require('../utils/locationValidator');
+
+function buildActiveCategoryForLocationSql(catAlias = 'c', prodAlias = 'p', catLocAlias = 'cl_ov') {
+  return ` AND (${prodAlias}.category_id IS NULL OR ${catAlias}.id IS NULL OR (COALESCE(${catLocAlias}.status, ${catAlias}.status) = 'Active' AND (${catLocAlias}.category_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM category_locations cl_any WHERE cl_any.category_id = ${catAlias}.id))))`;
+}
 
 async function resolveSmartOrderLocation(req, businessId) {
   if (req.locationScope === 'all') {
@@ -149,21 +154,23 @@ async function getSmartOrderProducts(req, res) {
 
     const singleLoc = Boolean(locationId);
     const plJoin = singleLoc
-      ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+      ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
       : '';
+    const catLocCond = singleLoc ? buildActiveCategoryForLocationSql('c', 'p', 'cl_ov') : '';
     let sql = `
       SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}
+      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}${catLocCond}
     `;
     let countSql = `
       SELECT COUNT(*) AS total
-      FROM products p${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id${plJoin}
+      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}${catLocCond}
     `;
-    const params = singleLoc ? [locationId] : [];
-    const countParams = singleLoc ? [locationId] : [];
+    const params = singleLoc ? [locationId, locationId] : [];
+    const countParams = singleLoc ? [locationId, locationId] : [];
 
     sql += ' AND p.business_id = ?';
     countSql += ' AND p.business_id = ?';
@@ -257,11 +264,12 @@ async function searchSmartOrderProducts(req, res) {
     const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, effectiveBiz);
     const wildcard = `%${searchTerm}%`;
     const singleLoc = Boolean(locationId);
-    const params = singleLoc ? [locationId, effectiveBiz] : [effectiveBiz];
+    const params = singleLoc ? [locationId, locationId, effectiveBiz] : [effectiveBiz];
     let locSql = '';
     const plJoin = singleLoc
-      ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+      ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
       : '';
+    const catLocCond = singleLoc ? buildActiveCategoryForLocationSql('c', 'p', 'cl_ov') : '';
     if (!singleLoc && Array.isArray(allowedLocationIds)) {
       if (allowedLocationIds.length === 0) {
         return res.status(200).json({ success: true, products: [], count: 0 });
@@ -274,7 +282,7 @@ async function searchSmartOrderProducts(req, res) {
       SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"} AND p.business_id = ?${locSql}
+      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"} AND p.business_id = ?${catLocCond}${locSql}
         AND (
           p.name LIKE ?
           OR p.sku LIKE ?
@@ -450,12 +458,12 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId 
     FROM order_items oi
     INNER JOIN orders o ON oi.order_id = o.id
     INNER JOIN products p ON oi.product_id = p.id AND p.business_id = o.business_id${plJoin}
-    LEFT JOIN categories c ON p.category_id = c.id
+    LEFT JOIN categories c ON p.category_id = c.id${singleLoc ? ' LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?' : ''}
     WHERE o.business_id = ?${locSql.clause}
       AND o.order_status NOT IN ('Cancelled', 'Voided')
       AND (o.payment_status IS NULL OR o.payment_status != 'Cancelled')
       AND o.created_at >= DATE_SUB(NOW(), INTERVAL 3 DAY)
-      AND ${statusExpr} = 'Active'${prodLocSql}
+      AND ${statusExpr} = 'Active'${singleLoc ? buildActiveCategoryForLocationSql('c', 'p', 'cl_ov') : ''}${prodLocSql}
     GROUP BY 
       p.id, 
       p.name, 
@@ -476,7 +484,7 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId 
   `;
 
   const queryParams = singleLoc
-    ? [Number(locationId), businessId, ...locSql.params, ...prodLocParams]
+    ? [Number(locationId), Number(locationId), businessId, ...locSql.params, ...prodLocParams]
     : [businessId, ...locSql.params, ...prodLocParams];
   const [products] = await db.execute(sql, queryParams);
 
@@ -814,10 +822,23 @@ async function validateSmartOrderQr(req, res) {
     }
     const effectiveBiz = String(bizValidation.businessId).trim();
 
+    const rawLoc = extractRawLocationId(req);
+    if (isAllLocationsToken(rawLoc)) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        message: 'Please select a specific business location.',
+      });
+    }
+    const explicitLocId = rawLoc !== null
+      ? (req.locationScope === 'single' && req.locationId ? Number(req.locationId) : rawLoc)
+      : null;
+
     const validation = await validateDynamicQrToken({
       token,
       businessId: effectiveBiz,
       tableId: rawTableId,
+      locationId: explicitLocId,
     });
 
     if (!validation.valid) {

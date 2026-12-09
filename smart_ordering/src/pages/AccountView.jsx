@@ -15,7 +15,7 @@ import {
   HiExclamationTriangle,
   HiCheckCircle,
 } from 'react-icons/hi2';
-import { updateCustomerProfile } from '../api/api';
+import { updateCustomerProfile, getStoredBusinessId, getStoredLocationId } from '../api/api';
 
 export default function AccountView({
   customer,
@@ -23,6 +23,7 @@ export default function AccountView({
   tableNameDisplay = '',
   tableId = null,
   businessId = null,
+  locationId = null,
   isTakeaway = false,
   onLogout,
   onUpdateCustomer,
@@ -114,15 +115,15 @@ export default function AccountView({
     setIsSaving(true);
 
     try {
-      const storedBiz = businessId
-        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
-        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+      const storedBiz = businessId || getStoredBusinessId();
+      const storedLoc = locationId || getStoredLocationId();
 
       const payload = {
         customer_id: customer.id,
         name: editName.trim(),
         phone: editPhone.trim(),
         ...(storedBiz ? { business_id: storedBiz } : {}),
+        ...(storedLoc ? { location_id: Number(storedLoc) } : {}),
       };
 
       const res = await updateCustomerProfile(payload, token);

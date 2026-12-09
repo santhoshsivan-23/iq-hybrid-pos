@@ -12,12 +12,13 @@ import {
   HiExclamationTriangle,
   HiCheckCircle,
 } from 'react-icons/hi2';
-import { customerRegister } from '../api/api';
+import { customerRegister, getStoredBusinessId, getStoredLocationId } from '../api/api';
 
 export default function SignUpView({
   onRegisterSuccess,
   onGoToLogin,
   businessId = null,
+  locationId = null,
   registerWithPassword = false,
 }) {
   const [formData, setFormData] = useState({ name: '', phone: '', password: '' });
@@ -51,15 +52,15 @@ export default function SignUpView({
     setIsLoading(true);
 
     try {
-      const storedBiz = businessId
-        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
-        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+      const storedBiz = businessId || getStoredBusinessId();
+      const storedLoc = locationId || getStoredLocationId();
 
       const payload = {
         name: formData.name.trim(),
         phone: formData.phone.trim(),
         ...(registerWithPassword && formData.password ? { password: formData.password.trim() } : {}),
         ...(storedBiz ? { business_id: storedBiz } : {}),
+        ...(storedLoc ? { location_id: Number(storedLoc) } : {}),
       };
 
       const res = await customerRegister(payload);

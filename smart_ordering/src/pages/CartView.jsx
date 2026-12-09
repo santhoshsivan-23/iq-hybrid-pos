@@ -170,6 +170,7 @@ function RecommendedProductCard({ product, onAdd }) {
 
 export default function CartView({
   businessId = null,
+  locationId = null,
   isTakeaway = false,
   useTakeawayPaymentFlow = false,
   tableNameDisplay = '',
@@ -218,7 +219,7 @@ export default function CartView({
   // Dedicated Cart-only API call for Recommended Products (Top 5 from last 3 days)
   useEffect(() => {
     let isMounted = true;
-    fetchRecommendedProducts(businessId)
+    fetchRecommendedProducts(businessId, locationId)
       .then((res) => {
         if (!isMounted) return;
         if (res && res.enabled && Array.isArray(res.products) && res.products.length > 0) {
@@ -240,7 +241,7 @@ export default function CartView({
     return () => {
       isMounted = false;
     };
-  }, [businessId]);
+  }, [businessId, locationId]);
 
   // Popup state for Takeaway payment method selection
   const [showPaymentModal, setShowPaymentModal] = useState(false);

@@ -36,11 +36,13 @@ async function getBaseSmartOrderingUrl(businessId, locationId = null) {
   return 'http://localhost:5173';
 }
 
-/** Helper to construct Table QR URL with tableId and business_id */
-function buildTableQrUrl(baseUrl, tableId, businessId) {
+/** Helper to construct Table QR URL with tableId, business_id, and location_id */
+function buildTableQrUrl(baseUrl, tableId, businessId, locationId = null) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const bizParam = businessId ? `&business_id=${encodeURIComponent(businessId)}` : '';
-  return `${cleanBase}/?tableId=${tableId}${bizParam}`;
+  const parsedLoc = locationId != null ? parseInt(locationId, 10) : NaN;
+  const locParam = Number.isFinite(parsedLoc) && parsedLoc > 0 ? `&location_id=${parsedLoc}` : '';
+  return `${cleanBase}/?tableId=${tableId}${bizParam}${locParam}`;
 }
 
 // POST /api/tables - Add Table
@@ -179,7 +181,7 @@ async function addTable(req, res) {
     );
 
     const baseUrl = await getBaseSmartOrderingUrl(businessId, targetLocationId);
-    const qrTargetUrl = buildTableQrUrl(baseUrl, result.insertId, businessId);
+    const qrTargetUrl = buildTableQrUrl(baseUrl, result.insertId, businessId, targetLocationId);
     let qrDataUrl = null;
     try {
       qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
@@ -264,7 +266,7 @@ async function getTables(req, res) {
       business_id: businessId,
       pax: parseInt(t.pax || 0, 10),
       has_active_order: Boolean(t.has_active_order),
-      qr_url: buildTableQrUrl(baseUrl, t.id, businessId),
+      qr_url: buildTableQrUrl(baseUrl, t.id, businessId, t.location_id || null),
     }));
 
     return res.status(200).json({
@@ -320,7 +322,7 @@ async function getTableById(req, res) {
 
     const table = rows[0];
     const baseUrl = await getBaseSmartOrderingUrl(businessId, table.location_id || null);
-    const qrTargetUrl = buildTableQrUrl(baseUrl, tableId, businessId);
+    const qrTargetUrl = buildTableQrUrl(baseUrl, tableId, businessId, table.location_id || null);
 
     return res.status(200).json({
       success: true,
@@ -371,7 +373,7 @@ async function getTableQR(req, res) {
 
     const table = rows[0];
     const baseUrl = await getBaseSmartOrderingUrl(businessId, table.location_id || null);
-    const qrTargetUrl = buildTableQrUrl(baseUrl, table.id, businessId);
+    const qrTargetUrl = buildTableQrUrl(baseUrl, table.id, businessId, table.location_id || null);
 
     const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
       width: 400,
@@ -452,7 +454,7 @@ async function createDynamicTableQR(req, res) {
       baseUrl = bodyBaseUrl;
     }
 
-    const qrTargetUrl = buildDynamicTableQrUrl(baseUrl, table.id, businessId, tokenRecord.token);
+    const qrTargetUrl = buildDynamicTableQrUrl(baseUrl, table.id, businessId, tokenRecord.token, table.location_id || null);
 
     const qrDataUrl = await QRCode.toDataURL(qrTargetUrl, {
       width: 400,
@@ -605,7 +607,7 @@ async function updateTable(req, res) {
     );
 
     const baseUrl = await getBaseSmartOrderingUrl(businessId, updated[0]?.location_id || null);
-    const qrTargetUrl = buildTableQrUrl(baseUrl, id, businessId);
+    const qrTargetUrl = buildTableQrUrl(baseUrl, id, businessId, updated[0]?.location_id || null);
 
     return res.status(200).json({
       success: true,

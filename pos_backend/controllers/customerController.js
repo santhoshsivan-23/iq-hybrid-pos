@@ -15,6 +15,9 @@ const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper')
 const {
   resolveWriteLocationIds,
   getDefaultLocationForBusiness,
+  buildLocationFilterSql,
+  extractRawLocationId,
+  isAllLocationsToken,
 } = require('../utils/locationValidator');
 
 async function resolvePublicCustomerLocationId(req, businessId) {
@@ -729,9 +732,6 @@ async function getCustomerCreditTransactions(req, res) {
     if (custRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
-    if (!(await authorizeCustomerAccess(customerId, req))) {
-      return res.status(403).json({ success: false, message: 'Customer belongs to another business location.' });
-    }
 
     const locFilter = buildLocationFilterSql('location_id', req);
     const [transactions] = await db.execute(
@@ -1102,11 +1102,24 @@ async function getCustomerOrders(req, res) {
 
     // 4. Construct SQL conditions utilizing composite index idx_orders_customer_biz_id
     const conditions = ['o.customer_id = ?'];
+    /** @type {any[]} */
     const params = [customerId];
 
     if (effectiveBiz) {
       conditions.push('o.business_id = ?');
       params.push(String(effectiveBiz).trim());
+    }
+
+    const rawLoc = extractRawLocationId(req);
+    if (isAllLocationsToken(rawLoc)) {
+      return res.status(400).json({ success: false, message: 'Please select a specific business location.' });
+    }
+    if (rawLoc !== null || (req.locationScope === 'single' && req.locationId)) {
+      const targetLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : parseInt(rawLoc, 10);
+      if (Number.isFinite(targetLocId) && targetLocId > 0) {
+        conditions.push('o.location_id = ?');
+        params.push(targetLocId);
+      }
     }
 
     // Direct Order Number / Order ID search filter
@@ -1132,7 +1145,7 @@ async function getCustomerOrders(req, res) {
     const fetchLimit = limitNum + 1;
 
     const sql = `
-      SELECT o.id, o.order_number, o.business_id, o.order_type, o.order_status,
+      SELECT o.id, o.order_number, o.business_id, o.location_id, o.order_type, o.order_status,
              o.payment_status, o.payment_method, o.table_id, o.table_name,
              o.subtotal, o.discount_amount, o.tax_percentage, o.tax_amount,
              o.grand_total, o.payable_amount, o.created_at

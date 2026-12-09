@@ -36,12 +36,16 @@ async function ensureDynamicQrTable() {
 /**
  * Builds the customer Smart Ordering URL containing a dynamic session token.
  */
-function buildDynamicTableQrUrl(baseUrl, tableId, businessId, token) {
+function buildDynamicTableQrUrl(baseUrl, tableId, businessId, token, locationId = null) {
   const cleanBase = String(baseUrl || 'http://localhost:5173').replace(/\/+$/, '');
   const params = new URLSearchParams();
   params.set('tableId', String(tableId));
   if (businessId) {
     params.set('business_id', String(businessId).trim());
+  }
+  const parsedLoc = locationId != null ? parseInt(locationId, 10) : NaN;
+  if (Number.isFinite(parsedLoc) && parsedLoc > 0) {
+    params.set('location_id', String(parsedLoc));
   }
   params.set('token', String(token).trim());
   return `${cleanBase}/?${params.toString()}`;
@@ -125,9 +129,9 @@ async function createDynamicQrToken({ businessId, tableId, orderId = null, locat
 
 /**
  * Validates a Dynamic QR token scanned by a customer.
- * Ensures token exists, matches business/table, is still Active, and its linked order has not completed/cancelled.
+ * Ensures token exists, matches business/location/table, is still Active, and its linked order has not completed/cancelled.
  */
-async function validateDynamicQrToken({ token, businessId = null, tableId = null, runner = db }) {
+async function validateDynamicQrToken({ token, businessId = null, tableId = null, locationId = null, runner = db }) {
   await ensureDynamicQrTable();
 
   const cleanToken = String(token || '').trim();
@@ -244,11 +248,28 @@ async function validateDynamicQrToken({ token, businessId = null, tableId = null
     };
   }
 
+  const matchedTable = tableRows[0];
+  if (locationId != null && String(locationId).trim() !== '') {
+    const parsedReqLoc = parseInt(locationId, 10);
+    const effectiveLoc = matchedTable.location_id != null
+      ? Number(matchedTable.location_id)
+      : (row.location_id != null ? Number(row.location_id) : null);
+    if (!Number.isFinite(parsedReqLoc) || parsedReqLoc <= 0 || (effectiveLoc && effectiveLoc !== parsedReqLoc)) {
+      return {
+        valid: false,
+        expired: false,
+        code: 'QR_TOKEN_LOCATION_MISMATCH',
+        statusCode: 403,
+        message: 'QR code does not belong to this location.',
+      };
+    }
+  }
+
   return {
     valid: true,
     expired: false,
     tokenRow: row,
-    table: tableRows[0],
+    table: matchedTable,
   };
 }
 

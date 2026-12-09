@@ -12,7 +12,7 @@ import {
   HiCheckCircle,
   HiOutlineArrowLeft,
 } from 'react-icons/hi2';
-import { customerLogin } from '../api/api';
+import { customerLogin, getStoredBusinessId, getStoredLocationId } from '../api/api';
 
 export default function LoginView({
   landingImageUrl = '',
@@ -24,6 +24,7 @@ export default function LoginView({
   initialPassword = '',
   registrationNotice = '',
   businessId = null,
+  locationId = null,
   onLoginSuccess,
   onGoToSignUp,
   onBackToLanding,
@@ -55,14 +56,14 @@ export default function LoginView({
     setIsLoading(true);
 
     try {
-      const storedBiz = businessId
-        || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('smart_ordering_business_id') : null)
-        || (typeof localStorage !== 'undefined' ? localStorage.getItem('smart_ordering_business_id') : null);
+      const storedBiz = businessId || getStoredBusinessId();
+      const storedLoc = locationId || getStoredLocationId();
 
       const payload = {
         phone: phone.trim(),
         ...(registerWithPassword && password ? { password: password.trim() } : {}),
         ...(storedBiz ? { business_id: storedBiz } : {}),
+        ...(storedLoc ? { location_id: Number(storedLoc) } : {}),
       };
 
       const res = await customerLogin(payload);

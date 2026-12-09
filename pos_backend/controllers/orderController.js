@@ -18,7 +18,7 @@ const {
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
-const { computeRoundOff, getBusinessRoundOffSettings, resolveOrderRoundOffSettings } = require('../utils/roundOffCalculator');
+const { computeRoundOff, getBusinessRoundOffSettings } = require('../utils/roundOffCalculator');
 const { getPendingSyncForTerminal, parseTerminalId } = require('../utils/productSyncTracker');
 const {
   resolveOrderItemsWithModifiers,
@@ -26,8 +26,6 @@ const {
   attachOrderItemModifiersAndCombos,
 } = require('../utils/modifierHelper');
 const {
-  getDefaultBusinessId,
-  resolveBusinessIdFromReq,
   validateBusinessId,
 } = require('../utils/businessValidator');
 const {
@@ -51,7 +49,6 @@ async function shouldRunOrderCommission(conn, businessId, body, locationId = nul
 }
 const {
   isPointsPaymentMethod,
-  hasPointsPaymentUsed,
   computePointsValueInCurrency,
   computePointsRequiredForCurrency,
   calculateEarnedPoints,
@@ -481,6 +478,7 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
              ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
           WHERE COALESCE(pml_ov.is_enabled, pm.is_enabled) = 1`
       : 'SELECT pm.id, pm.name, pm.code, pm.available_in FROM payment_methods pm WHERE pm.is_enabled = 1';
+    /** @type {any[]} */
     const params = hasLoc ? [locNum] : [];
     if (businessId) {
       sql += ' AND (pm.business_id = ? OR pm.business_id IS NULL)';
@@ -647,14 +645,18 @@ function parseSplitPayments(val) {
  * validates available credits and deducts from customers table inside the given transaction.
  *
  * @param {object} runner - Database connection (transaction)
- * @param {object} opts
+ * @param {object} [opts={}]
+ * @param {string|null} [opts.businessId=null] - Business ID
+ * @param {number|null} [opts.locationId=null] - Location ID
  * @param {string} [opts.paymentMethod='Cash'] - Declared payment method (e.g. 'Cash', 'Split', etc.)
  * @param {Array|string|null} [opts.rawSplitPayments=null] - Array or JSON string of split payment items
- * @param {number} opts.payableAmount - Total payable amount for the order
- * @param {number|null} opts.customerId - Resolved customer ID
- * @param {string} opts.status - Order status (e.g. 'Completed', 'KitchenIn', 'Pending', 'Cancelled')
+ * @param {number} [opts.payableAmount=0] - Total payable amount for the order
+ * @param {number|null} [opts.customerId=null] - Resolved customer ID
+ * @param {string} [opts.status='Pending'] - Order status (e.g. 'Completed', 'KitchenIn', 'Pending', 'Cancelled')
+ * @param {boolean} [opts.shouldSettleBalances] - Whether to settle balances immediately
+ * @param {number} [opts.rawPointsUsed] - Explicit loyalty points requested
  * @param {string} [opts.channel='POS'] - Payment channel
- * @returns {Promise<{ ok: boolean, statusCode?: number, message?: string, paymentMethod?: string, splitLines?: Array, splitJson?: string|null, customerCredits?: number|null }>}
+ * @returns {Promise<{ ok: boolean, statusCode?: number, message?: string, paymentMethod?: string, splitLines?: Array, splitJson?: string|null, customerCredits?: number|null, customerPoints?: number|null, pointsRedeemed?: number, pointsConfig?: object|null }>}
  */
 async function validateOrderPayments(runner, {
   businessId = null,
@@ -1740,24 +1742,6 @@ async function redeemAndSnapshotCoupons(conn, { orderId, businessId, locationId 
     snapshots,
     snapshot: snapshots[0] || null,
   };
-}
-
-/**
- * Backward-compatible single-coupon wrapper around redeemAndSnapshotCoupons.
- */
-async function redeemAndSnapshotCoupon(conn, { orderId, businessId, coupon, actualDiscountAmount, quantity = 1 }) {
-  return redeemAndSnapshotCoupons(conn, {
-    orderId,
-    businessId,
-    appliedEntries: [
-      {
-        coupon,
-        quantity,
-        unit_discount_amount: round2(Number(actualDiscountAmount || 0) / Math.max(1, quantity)),
-        actual_discount_amount: round2(actualDiscountAmount),
-      },
-    ],
-  });
 }
 
 // POST /api/orders - Create Order (QuickSale or DineIn)
@@ -4027,788 +4011,788 @@ async function updateOrderStatus(req, res) {
         // Default true when terminal has no explicit record (legacy orders).
         const printReceipt = ord.terminal_print_receipt === null ? true : ord.terminal_print_receipt === 1;
 
-              // Table session completion teardown & Dynamic QR expiration
-              if(order_status === 'Completed' || order_status === 'Cancelled') {
-              let releasedTableOnUpdate = false;
-              if (ord.order_type === 'DineIn' && ord.table_id) {
-                const [activeCheck] = await db.execute(
-                  "SELECT COUNT(*) AS active_cnt FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
-                  [ord.table_id, orderIdNum]
-                );
-                if (activeCheck[0].active_cnt === 0) {
-                  releasedTableOnUpdate = true;
-                  await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
-                  emitToBusiness(bId, 'table.updated', {
-                    business_id: bId,
-                    location_id: orderLocationId,
-                    table_id: ord.table_id,
-                    status: 'Available',
-                  });
-                }
-              }
-
-              try {
-                await expireTokensForOrder({
-                  orderId: orderIdNum,
-                  businessId: bId,
-                  tableId: ord.table_id,
-                  expireAllForReleasedTable: releasedTableOnUpdate,
-                });
-              } catch (qrExpErr) {
-                console.warn('dynamic QR expire warning on updateOrderStatus:', qrExpErr.message);
-              }
-
-              if (order_status === 'Cancelled') {
-                await closeTicketsForOrder(orderIdNum, bId, ord);
-              }
+        // Table session completion teardown & Dynamic QR expiration
+        if (order_status === 'Completed' || order_status === 'Cancelled') {
+          let releasedTableOnUpdate = false;
+          if (ord.order_type === 'DineIn' && ord.table_id) {
+            const [activeCheck] = await db.execute(
+              "SELECT COUNT(*) AS active_cnt FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status IN ('Pending', 'KitchenIn') AND id <> ?",
+              [ord.table_id, orderIdNum]
+            );
+            if (activeCheck[0].active_cnt === 0) {
+              releasedTableOnUpdate = true;
+              await db.execute("UPDATE tables SET status = 'Available' WHERE id = ?", [ord.table_id]);
+              emitToBusiness(bId, 'table.updated', {
+                business_id: bId,
+                location_id: orderLocationId,
+                table_id: ord.table_id,
+                status: 'Available',
+              });
             }
+          }
 
-            // When any QuickSale order transitions to KitchenIn or Completed, create its
-            // kitchen-display ticket if one does not exist yet.
-            if (order_status === 'KitchenIn' || order_status === 'Completed') {
-              if (ord.order_type !== 'DineIn') {
-                const [ticketCheck] = await db.execute(
-                  'SELECT id FROM kitchen_tickets WHERE order_id = ?',
-                  [orderIdNum]
-                );
-                if (ticketCheck.length === 0) {
-                  const [orderItems] = await db.execute(
-                    'SELECT * FROM order_items WHERE order_id = ?',
-                    [orderIdNum]
-                  );
-                  await createTicketForOrder({
-                    orderId: orderIdNum,
-                    orderNumber: ord.order_number,
-                    orderType: ord.order_type,
-                    businessId: ord.business_id,
-                    locationId: ord.location_id ?? orderLocationId,
-                    tableId: ord.table_id,
-                    tableName: ord.table_name,
-                    customerName: ord.customer_name,
-                    items: orderItems,
-                  });
-                }
-              }
+          try {
+            await expireTokensForOrder({
+              orderId: orderIdNum,
+              businessId: bId,
+              tableId: ord.table_id,
+              expireAllForReleasedTable: releasedTableOnUpdate,
+            });
+          } catch (qrExpErr) {
+            console.warn('dynamic QR expire warning on updateOrderStatus:', qrExpErr.message);
+          }
+
+          if (order_status === 'Cancelled') {
+            await closeTicketsForOrder(orderIdNum, bId, ord);
+          }
+        }
+
+        // When any QuickSale order transitions to KitchenIn or Completed, create its
+        // kitchen-display ticket if one does not exist yet.
+        if (order_status === 'KitchenIn' || order_status === 'Completed') {
+          if (ord.order_type !== 'DineIn') {
+            const [ticketCheck] = await db.execute(
+              'SELECT id FROM kitchen_tickets WHERE order_id = ?',
+              [orderIdNum]
+            );
+            if (ticketCheck.length === 0) {
+              const [orderItems] = await db.execute(
+                'SELECT * FROM order_items WHERE order_id = ?',
+                [orderIdNum]
+              );
+              await createTicketForOrder({
+                orderId: orderIdNum,
+                orderNumber: ord.order_number,
+                orderType: ord.order_type,
+                businessId: ord.business_id,
+                locationId: ord.location_id ?? orderLocationId,
+                tableId: ord.table_id,
+                tableName: ord.table_name,
+                customerName: ord.customer_name,
+                items: orderItems,
+              });
             }
+          }
+        }
 
-            // Determine which terminal performed this update (if passed in request body)
-            const reqTermId = req.body?.terminal_id ? parseInt(req.body.terminal_id, 10) : null;
-            const actingTerminal = reqTermId ? await resolveTerminal(reqTermId, bId) : null;
+        // Determine which terminal performed this update (if passed in request body)
+        const reqTermId = req.body?.terminal_id ? parseInt(req.body.terminal_id, 10) : null;
+        const actingTerminal = reqTermId ? await resolveTerminal(reqTermId, bId) : null;
 
-            const broadcastTermId = actingTerminal?.id ?? ord.terminal_id;
-            const broadcastTermName = actingTerminal?.terminal_name ?? null;
-            const broadcastTermType = actingTerminal?.terminal_type ?? ord.terminal_type;
-            const broadcastPrintReceipt = actingTerminal
-              ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
-              : printReceipt;
+        const broadcastTermId = actingTerminal?.id ?? ord.terminal_id;
+        const broadcastTermName = actingTerminal?.terminal_name ?? null;
+        const broadcastTermType = actingTerminal?.terminal_type ?? ord.terminal_type;
+        const broadcastPrintReceipt = actingTerminal
+          ? (actingTerminal.print_receipt === 1 || actingTerminal.print_receipt === true)
+          : printReceipt;
 
-            const resolvedCustPoints =
-              finalUpdateCustomerPoints != null
-                ? finalUpdateCustomerPoints
-                : (ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0);
-            if (!isCompletingNow && order_status === 'Completed') {
-              await attachOrderPointsDetails([ord], db);
-            } else {
-              ord.points_earned = finalPointsEarned;
-              ord.points_redeemed = finalPointsRedeemed;
-            }
+        const resolvedCustPoints =
+          finalUpdateCustomerPoints != null
+            ? finalUpdateCustomerPoints
+            : (ord.customer_points != null ? parseInt(ord.customer_points, 10) : 0);
+        if (!isCompletingNow && order_status === 'Completed') {
+          await attachOrderPointsDetails([ord], db);
+        } else {
+          ord.points_earned = finalPointsEarned;
+          ord.points_redeemed = finalPointsRedeemed;
+        }
 
-            const eventPayload = {
+        const eventPayload = {
+          business_id: bId,
+          location_id: orderLocationId,
+          order_id: orderIdNum,
+          order_number: ord.order_number,
+          table_id: ord.table_id,
+          table_name: ord.table_name,
+          customer_id: ord.customer_id,
+          customer_name: ord.customer_name,
+          customer_phone: ord.customer_phone,
+          customer_credits: ord.customer_credits != null ? parseFloat(ord.customer_credits) : finalUpdateCustomerCredits,
+          customer_points: resolvedCustPoints,
+          points_earned: ord.points_earned,
+          points_redeemed: ord.points_redeemed,
+          payment_method: ord.payment_method,
+          split_payments: parseSplitPayments(ord.split_payments),
+          order_type: ord.order_type,
+          order_status: order_status,
+          terminal_id: broadcastTermId,
+          terminal_name: broadcastTermName,
+          terminal_type: broadcastTermType,
+          print_receipt: broadcastPrintReceipt,
+          subtotal: nextSubtotal,
+          discount_amount: nextDiscountAmount,
+          coupon_discount_amount: nextCouponDiscountAmount,
+          coupon_before_gst_amount: nextCouponBeforeGstAmount,
+          coupon_after_gst_amount: nextCouponAfterGstAmount,
+          coupon_deduction_mode: nextCouponDeductionMode,
+          applied_coupon_code: nextAppliedCouponCode,
+          applied_coupons: couponDetailsList,
+          coupon_details_list: couponDetailsList,
+          coupon_details: couponDetails,
+          tax_amount: nextTaxAmount,
+          grand_total: nextGrandTotal,
+        };
+
+        emitToBusiness(bId, 'order.updated', eventPayload);
+
+        if (order_status === 'Completed' || order_status === 'Cancelled') {
+          emitToBusiness(bId, 'order.completed', eventPayload);
+
+          // Notify patron's Smart Ordering device — table is now free.
+          if (ord.table_id) {
+            emitToTable(ord.table_id, 'table_order.completed', {
               business_id: bId,
               location_id: orderLocationId,
               order_id: orderIdNum,
               order_number: ord.order_number,
               table_id: ord.table_id,
-              table_name: ord.table_name,
-              customer_id: ord.customer_id,
-              customer_name: ord.customer_name,
-              customer_phone: ord.customer_phone,
-              customer_credits: ord.customer_credits != null ? parseFloat(ord.customer_credits) : finalUpdateCustomerCredits,
-              customer_points: resolvedCustPoints,
-              points_earned: ord.points_earned,
-              points_redeemed: ord.points_redeemed,
+              order_status: order_status,
               payment_method: ord.payment_method,
               split_payments: parseSplitPayments(ord.split_payments),
-              order_type: ord.order_type,
-              order_status: order_status,
-              terminal_id: broadcastTermId,
-              terminal_name: broadcastTermName,
-              terminal_type: broadcastTermType,
-              print_receipt: broadcastPrintReceipt,
-              subtotal: nextSubtotal,
-              discount_amount: nextDiscountAmount,
-              coupon_discount_amount: nextCouponDiscountAmount,
-              coupon_before_gst_amount: nextCouponBeforeGstAmount,
-              coupon_after_gst_amount: nextCouponAfterGstAmount,
-              coupon_deduction_mode: nextCouponDeductionMode,
-              applied_coupon_code: nextAppliedCouponCode,
-              applied_coupons: couponDetailsList,
-              coupon_details_list: couponDetailsList,
-              coupon_details: couponDetails,
-              tax_amount: nextTaxAmount,
-              grand_total: nextGrandTotal,
-            };
-
-            emitToBusiness(bId, 'order.updated', eventPayload);
-
-            if (order_status === 'Completed' || order_status === 'Cancelled') {
-              emitToBusiness(bId, 'order.completed', eventPayload);
-
-              // Notify patron's Smart Ordering device — table is now free.
-              if (ord.table_id) {
-                emitToTable(ord.table_id, 'table_order.completed', {
-                  business_id: bId,
-                  location_id: orderLocationId,
-                  order_id: orderIdNum,
-                  order_number: ord.order_number,
-                  table_id: ord.table_id,
-                  order_status: order_status,
-                  payment_method: ord.payment_method,
-                  split_payments: parseSplitPayments(ord.split_payments),
-                }, bId);
-              }
-            }
+            }, bId);
           }
-        } catch (notifyErr) {
-          console.error('Order status notification failed (non-fatal):', notifyErr.message);
         }
+      }
+    } catch (notifyErr) {
+      console.error('Order status notification failed (non-fatal):', notifyErr.message);
+    }
 
-        let responsePointsEarned = finalPointsEarned;
-        let responsePointsRedeemed = finalPointsRedeemed;
-        let responseCommissionType = commissionResult?.commission_type ?? (orderRow.commission_type ?? null);
-        let responseCommissionPct = commissionResult?.commission_percentage ?? (orderRow.commission_percentage != null ? Number(orderRow.commission_percentage) : null);
-        let responseCommissionAmt = commissionResult?.commission_amount ?? (orderRow.commission_amount != null ? round2(orderRow.commission_amount) : 0);
-        if (!isCompletingNow && order_status === 'Completed') {
-          const [refetched] = await db.execute(
-            `SELECT o.*, c.points AS customer_points
+    let responsePointsEarned = finalPointsEarned;
+    let responsePointsRedeemed = finalPointsRedeemed;
+    let responseCommissionType = commissionResult?.commission_type ?? (orderRow.commission_type ?? null);
+    let responseCommissionPct = commissionResult?.commission_percentage ?? (orderRow.commission_percentage != null ? Number(orderRow.commission_percentage) : null);
+    let responseCommissionAmt = commissionResult?.commission_amount ?? (orderRow.commission_amount != null ? round2(orderRow.commission_amount) : 0);
+    if (!isCompletingNow && order_status === 'Completed') {
+      const [refetched] = await db.execute(
+        `SELECT o.*, c.points AS customer_points
                FROM orders o
                LEFT JOIN customers c ON c.id = o.customer_id
               WHERE o.id = ? LIMIT 1`,
-            [orderIdNum]
-          );
-          if (refetched.length > 0) {
-            await attachOrderPointsDetails(refetched, db);
-            responsePointsEarned = refetched[0].points_earned;
-            responsePointsRedeemed = refetched[0].points_redeemed;
-            responseCommissionType = refetched[0].commission_type ?? responseCommissionType;
-            responseCommissionPct = refetched[0].commission_percentage != null
-              ? Number(refetched[0].commission_percentage)
-              : responseCommissionPct;
-            responseCommissionAmt = refetched[0].commission_amount != null
-              ? round2(refetched[0].commission_amount)
-              : responseCommissionAmt;
-            if (finalUpdateCustomerPoints == null && refetched[0].customer_points != null) {
-              finalUpdateCustomerPoints = parseInt(refetched[0].customer_points, 10);
-            }
-          }
+        [orderIdNum]
+      );
+      if (refetched.length > 0) {
+        await attachOrderPointsDetails(refetched, db);
+        responsePointsEarned = refetched[0].points_earned;
+        responsePointsRedeemed = refetched[0].points_redeemed;
+        responseCommissionType = refetched[0].commission_type ?? responseCommissionType;
+        responseCommissionPct = refetched[0].commission_percentage != null
+          ? Number(refetched[0].commission_percentage)
+          : responseCommissionPct;
+        responseCommissionAmt = refetched[0].commission_amount != null
+          ? round2(refetched[0].commission_amount)
+          : responseCommissionAmt;
+        if (finalUpdateCustomerPoints == null && refetched[0].customer_points != null) {
+          finalUpdateCustomerPoints = parseInt(refetched[0].customer_points, 10);
         }
-
-        return res.status(200).json({
-          success: true,
-          message: `Order status updated to ${order_status}.`,
-          location_id: orderLocationId,
-          payment_method: effectivePaymentMethod,
-          split_payments: splitLines.length > 0 ? splitLines : (splitJson ? parseSplitPayments(splitJson) : null),
-          subtotal: nextSubtotal,
-          discount_type: nextDiscountType,
-          discount_value: nextDiscountValue,
-          discount_amount: nextDiscountAmount,
-          applied_coupon_id: nextAppliedCouponId,
-          applied_coupon_code: nextAppliedCouponCode,
-          coupon_discount_amount: nextCouponDiscountAmount,
-          coupon_before_gst_amount: nextCouponBeforeGstAmount,
-          coupon_after_gst_amount: nextCouponAfterGstAmount,
-          coupon_deduction_mode: nextCouponDeductionMode,
-          applied_coupons: couponDetailsList,
-          coupon_details_list: couponDetailsList,
-          coupon_details: couponDetails,
-          tax_percentage: nextTaxPct,
-          tax_amount: nextTaxAmount,
-          grand_total: nextGrandTotal,
-          original_amount: origAmount,
-          round_off_amount: roundOffAmount,
-          payable_amount: payableAmount,
-          customer_credits: finalUpdateCustomerCredits,
-          customer_points: finalUpdateCustomerPoints ?? 0,
-          points_earned: responsePointsEarned,
-          points_redeemed: responsePointsRedeemed,
-          commission_type: responseCommissionType,
-          commission_percentage: responseCommissionPct,
-          commission_amount: responseCommissionAmt,
-        });
-      } catch (error) {
-        if (conn) {
-          try { await conn.rollback(); } catch (_) { }
-        }
-        console.error('updateOrderStatus error:', error);
-        return res.status(500).json({
-          success: false,
-          message: 'Internal server error.',
-        });
-      } finally {
-        if (conn) conn.release();
       }
     }
+
+    return res.status(200).json({
+      success: true,
+      message: `Order status updated to ${order_status}.`,
+      location_id: orderLocationId,
+      payment_method: effectivePaymentMethod,
+      split_payments: splitLines.length > 0 ? splitLines : (splitJson ? parseSplitPayments(splitJson) : null),
+      subtotal: nextSubtotal,
+      discount_type: nextDiscountType,
+      discount_value: nextDiscountValue,
+      discount_amount: nextDiscountAmount,
+      applied_coupon_id: nextAppliedCouponId,
+      applied_coupon_code: nextAppliedCouponCode,
+      coupon_discount_amount: nextCouponDiscountAmount,
+      coupon_before_gst_amount: nextCouponBeforeGstAmount,
+      coupon_after_gst_amount: nextCouponAfterGstAmount,
+      coupon_deduction_mode: nextCouponDeductionMode,
+      applied_coupons: couponDetailsList,
+      coupon_details_list: couponDetailsList,
+      coupon_details: couponDetails,
+      tax_percentage: nextTaxPct,
+      tax_amount: nextTaxAmount,
+      grand_total: nextGrandTotal,
+      original_amount: origAmount,
+      round_off_amount: roundOffAmount,
+      payable_amount: payableAmount,
+      customer_credits: finalUpdateCustomerCredits,
+      customer_points: finalUpdateCustomerPoints ?? 0,
+      points_earned: responsePointsEarned,
+      points_redeemed: responsePointsRedeemed,
+      commission_type: responseCommissionType,
+      commission_percentage: responseCommissionPct,
+      commission_amount: responseCommissionAmt,
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    console.error('updateOrderStatus error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error.',
+    });
+  } finally {
+    if (conn) conn.release();
+  }
+}
 
 // POST /api/orders/:id/kitchen-print - Claim the right to print the kitchen copy
 async function claimKitchenPrint(req, res) {
-      try {
-        const { id } = req.params;
+  try {
+    const { id } = req.params;
 
-        const found = await findOrderAcrossTables(db, id);
-        if (!found) {
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
-        if (found.row && !authorizeOrderReadLocation(found.row.location_id, req)) {
-          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
-        }
-
-        const [result] = await db.execute(
-          `UPDATE \`${found.table}\` SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL`,
-          [id]
-        );
-
-        const claimed = result.affectedRows > 0;
-        return res.status(200).json({
-          success: true,
-          claimed,
-          message: claimed
-            ? 'Kitchen print claimed.'
-            : 'Kitchen copy has already been printed for this order.',
-        });
-      } catch (error) {
-        console.error('claimKitchenPrint error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      }
+    const found = await findOrderAcrossTables(db, id);
+    if (!found) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    if (found.row && !authorizeOrderReadLocation(found.row.location_id, req)) {
+      return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
     }
 
-    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-    //  INCREMENTAL KITCHEN IN
-    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+    const [result] = await db.execute(
+      `UPDATE \`${found.table}\` SET kitchen_printed_at = NOW() WHERE id = ? AND kitchen_printed_at IS NULL`,
+      [id]
+    );
 
-    /**
-     * Identity of one kitchen line.
-     */
-    function itemKeyFor(productId, productName, price) {
-      const raw = [
-        productId === null || productId === undefined
-          ? 0
-          : parseInt(productId, 10) || 0,
-        String(productName === null || productName === undefined ? '' : productName),
-        (Number(price) || 0).toFixed(2),
-      ].join('|');
+    const claimed = result.affectedRows > 0;
+    return res.status(200).json({
+      success: true,
+      claimed,
+      message: claimed
+        ? 'Kitchen print claimed.'
+        : 'Kitchen copy has already been printed for this order.',
+    });
+  } catch (error) {
+    console.error('claimKitchenPrint error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
 
-      return crypto.createHash('sha1').update(raw, 'utf8').digest('hex');
-    }
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+//  INCREMENTAL KITCHEN IN
+// â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
-    /** What the table has ordered right now, collapsed by kitchen identity. */
-    async function readCurrentKitchenLines(runner, orderId) {
-      const [rows] = await runner.execute(
-        `SELECT oi.id, oi.product_id, oi.product_name, oi.quantity, oi.price,
+/**
+ * Identity of one kitchen line.
+ */
+function itemKeyFor(productId, productName, price) {
+  const raw = [
+    productId === null || productId === undefined
+      ? 0
+      : parseInt(productId, 10) || 0,
+    String(productName === null || productName === undefined ? '' : productName),
+    (Number(price) || 0).toFixed(2),
+  ].join('|');
+
+  return crypto.createHash('sha1').update(raw, 'utf8').digest('hex');
+}
+
+/** What the table has ordered right now, collapsed by kitchen identity. */
+async function readCurrentKitchenLines(runner, orderId) {
+  const [rows] = await runner.execute(
+    `SELECT oi.id, oi.product_id, oi.product_name, oi.quantity, oi.price,
                 oi.product_type, oi.base_price, oi.modifiers_total, oi.combo_items_json,
                 p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled
            FROM order_items oi
            LEFT JOIN products p ON p.id = oi.product_id
           WHERE oi.order_id = ?
           ORDER BY oi.id ASC`,
-        [orderId]
-      );
+    [orderId]
+  );
 
-      await attachOrderItemModifiersAndCombos(runner, rows);
+  await attachOrderItemModifiersAndCombos(runner, rows);
 
-      const lines = new Map();
-      for (const row of rows) {
-        const key = itemKeyFor(row.product_id, row.product_name, row.price);
-        const existing = lines.get(key);
-        if (existing) {
-          existing.quantity += parseInt(row.quantity, 10) || 0;
-          continue;
-        }
-        lines.set(key, {
-          item_key: key,
-          product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
-          category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
-          label_printer_enabled: Boolean(row.label_printer_enabled),
-          product_name: row.product_name,
-          price: Number(row.price) || 0,
-          base_price: row.base_price != null ? Number(row.base_price) : Number(row.price) || 0,
-          modifiers_total: Number(row.modifiers_total) || 0,
-          product_type: row.product_type || 'normal',
-          combo_items: Array.isArray(row.combo_items) ? row.combo_items : [],
-          modifiers: Array.isArray(row.modifiers) ? row.modifiers : [],
-          quantity: parseInt(row.quantity, 10) || 0,
-        });
-      }
-      return lines;
+  const lines = new Map();
+  for (const row of rows) {
+    const key = itemKeyFor(row.product_id, row.product_name, row.price);
+    const existing = lines.get(key);
+    if (existing) {
+      existing.quantity += parseInt(row.quantity, 10) || 0;
+      continue;
     }
+    lines.set(key, {
+      item_key: key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
+      label_printer_enabled: Boolean(row.label_printer_enabled),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      base_price: row.base_price != null ? Number(row.base_price) : Number(row.price) || 0,
+      modifiers_total: Number(row.modifiers_total) || 0,
+      product_type: row.product_type || 'normal',
+      combo_items: Array.isArray(row.combo_items) ? row.combo_items : [],
+      modifiers: Array.isArray(row.modifiers) ? row.modifiers : [],
+      quantity: parseInt(row.quantity, 10) || 0,
+    });
+  }
+  return lines;
+}
 
-    /** What the kitchen has already been told about this order. */
-    async function readSentKitchenLines(runner, orderId) {
-      const [rows] = await runner.execute(
-        'SELECT oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id FROM order_kitchen_items oki LEFT JOIN products p ON p.id = oki.product_id WHERE oki.order_id = ? ORDER BY oki.id ASC',
-        [orderId]
-      );
+/** What the kitchen has already been told about this order. */
+async function readSentKitchenLines(runner, orderId) {
+  const [rows] = await runner.execute(
+    'SELECT oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id FROM order_kitchen_items oki LEFT JOIN products p ON p.id = oki.product_id WHERE oki.order_id = ? ORDER BY oki.id ASC',
+    [orderId]
+  );
 
-      const lines = new Map();
-      for (const row of rows) {
-        lines.set(row.item_key, {
-          item_key: row.item_key,
-          product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
-          category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
-          product_name: row.product_name,
-          price: Number(row.price) || 0,
-          quantity: parseInt(row.sent_quantity, 10) || 0,
-        });
-      }
-      return lines;
-    }
+  const lines = new Map();
+  for (const row of rows) {
+    lines.set(row.item_key, {
+      item_key: row.item_key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null || row.category_id === undefined ? null : parseInt(row.category_id, 10),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      quantity: parseInt(row.sent_quantity, 10) || 0,
+    });
+  }
+  return lines;
+}
 
-    /**
-     * What still has to reach the kitchen.
-     */
-    function computeKitchenDelta(current, sent) {
-      const newItems = [];
-      const voidItems = [];
+/**
+ * What still has to reach the kitchen.
+ */
+function computeKitchenDelta(current, sent) {
+  const newItems = [];
+  const voidItems = [];
 
-      for (const line of current.values()) {
-        const alreadySent = sent.has(line.item_key) ? sent.get(line.item_key).quantity : 0;
-        const additional = line.quantity - alreadySent;
-        if (additional > 0) newItems.push({ ...line, quantity: additional });
-      }
+  for (const line of current.values()) {
+    const alreadySent = sent.has(line.item_key) ? sent.get(line.item_key).quantity : 0;
+    const additional = line.quantity - alreadySent;
+    if (additional > 0) newItems.push({ ...line, quantity: additional });
+  }
 
-      for (const line of sent.values()) {
-        const stillOrdered = current.has(line.item_key) ? current.get(line.item_key).quantity : 0;
-        const removed = line.quantity - stillOrdered;
-        if (removed > 0) voidItems.push({ ...line, quantity: removed });
-      }
+  for (const line of sent.values()) {
+    const stillOrdered = current.has(line.item_key) ? current.get(line.item_key).quantity : 0;
+    const removed = line.quantity - stillOrdered;
+    if (removed > 0) voidItems.push({ ...line, quantity: removed });
+  }
 
-      return { newItems, voidItems };
-    }
+  return { newItems, voidItems };
+}
 
-    const KITCHEN_BATCH_STALE_SECONDS = 120;
+const KITCHEN_BATCH_STALE_SECONDS = 120;
 
-    // POST /api/orders/:id/kitchen-batch
-    async function claimKitchenBatch(req, res) {
-      const { id } = req.params;
-      const orderId = parseInt(id, 10);
-      if (!orderId) {
-        return res.status(400).json({ success: false, message: 'Valid order id required.' });
-      }
+// POST /api/orders/:id/kitchen-batch
+async function claimKitchenBatch(req, res) {
+  const { id } = req.params;
+  const orderId = parseInt(id, 10);
+  if (!orderId) {
+    return res.status(400).json({ success: false, message: 'Valid order id required.' });
+  }
 
-      let conn;
-      try {
-        conn = await db.getConnection();
-        await conn.beginTransaction();
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
 
-        let [orderRows] = await conn.execute(
-          `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
+    let [orderRows] = await conn.execute(
+      `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
               c.name AS customer_name, c.phone AS customer_phone,
               o.terminal_name, o.created_at
          FROM transactions o
          LEFT JOIN customers c ON o.customer_id = c.id
         WHERE o.id = ? FOR UPDATE`,
-          [orderId]
-        );
-        if (orderRows.length === 0) {
-          [orderRows] = await conn.execute(
-            `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
+      [orderId]
+    );
+    if (orderRows.length === 0) {
+      [orderRows] = await conn.execute(
+        `SELECT o.id, o.business_id, o.location_id, o.order_number, o.order_type, o.order_status, o.table_name,
                 c.name AS customer_name, c.phone AS customer_phone,
                 o.terminal_name, o.created_at
            FROM orders o
            LEFT JOIN customers c ON o.customer_id = c.id
           WHERE o.id = ? FOR UPDATE`,
-            [orderId]
-          );
-        }
-        if (orderRows.length === 0) {
-          await conn.rollback();
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
-        if (!authorizeOrderReadLocation(orderRows[0].location_id, req)) {
-          await conn.rollback();
-          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
-        }
+        [orderId]
+      );
+    }
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    if (!authorizeOrderReadLocation(orderRows[0].location_id, req)) {
+      await conn.rollback();
+      return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
+    }
 
-        await conn.execute(
-          `UPDATE kitchen_print_batches
+    await conn.execute(
+      `UPDATE kitchen_print_batches
          SET status = 'Abandoned', settled_at = NOW()
        WHERE order_id = ? AND status = 'Claimed'
          AND created_at < (NOW() - INTERVAL ${KITCHEN_BATCH_STALE_SECONDS} SECOND)`,
-          [orderId]
-        );
+      [orderId]
+    );
 
-        const [openBatches] = await conn.execute(
-          `SELECT id FROM kitchen_print_batches WHERE order_id = ? AND status = 'Claimed' LIMIT 1`,
-          [orderId]
-        );
-        if (openBatches.length > 0) {
-          await conn.commit();
-          return res.status(200).json({
-            success: true,
-            claimed: false,
-            busy: true,
-            message: 'Another terminal is printing this order right now.',
-          });
-        }
-
-        const current = await readCurrentKitchenLines(conn, orderId);
-        const sent = await readSentKitchenLines(conn, orderId);
-        const { newItems, voidItems } = computeKitchenDelta(current, sent);
-
-        if (newItems.length === 0 && voidItems.length === 0) {
-          await conn.commit();
-          return res.status(200).json({
-            success: true,
-            claimed: false,
-            busy: false,
-            has_pending: false,
-            first_send: sent.size === 0,
-            new_items: [],
-            void_items: [],
-            message: 'The kitchen already has everything on this order.',
-          });
-        }
-
-        const payload = JSON.stringify({ new_items: newItems, void_items: voidItems });
-        const terminalId = req.body && req.body.terminal_id
-          ? parseInt(req.body.terminal_id, 10) || null
-          : null;
-
-        const [inserted] = await conn.execute(
-          'INSERT INTO kitchen_print_batches (order_id, business_id, location_id, terminal_id, status, payload) VALUES (?, ?, ?, ?, ?, ?)',
-          [orderId, orderRows[0].business_id || null, orderRows[0].location_id || null, terminalId, 'Claimed', payload]
-        );
-
-        await conn.commit();
-
-        return res.status(200).json({
-          success: true,
-          claimed: true,
-          busy: false,
-          has_pending: true,
-          batch_id: inserted.insertId,
-          first_send: sent.size === 0,
-          new_items: newItems,
-          void_items: voidItems,
-          order: orderRows[0],
-        });
-      } catch (error) {
-        if (conn) {
-          try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
-        }
-        console.error('claimKitchenBatch error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      } finally {
-        if (conn) conn.release();
-      }
+    const [openBatches] = await conn.execute(
+      `SELECT id FROM kitchen_print_batches WHERE order_id = ? AND status = 'Claimed' LIMIT 1`,
+      [orderId]
+    );
+    if (openBatches.length > 0) {
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        claimed: false,
+        busy: true,
+        message: 'Another terminal is printing this order right now.',
+      });
     }
 
-    // POST /api/orders/:id/kitchen-batch/:batchId/settle   body: { printed: bool }
-    async function settleKitchenBatch(req, res) {
-      const orderId = parseInt(req.params.id, 10);
-      const batchId = parseInt(req.params.batchId, 10);
-      const printed = req.body ? req.body.printed === true : false;
+    const current = await readCurrentKitchenLines(conn, orderId);
+    const sent = await readSentKitchenLines(conn, orderId);
+    const { newItems, voidItems } = computeKitchenDelta(current, sent);
 
-      if (!orderId || !batchId) {
-        return res.status(400).json({ success: false, message: 'Valid order and batch id required.' });
-      }
+    if (newItems.length === 0 && voidItems.length === 0) {
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        claimed: false,
+        busy: false,
+        has_pending: false,
+        first_send: sent.size === 0,
+        new_items: [],
+        void_items: [],
+        message: 'The kitchen already has everything on this order.',
+      });
+    }
 
-      let conn;
-      try {
-        conn = await db.getConnection();
-        await conn.beginTransaction();
+    const payload = JSON.stringify({ new_items: newItems, void_items: voidItems });
+    const terminalId = req.body && req.body.terminal_id
+      ? parseInt(req.body.terminal_id, 10) || null
+      : null;
 
-        const [rows] = await conn.execute(
-          'SELECT id, status, payload FROM kitchen_print_batches WHERE id = ? AND order_id = ? FOR UPDATE',
-          [batchId, orderId]
-        );
-        if (rows.length === 0) {
-          await conn.rollback();
-          return res.status(404).json({ success: false, message: 'Kitchen batch not found.' });
-        }
+    const [inserted] = await conn.execute(
+      'INSERT INTO kitchen_print_batches (order_id, business_id, location_id, terminal_id, status, payload) VALUES (?, ?, ?, ?, ?, ?)',
+      [orderId, orderRows[0].business_id || null, orderRows[0].location_id || null, terminalId, 'Claimed', payload]
+    );
 
-        const batch = rows[0];
-        if (batch.status !== 'Claimed') {
-          await conn.commit();
-          return res.status(200).json({
-            success: true,
-            settled: false,
-            committed: batch.status === 'Printed',
-            message: `Batch was already ${batch.status.toLowerCase()}.`,
-          });
-        }
+    await conn.commit();
 
-        if (!printed) {
-          await conn.execute(
-            `UPDATE kitchen_print_batches SET status = 'Abandoned', settled_at = NOW() WHERE id = ?`,
-            [batchId]
-          );
-          await conn.commit();
-          return res.status(200).json({
-            success: true,
-            settled: true,
-            committed: false,
-            message: 'Nothing printed, so nothing was marked as sent.',
-          });
-        }
+    return res.status(200).json({
+      success: true,
+      claimed: true,
+      busy: false,
+      has_pending: true,
+      batch_id: inserted.insertId,
+      first_send: sent.size === 0,
+      new_items: newItems,
+      void_items: voidItems,
+      order: orderRows[0],
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
+    }
+    console.error('claimKitchenBatch error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
+  }
+}
 
-        let parsed = { new_items: [], void_items: [] };
-        try {
-          parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
-        } catch (_) {
-          parsed = { new_items: [], void_items: [] };
-        }
+// POST /api/orders/:id/kitchen-batch/:batchId/settle   body: { printed: bool }
+async function settleKitchenBatch(req, res) {
+  const orderId = parseInt(req.params.id, 10);
+  const batchId = parseInt(req.params.batchId, 10);
+  const printed = req.body ? req.body.printed === true : false;
 
-        for (const item of parsed.new_items || []) {
-          await conn.execute(
-            `INSERT INTO order_kitchen_items
+  if (!orderId || !batchId) {
+    return res.status(400).json({ success: false, message: 'Valid order and batch id required.' });
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [rows] = await conn.execute(
+      'SELECT id, status, payload FROM kitchen_print_batches WHERE id = ? AND order_id = ? FOR UPDATE',
+      [batchId, orderId]
+    );
+    if (rows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Kitchen batch not found.' });
+    }
+
+    const batch = rows[0];
+    if (batch.status !== 'Claimed') {
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        settled: false,
+        committed: batch.status === 'Printed',
+        message: `Batch was already ${batch.status.toLowerCase()}.`,
+      });
+    }
+
+    if (!printed) {
+      await conn.execute(
+        `UPDATE kitchen_print_batches SET status = 'Abandoned', settled_at = NOW() WHERE id = ?`,
+        [batchId]
+      );
+      await conn.commit();
+      return res.status(200).json({
+        success: true,
+        settled: true,
+        committed: false,
+        message: 'Nothing printed, so nothing was marked as sent.',
+      });
+    }
+
+    let parsed = { new_items: [], void_items: [] };
+    try {
+      parsed = typeof batch.payload === 'string' ? JSON.parse(batch.payload) : batch.payload;
+    } catch (_) {
+      parsed = { new_items: [], void_items: [] };
+    }
+
+    for (const item of parsed.new_items || []) {
+      await conn.execute(
+        `INSERT INTO order_kitchen_items
            (order_id, item_key, product_id, product_name, price, sent_quantity)
          VALUES (?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            sent_quantity = sent_quantity + VALUES(sent_quantity),
            product_name  = VALUES(product_name),
            price         = VALUES(price)`,
-            [
-              orderId,
-              item.item_key,
-              item.product_id === null || item.product_id === undefined ? null : item.product_id,
-              item.product_name,
-              Number(item.price) || 0,
-              parseInt(item.quantity, 10) || 0,
-            ]
-          );
-        }
+        [
+          orderId,
+          item.item_key,
+          item.product_id === null || item.product_id === undefined ? null : item.product_id,
+          item.product_name,
+          Number(item.price) || 0,
+          parseInt(item.quantity, 10) || 0,
+        ]
+      );
+    }
 
-        for (const item of parsed.void_items || []) {
-          await conn.execute(
-            `UPDATE order_kitchen_items
+    for (const item of parsed.void_items || []) {
+      await conn.execute(
+        `UPDATE order_kitchen_items
             SET sent_quantity = GREATEST(sent_quantity - ?, 0)
           WHERE order_id = ? AND item_key = ?`,
-            [parseInt(item.quantity, 10) || 0, orderId, item.item_key]
-          );
-        }
-
-        await conn.execute(
-          'DELETE FROM order_kitchen_items WHERE order_id = ? AND sent_quantity <= 0',
-          [orderId]
-        );
-
-        await conn.execute(
-          `UPDATE kitchen_print_batches SET status = 'Printed', settled_at = NOW() WHERE id = ?`,
-          [batchId]
-        );
-
-        await conn.commit();
-        return res.status(200).json({
-          success: true,
-          settled: true,
-          committed: true,
-          message: 'Kitchen state updated.',
-        });
-      } catch (error) {
-        if (conn) {
-          try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
-        }
-        console.error('settleKitchenBatch error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      } finally {
-        if (conn) conn.release();
-      }
+        [parseInt(item.quantity, 10) || 0, orderId, item.item_key]
+      );
     }
 
-    // GET /api/orders/:id/kitchen-pending
-    async function getKitchenPending(req, res) {
-      try {
-        const orderId = parseInt(req.params.id, 10);
-        if (!orderId) {
-          return res.status(400).json({ success: false, message: 'Valid order id required.' });
-        }
+    await conn.execute(
+      'DELETE FROM order_kitchen_items WHERE order_id = ? AND sent_quantity <= 0',
+      [orderId]
+    );
 
-        const foundOrder = await findOrderAcrossTables(db, orderId);
-        if (!foundOrder) {
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
-        if (foundOrder.row && !authorizeOrderReadLocation(foundOrder.row.location_id, req)) {
-          return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
-        }
+    await conn.execute(
+      `UPDATE kitchen_print_batches SET status = 'Printed', settled_at = NOW() WHERE id = ?`,
+      [batchId]
+    );
 
-        const current = await readCurrentKitchenLines(db, orderId);
-        const sent = await readSentKitchenLines(db, orderId);
-        const { newItems, voidItems } = computeKitchenDelta(current, sent);
+    await conn.commit();
+    return res.status(200).json({
+      success: true,
+      settled: true,
+      committed: true,
+      message: 'Kitchen state updated.',
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { /* transaction is already gone */ }
+    }
+    console.error('settleKitchenBatch error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  } finally {
+    if (conn) conn.release();
+  }
+}
 
-        return res.status(200).json({
-          success: true,
-          has_pending: newItems.length > 0 || voidItems.length > 0,
-          first_send: sent.size === 0,
-          new_items: newItems,
-          void_items: voidItems,
-          kitchen_sent_items: [...sent.values()],
-        });
-      } catch (error) {
-        console.error('getKitchenPending error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      }
+// GET /api/orders/:id/kitchen-pending
+async function getKitchenPending(req, res) {
+  try {
+    const orderId = parseInt(req.params.id, 10);
+    if (!orderId) {
+      return res.status(400).json({ success: false, message: 'Valid order id required.' });
     }
 
-    /**
-     * Kitchen state for a list of orders, keyed by order id.
-     */
-    async function attachKitchenSentItems(orders) {
-      if (!Array.isArray(orders) || orders.length === 0) return;
+    const foundOrder = await findOrderAcrossTables(db, orderId);
+    if (!foundOrder) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    if (foundOrder.row && !authorizeOrderReadLocation(foundOrder.row.location_id, req)) {
+      return res.status(403).json({ success: false, message: 'Order belongs to another business location.' });
+    }
 
-      const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
-      if (ids.length === 0) return;
+    const current = await readCurrentKitchenLines(db, orderId);
+    const sent = await readSentKitchenLines(db, orderId);
+    const { newItems, voidItems } = computeKitchenDelta(current, sent);
 
-      const [rows] = await db.query(
-        `SELECT oki.order_id, oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id
+    return res.status(200).json({
+      success: true,
+      has_pending: newItems.length > 0 || voidItems.length > 0,
+      first_send: sent.size === 0,
+      new_items: newItems,
+      void_items: voidItems,
+      kitchen_sent_items: [...sent.values()],
+    });
+  } catch (error) {
+    console.error('getKitchenPending error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+/**
+ * Kitchen state for a list of orders, keyed by order id.
+ */
+async function attachKitchenSentItems(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
+  if (ids.length === 0) return;
+
+  const [rows] = await db.query(
+    `SELECT oki.order_id, oki.item_key, oki.product_id, oki.product_name, oki.price, oki.sent_quantity, p.category_id
      FROM order_kitchen_items oki
      LEFT JOIN products p ON p.id = oki.product_id
      WHERE oki.order_id IN (?) AND oki.sent_quantity > 0
      ORDER BY oki.id ASC`,
-        [ids]
-      );
+    [ids]
+  );
 
-      const byOrder = new Map();
-      for (const row of rows) {
-        const list = byOrder.get(row.order_id) || [];
-        list.push({
-          item_key: row.item_key,
-          product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
-          category_id: row.category_id === null ? null : parseInt(row.category_id, 10),
-          product_name: row.product_name,
-          price: Number(row.price) || 0,
-          quantity: parseInt(row.sent_quantity, 10) || 0,
-        });
-        byOrder.set(row.order_id, list);
-      }
+  const byOrder = new Map();
+  for (const row of rows) {
+    const list = byOrder.get(row.order_id) || [];
+    list.push({
+      item_key: row.item_key,
+      product_id: row.product_id === null ? null : parseInt(row.product_id, 10),
+      category_id: row.category_id === null ? null : parseInt(row.category_id, 10),
+      product_name: row.product_name,
+      price: Number(row.price) || 0,
+      quantity: parseInt(row.sent_quantity, 10) || 0,
+    });
+    byOrder.set(row.order_id, list);
+  }
 
-      for (const order of orders) {
-        order.kitchen_sent_items = byOrder.get(parseInt(order.id, 10)) || [];
-      }
+  for (const order of orders) {
+    order.kitchen_sent_items = byOrder.get(parseInt(order.id, 10)) || [];
+  }
+}
+
+/**
+ * Voided kitchen items for a list of orders, preferring `kitchen_tickets.void_items`
+ * with printed `kitchen_print_batches` fallback for legacy rows.
+ */
+async function attachKitchenVoidItems(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
+  if (ids.length === 0) return;
+
+  const byOrder = await readVoidItemsByOrderIds(ids);
+
+  for (const order of orders) {
+    order.void_items = byOrder.get(parseInt(order.id, 10)) || [];
+  }
+}
+
+// GET /api/orders/:id - Get single order by ID
+async function getOrderById(req, res) {
+  try {
+    const { id } = req.params;
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    /**
-     * Voided kitchen items for a list of orders, preferring `kitchen_tickets.void_items`
-     * with printed `kitchen_print_batches` fallback for legacy rows.
-     */
-    async function attachKitchenVoidItems(orders) {
-      if (!Array.isArray(orders) || orders.length === 0) return;
+    const locFilter = buildLocationFilterSql('o.location_id', req);
 
-      const ids = orders.map((o) => parseInt(o.id, 10)).filter(Boolean);
-      if (ids.length === 0) return;
-
-      const byOrder = await readVoidItemsByOrderIds(ids);
-
-      for (const order of orders) {
-        order.void_items = byOrder.get(parseInt(order.id, 10)) || [];
-      }
-    }
-
-    // GET /api/orders/:id - Get single order by ID
-    async function getOrderById(req, res) {
-      try {
-        const { id } = req.params;
-        const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
-        if (!businessId) {
-          return res.status(400).json({ success: false, message: 'Business ID is required.' });
-        }
-
-        const locFilter = buildLocationFilterSql('o.location_id', req);
-
-        let [rows] = await db.execute(
-          `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+    let [rows] = await db.execute(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
          FROM transactions o
          LEFT JOIN customers c ON o.customer_id = c.id
         WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
-          [id, businessId, ...locFilter.params]
-        );
-        if (rows.length === 0) {
-          [rows] = await db.execute(
-            `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+      [id, businessId, ...locFilter.params]
+    );
+    if (rows.length === 0) {
+      [rows] = await db.execute(
+        `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
            FROM orders o
            LEFT JOIN customers c ON o.customer_id = c.id
           WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
-            [id, businessId, ...locFilter.params]
-          );
-        }
-
-        if (rows.length === 0) {
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
-
-        const order = rows[0];
-        order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
-        const [items] = await db.execute(
-          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-          [id]
-        );
-        order.items = items;
-        const parsedSplit = parseSplitPayments(order.split_payments);
-        order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
-
-        // Attach itemized payment records from order_payments
-        const [paymentRows] = await db.execute(
-          'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
-          [order.id]
-        );
-        order.order_payments = paymentRows;
-        order.payments = paymentRows;
-
-        await attachKitchenSentItems([order]);
-        await attachKitchenVoidItems([order]);
-        await attachCouponDetails([order]);
-        await attachOrderItemModifiersAndCombos(db, [order]);
-        const orderRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
-        attachRefundSummaries([order], orderRoSettings);
-        await attachOrderPointsDetails([order], db);
-
-        // Attach refund records if any
-        const [refundRows] = await db.execute(
-          'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
-          [id, businessId]
-        );
-        const [refundPaymentRows] = await db.execute(
-          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
-          [id, businessId]
-        );
-        order.refund_payments = refundPaymentRows;
-        order.refunds = refundRows.map((r) => {
-          const rItems = parseJsonField(r.items, []);
-          const rTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
-          const rBreakdown = parseJsonField(r.refund_breakdown, null);
-          return {
-            ...r,
-            items: Array.isArray(rItems) ? rItems : [],
-            refund_tax_breakdown: Array.isArray(rTaxBreakdown) ? rTaxBreakdown : [],
-            refund_breakdown: rBreakdown,
-          };
-        });
-        order.refund_destination_totals = buildRefundDestinationTotals(
-          order.refunds,
-          refundPaymentRows
-        );
-        order.original_payments = extractOriginalPaymentLines(order, paymentRows);
-        stripOrderCommissionFields(order);
-
-        return res.status(200).json({ success: true, order });
-      } catch (error) {
-        console.error('getOrderById error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      }
+        [id, businessId, ...locFilter.params]
+      );
     }
 
-    // GET /api/orders/active-table/:tableId - Get active order for a table
-    async function getActiveOrderByTable(req, res) {
-      try {
-        const { tableId } = req.params;
-        const tId = parseInt(tableId, 10);
-        if (isNaN(tId)) {
-          return res.status(400).json({ success: false, message: 'Invalid table ID.' });
-        }
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
 
-        const suppliedBiz = req.query.businessId || req.query.business_id || req.headers['x-business-id'] || req.user?.business_id || null;
+    const order = rows[0];
+    order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
+    const [items] = await db.execute(
+      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [id]
+    );
+    order.items = items;
+    const parsedSplit = parseSplitPayments(order.split_payments);
+    order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
 
-        let query = `
+    // Attach itemized payment records from order_payments
+    const [paymentRows] = await db.execute(
+      'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [order.id]
+    );
+    order.order_payments = paymentRows;
+    order.payments = paymentRows;
+
+    await attachKitchenSentItems([order]);
+    await attachKitchenVoidItems([order]);
+    await attachCouponDetails([order]);
+    await attachOrderItemModifiersAndCombos(db, [order]);
+    const orderRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
+    attachRefundSummaries([order], orderRoSettings);
+    await attachOrderPointsDetails([order], db);
+
+    // Attach refund records if any
+    const [refundRows] = await db.execute(
+      'SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? ORDER BY created_at DESC',
+      [id, businessId]
+    );
+    const [refundPaymentRows] = await db.execute(
+      `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+      [id, businessId]
+    );
+    order.refund_payments = refundPaymentRows;
+    order.refunds = refundRows.map((r) => {
+      const rItems = parseJsonField(r.items, []);
+      const rTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
+      const rBreakdown = parseJsonField(r.refund_breakdown, null);
+      return {
+        ...r,
+        items: Array.isArray(rItems) ? rItems : [],
+        refund_tax_breakdown: Array.isArray(rTaxBreakdown) ? rTaxBreakdown : [],
+        refund_breakdown: rBreakdown,
+      };
+    });
+    order.refund_destination_totals = buildRefundDestinationTotals(
+      order.refunds,
+      refundPaymentRows
+    );
+    order.original_payments = extractOriginalPaymentLines(order, paymentRows);
+    stripOrderCommissionFields(order);
+
+    return res.status(200).json({ success: true, order });
+  } catch (error) {
+    console.error('getOrderById error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// GET /api/orders/active-table/:tableId - Get active order for a table
+async function getActiveOrderByTable(req, res) {
+  try {
+    const { tableId } = req.params;
+    const tId = parseInt(tableId, 10);
+    if (isNaN(tId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const suppliedBiz = req.query.businessId || req.query.business_id || req.headers['x-business-id'] || req.user?.business_id || null;
+
+    let query = `
       SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
              t.table_name, t.floor_id, f.name AS floor_name
       FROM transactions o
@@ -4817,151 +4801,153 @@ async function claimKitchenPrint(req, res) {
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
     `;
-        const params = [tId];
+    /** @type {any[]} */
+    const params = [tId];
 
-        if (suppliedBiz) {
-          query += ' AND (o.business_id = ? OR t.business_id = ?)';
-          params.push(String(suppliedBiz).trim(), String(suppliedBiz).trim());
-        }
-        if (req.user || extractRawLocationId(req) !== null) {
-          const tblLocFilter = buildLocationFilterSql('t.location_id', req);
-          query += ` AND ${tblLocFilter.clause}`;
-          params.push(...tblLocFilter.params);
-        }
+    if (suppliedBiz) {
+      query += ' AND (o.business_id = ? OR t.business_id = ?)';
+      params.push(String(suppliedBiz).trim(), String(suppliedBiz).trim());
+    }
+    if (req.user || extractRawLocationId(req) !== null) {
+      const tblLocFilter = buildLocationFilterSql('t.location_id', req);
+      query += ` AND ${tblLocFilter.clause}`;
+      params.push(...tblLocFilter.params);
+    }
 
-        query += ' ORDER BY o.created_at DESC LIMIT 1';
+    query += ' ORDER BY o.created_at DESC LIMIT 1';
 
-        const [rows] = await db.execute(query, params);
+    const [rows] = await db.execute(query, params);
 
-        if (rows.length === 0) {
-          return res.status(200).json({
-            success: true,
-            has_active_order: false,
-            order: null,
-          });
-        }
+    if (rows.length === 0) {
+      return res.status(200).json({
+        success: true,
+        has_active_order: false,
+        order: null,
+      });
+    }
 
-        const order = rows[0];
-        order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
-        const [items] = await db.execute(
-          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-          [order.id]
-        );
-        order.items = items;
-        const parsedSplit = parseSplitPayments(order.split_payments);
-        order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
+    const order = rows[0];
+    order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
+    const [items] = await db.execute(
+      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [order.id]
+    );
+    order.items = items;
+    const parsedSplit = parseSplitPayments(order.split_payments);
+    order.split_payments = parsedSplit.length > 0 ? parsedSplit : null;
 
-        // Attach itemized payment records from order_payments
-        const [paymentRows] = await db.execute(
-          'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
-          [order.id]
-        );
-        order.order_payments = paymentRows;
-        order.payments = paymentRows;
+    // Attach itemized payment records from order_payments
+    const [paymentRows] = await db.execute(
+      'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [order.id]
+    );
+    order.order_payments = paymentRows;
+    order.payments = paymentRows;
 
-        await attachKitchenSentItems([order]);
-        await attachKitchenVoidItems([order]);
-        await attachCouponDetails([order]);
-        await attachOrderPointsDetails([order], db);
-        await attachOrderItemModifiersAndCombos(db, [order]);
+    await attachKitchenSentItems([order]);
+    await attachKitchenVoidItems([order]);
+    await attachCouponDetails([order]);
+    await attachOrderPointsDetails([order], db);
+    await attachOrderItemModifiersAndCombos(db, [order]);
 
-        return res.status(200).json({
-          success: true,
-          has_active_order: true,
-          order,
+    return res.status(200).json({
+      success: true,
+      has_active_order: true,
+      order,
+    });
+  } catch (error) {
+    console.error('getActiveOrderByTable error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to fetch active table order.' });
+  }
+}
+
+// POST /api/orders/append-table/:tableId - Append items to existing active table order
+async function appendItemsToTableOrder(req, res) {
+  try {
+    const { tableId } = req.params;
+    const tId = parseInt(tableId, 10);
+    if (isNaN(tId)) {
+      return res.status(400).json({ success: false, message: 'Invalid table ID.' });
+    }
+
+    const {
+      items = [],
+      customer_id = null,
+      customer_name = null,
+      customer_phone = null,
+      business_id: bodyBusinessId = null,
+    } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Items cannot be empty.' });
+    }
+
+    // Verify table exists first so anonymous Smart Ordering requests can also resolve DB business_id
+    const [tableRows] = await db.execute(
+      `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ? LIMIT 1`,
+      [tId]
+    );
+    if (tableRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Table not found.' });
+    }
+
+    const tableRecord = tableRows[0];
+    const tableBiz = tableRecord.business_id ? String(tableRecord.business_id).trim() : null;
+    const explicitBizId = bodyBusinessId || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || req.user?.business_id;
+    const suppliedBizId = explicitBizId ? String(explicitBizId).trim() : tableBiz;
+
+    if (!suppliedBizId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Business ID is required.',
+      });
+    }
+
+    if (explicitBizId && tableBiz && tableBiz !== String(explicitBizId).trim()) {
+      return res.status(403).json({
+        success: false,
+        message: 'Table does not belong to the specified business.',
+      });
+    }
+
+    const bizValidation = await validateBusinessId(suppliedBizId);
+    if (!bizValidation.valid) {
+      return res.status(400).json({
+        success: false,
+        message: bizValidation.message,
+      });
+    }
+    const validatedBiz = String(bizValidation.businessId || suppliedBizId).trim();
+
+    // Validate Dynamic QR token if provided (Static QR scans do not include a token)
+    const qrToken =
+      req.body?.qr_token ||
+      req.body?.token ||
+      req.query?.qr_token ||
+      req.query?.token ||
+      req.headers['x-qr-token'] ||
+      null;
+    if (qrToken && String(qrToken).trim() !== '') {
+      const rawExplicitLoc = extractRawLocationId(req);
+      const qrValidation = await validateDynamicQrToken({
+        token: qrToken,
+        businessId: validatedBiz,
+        tableId: tId,
+        locationId: rawExplicitLoc !== null ? (req.locationScope === 'single' && req.locationId ? req.locationId : rawExplicitLoc) : null,
+      });
+      if (!qrValidation.valid) {
+        return res.status(qrValidation.statusCode || 403).json({
+          success: false,
+          expired: Boolean(qrValidation.expired),
+          code: qrValidation.code || 'QR_TOKEN_EXPIRED',
+          message: qrValidation.message || 'QR Code Expired. Please Scan a New QR Code.',
         });
-      } catch (error) {
-        console.error('getActiveOrderByTable error:', error);
-        return res.status(500).json({ success: false, message: 'Failed to fetch active table order.' });
       }
     }
 
-    // POST /api/orders/append-table/:tableId - Append items to existing active table order
-    async function appendItemsToTableOrder(req, res) {
-      try {
-        const { tableId } = req.params;
-        const tId = parseInt(tableId, 10);
-        if (isNaN(tId)) {
-          return res.status(400).json({ success: false, message: 'Invalid table ID.' });
-        }
-
-        const {
-          items = [],
-          customer_id = null,
-          customer_name = null,
-          customer_phone = null,
-          payment_method = 'Cash',
-          business_id: bodyBusinessId = null,
-        } = req.body;
-
-        if (!Array.isArray(items) || items.length === 0) {
-          return res.status(400).json({ success: false, message: 'Items cannot be empty.' });
-        }
-
-        // Verify table exists first so anonymous Smart Ordering requests can also resolve DB business_id
-        const [tableRows] = await db.execute(
-          `SELECT t.*, f.name as floor_name FROM tables t LEFT JOIN floors f ON t.floor_id = f.id WHERE t.id = ? LIMIT 1`,
-          [tId]
-        );
-        if (tableRows.length === 0) {
-          return res.status(404).json({ success: false, message: 'Table not found.' });
-        }
-
-        const tableRecord = tableRows[0];
-        const tableBiz = tableRecord.business_id ? String(tableRecord.business_id).trim() : null;
-        const explicitBizId = bodyBusinessId || req.body?.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id || req.user?.business_id;
-        const suppliedBizId = explicitBizId ? String(explicitBizId).trim() : tableBiz;
-
-        if (!suppliedBizId) {
-          return res.status(400).json({
-            success: false,
-            message: 'Business ID is required.',
-          });
-        }
-
-        if (explicitBizId && tableBiz && tableBiz !== String(explicitBizId).trim()) {
-          return res.status(403).json({
-            success: false,
-            message: 'Table does not belong to the specified business.',
-          });
-        }
-
-        const bizValidation = await validateBusinessId(suppliedBizId);
-        if (!bizValidation.valid) {
-          return res.status(400).json({
-            success: false,
-            message: bizValidation.message,
-          });
-        }
-        const validatedBiz = String(bizValidation.businessId || suppliedBizId).trim();
-
-        // Validate Dynamic QR token if provided (Static QR scans do not include a token)
-        const qrToken =
-          req.body?.qr_token ||
-          req.body?.token ||
-          req.query?.qr_token ||
-          req.query?.token ||
-          req.headers['x-qr-token'] ||
-          null;
-        if (qrToken && String(qrToken).trim() !== '') {
-          const qrValidation = await validateDynamicQrToken({
-            token: qrToken,
-            businessId: validatedBiz,
-            tableId: tId,
-          });
-          if (!qrValidation.valid) {
-            return res.status(qrValidation.statusCode || 403).json({
-              success: false,
-              expired: Boolean(qrValidation.expired),
-              code: qrValidation.code || 'QR_TOKEN_EXPIRED',
-              message: qrValidation.message || 'QR Code Expired. Please Scan a New QR Code.',
-            });
-          }
-        }
-
-        // Check for existing active order on this table
-        const [existingOrders] = await db.execute(
-          `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone,
+    // Check for existing active order on this table
+    const [existingOrders] = await db.execute(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone,
               t.table_name, t.floor_id, f.name AS floor_name
        FROM transactions o
        JOIN tables t ON o.table_id = t.id
@@ -4969,333 +4955,333 @@ async function claimKitchenPrint(req, res) {
        LEFT JOIN customers c ON o.customer_id = c.id
        WHERE o.table_id = ? AND o.order_type = 'DineIn' AND o.order_status IN ('Pending', 'KitchenIn')
        ORDER BY o.created_at DESC LIMIT 1`,
-          [tId]
-        );
+      [tId]
+    );
 
-        if (existingOrders.length === 0) {
-          if (tableRecord.status === 'Reserved') {
-            return res.status(403).json({
-              success: false,
-              message: 'This table is currently reserved. Please contact restaurant staff for assistance.',
-              is_reserved: true,
-            });
-          }
-          req.body.business_id = validatedBiz;
-          req.body.floor_id = tableRecord.floor_id;
-          req.body.floor_name = tableRecord.floor_name;
-          req.body.table_id = tableRecord.id;
-          req.body.table_name = tableRecord.table_name;
-          req.body.order_type = 'DineIn';
-          req.body.order_status = 'KitchenIn';
-          req.body.order_source = 'Smart Ordering';
-          req.body.channel = 'Smart Ordering';
-          req.body.terminal_name = 'Smart Ordering';
-          req.body.terminal_type = 'SmartOrdering';
-          req._paymentChannel = 'Smart Ordering';
-          return createOrder(req, res);
-        }
-
-        const order = existingOrders[0];
-        const orderId = order.id;
-
-        // Validate existing order business_id
-        const orderBiz = order.business_id ? String(order.business_id).trim() : null;
-        if (validatedBiz && orderBiz && orderBiz !== validatedBiz) {
-          return res.status(403).json({
-            success: false,
-            message: 'Order does not belong to the specified business.',
-          });
-        }
-
-        const bId = (req.user && req.user.business_id)
-          ? String(req.user.business_id).trim()
-          : (order.business_id
-            ? String(order.business_id).trim()
-            : validatedBiz);
-
-        const appendLocCheck = await resolveOrderLocation(req, bId, db, {
-          tableRow: tableRecord,
-          existingOrderRow: order,
-          requireActive: true,
+    if (existingOrders.length === 0) {
+      if (tableRecord.status === 'Reserved') {
+        return res.status(403).json({
+          success: false,
+          message: 'This table is currently reserved. Please contact restaurant staff for assistance.',
+          is_reserved: true,
         });
-        if (!appendLocCheck.valid) {
-          return res.status(appendLocCheck.statusCode || 400).json({
-            success: false,
-            message: appendLocCheck.message,
-          });
-        }
-        const orderLocationId = appendLocCheck.locationId;
+      }
+      req.body.business_id = validatedBiz;
+      req.body.floor_id = tableRecord.floor_id;
+      req.body.floor_name = tableRecord.floor_name;
+      req.body.table_id = tableRecord.id;
+      req.body.table_name = tableRecord.table_name;
+      req.body.order_type = 'DineIn';
+      req.body.order_status = 'KitchenIn';
+      req.body.order_source = 'Smart Ordering';
+      req.body.channel = 'Smart Ordering';
+      req.body.terminal_name = 'Smart Ordering';
+      req.body.terminal_type = 'SmartOrdering';
+      req._paymentChannel = 'Smart Ordering';
+      return createOrder(req, res);
+    }
 
-        // For Dine-In table orders, payment is settled at POS/counter upon completion (non-strict)
-        const resolvedAppendPayment = await resolvePaymentMethod(
-          req.body.payment_method !== undefined ? req.body.payment_method : (order.payment_method || 'Cash'),
-          {
-            channel: 'POS',
-            strict: false,
-            businessId: bId,
-            locationId: orderLocationId,
-          }
+    const order = existingOrders[0];
+    const orderId = order.id;
+
+    // Validate existing order business_id
+    const orderBiz = order.business_id ? String(order.business_id).trim() : null;
+    if (validatedBiz && orderBiz && orderBiz !== validatedBiz) {
+      return res.status(403).json({
+        success: false,
+        message: 'Order does not belong to the specified business.',
+      });
+    }
+
+    const bId = (req.user && req.user.business_id)
+      ? String(req.user.business_id).trim()
+      : (order.business_id
+        ? String(order.business_id).trim()
+        : validatedBiz);
+
+    const appendLocCheck = await resolveOrderLocation(req, bId, db, {
+      tableRow: tableRecord,
+      existingOrderRow: order,
+      requireActive: true,
+    });
+    if (!appendLocCheck.valid) {
+      return res.status(appendLocCheck.statusCode || 400).json({
+        success: false,
+        message: appendLocCheck.message,
+      });
+    }
+    const orderLocationId = appendLocCheck.locationId;
+
+    // For Dine-In table orders, payment is settled at POS/counter upon completion (non-strict)
+    const resolvedAppendPayment = await resolvePaymentMethod(
+      req.body.payment_method !== undefined ? req.body.payment_method : (order.payment_method || 'Cash'),
+      {
+        channel: 'POS',
+        strict: false,
+        businessId: bId,
+        locationId: orderLocationId,
+      }
+    );
+    if (!resolvedAppendPayment.ok) {
+      return res.status(400).json({
+        success: false,
+        message: resolvedAppendPayment.message,
+      });
+    }
+
+    // Retrieve existing items
+    const [existingItems] = await db.execute(
+      'SELECT * FROM order_items WHERE order_id = ?',
+      [orderId]
+    );
+
+    const normalizedAppendItems = items.map((newItem) => {
+      const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
+      const prodName = String(newItem.product_name || 'Product').trim();
+      const qty = parseInt(newItem.quantity, 10) || 1;
+      const price = round2(parseFloat(newItem.price) || 0);
+      return {
+        product_id: prodId && !isNaN(prodId) ? prodId : null,
+        product_name: prodName,
+        quantity: qty,
+        price,
+        total: round2(price * qty),
+      };
+    });
+
+    const appendModRes = await resolveOrderItemsWithModifiers(
+      db,
+      bId,
+      items,
+      normalizedAppendItems,
+      { isSmartOrder: false, locationId: orderLocationId }
+    );
+    if (!appendModRes.ok) {
+      return res.status(400).json({
+        success: false,
+        message: appendModRes.message,
+      });
+    }
+
+    // Merge new items into existing items (matching price so modified variants do not collide)
+    for (const newItem of normalizedAppendItems) {
+      const prodId = newItem.product_id;
+      const prodName = newItem.product_name;
+      const qty = newItem.quantity;
+      const price = newItem.price;
+      const itemTotal = newItem.total;
+
+      const matchIndex = existingItems.findIndex(
+        (ei) =>
+          (ei.product_id === prodId || (ei.product_id == null && prodId == null)) &&
+          ei.product_name === prodName &&
+          Math.abs((parseFloat(ei.price) || 0) - price) < 0.005
+      );
+
+      if (matchIndex !== -1) {
+        const matched = existingItems[matchIndex];
+        const newQty = matched.quantity + qty;
+        const newTotal = round2(matched.price * newQty);
+        await db.execute(
+          'UPDATE order_items SET quantity = ?, total = ? WHERE id = ?',
+          [newQty, newTotal, matched.id]
         );
-        if (!resolvedAppendPayment.ok) {
-          return res.status(400).json({
-            success: false,
-            message: resolvedAppendPayment.message,
-          });
-        }
-
-        // Retrieve existing items
-        const [existingItems] = await db.execute(
-          'SELECT * FROM order_items WHERE order_id = ?',
-          [orderId]
-        );
-
-        const normalizedAppendItems = items.map((newItem) => {
-          const prodId = newItem.product_id ? parseInt(newItem.product_id, 10) : null;
-          const prodName = String(newItem.product_name || 'Product').trim();
-          const qty = parseInt(newItem.quantity, 10) || 1;
-          const price = round2(parseFloat(newItem.price) || 0);
-          return {
-            product_id: prodId && !isNaN(prodId) ? prodId : null,
-            product_name: prodName,
-            quantity: qty,
-            price,
-            total: round2(price * qty),
-          };
-        });
-
-        const appendModRes = await resolveOrderItemsWithModifiers(
-          db,
-          bId,
-          items,
-          normalizedAppendItems,
-          { isSmartOrder: false, locationId: orderLocationId }
-        );
-        if (!appendModRes.ok) {
-          return res.status(400).json({
-            success: false,
-            message: appendModRes.message,
-          });
-        }
-
-        // Merge new items into existing items (matching price so modified variants do not collide)
-        for (const newItem of normalizedAppendItems) {
-          const prodId = newItem.product_id;
-          const prodName = newItem.product_name;
-          const qty = newItem.quantity;
-          const price = newItem.price;
-          const itemTotal = newItem.total;
-
-          const matchIndex = existingItems.findIndex(
-            (ei) =>
-              (ei.product_id === prodId || (ei.product_id == null && prodId == null)) &&
-              ei.product_name === prodName &&
-              Math.abs((parseFloat(ei.price) || 0) - price) < 0.005
-          );
-
-          if (matchIndex !== -1) {
-            const matched = existingItems[matchIndex];
-            const newQty = matched.quantity + qty;
-            const newTotal = round2(matched.price * newQty);
-            await db.execute(
-              'UPDATE order_items SET quantity = ?, total = ? WHERE id = ?',
-              [newQty, newTotal, matched.id]
-            );
-            await db.execute(
-              `UPDATE order_item_modifiers
+        await db.execute(
+          `UPDATE order_item_modifiers
                   SET total_quantity = quantity * ?,
                       total_price = ROUND(unit_price * quantity * ?, 2)
                 WHERE order_item_id = ?`,
-              [newQty, newQty, matched.id]
-            );
-            existingItems[matchIndex].quantity = newQty;
-            existingItems[matchIndex].total = newTotal;
-          } else {
-            const [insertRes] = await db.execute(
-              `INSERT INTO order_items
+          [newQty, newQty, matched.id]
+        );
+        existingItems[matchIndex].quantity = newQty;
+        existingItems[matchIndex].total = newTotal;
+      } else {
+        const [insertRes] = await db.execute(
+          `INSERT INTO order_items
                  (order_id, business_id, location_id, product_id, product_name, quantity, price, total,
                   product_type, base_price, modifiers_total, combo_items_json)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                orderId,
-                bId,
-                orderLocationId,
-                prodId,
-                prodName,
-                qty,
-                price,
-                itemTotal,
-                newItem.product_type || 'normal',
-                newItem.base_price != null ? newItem.base_price : price,
-                newItem.modifiers_total != null ? newItem.modifiers_total : 0,
-                newItem.combo_items_json || null,
-              ]
-            );
-            await persistOrderItemModifiers(
-              db,
-              orderId,
-              insertRes.insertId,
-              bId,
-              qty,
-              newItem.resolved_modifiers || [],
-              orderLocationId
-            );
-            existingItems.push({
-              id: insertRes.insertId,
-              order_id: orderId,
-              product_id: prodId,
-              product_name: prodName,
-              quantity: qty,
-              price,
-              total: itemTotal,
-              product_type: newItem.product_type || 'normal',
-              base_price: newItem.base_price != null ? newItem.base_price : price,
-              modifiers_total: newItem.modifiers_total != null ? newItem.modifiers_total : 0,
-              combo_items_json: newItem.combo_items_json || null,
-            });
-          }
-        }
+          [
+            orderId,
+            bId,
+            orderLocationId,
+            prodId,
+            prodName,
+            qty,
+            price,
+            itemTotal,
+            newItem.product_type || 'normal',
+            newItem.base_price != null ? newItem.base_price : price,
+            newItem.modifiers_total != null ? newItem.modifiers_total : 0,
+            newItem.combo_items_json || null,
+          ]
+        );
+        await persistOrderItemModifiers(
+          db,
+          orderId,
+          insertRes.insertId,
+          bId,
+          qty,
+          newItem.resolved_modifiers || [],
+          orderLocationId
+        );
+        existingItems.push({
+          id: insertRes.insertId,
+          order_id: orderId,
+          product_id: prodId,
+          product_name: prodName,
+          quantity: qty,
+          price,
+          total: itemTotal,
+          product_type: newItem.product_type || 'normal',
+          base_price: newItem.base_price != null ? newItem.base_price : price,
+          modifiers_total: newItem.modifiers_total != null ? newItem.modifiers_total : 0,
+          combo_items_json: newItem.combo_items_json || null,
+        });
+      }
+    }
 
-        const calcAppendItems = existingItems.map((it) => ({
-          id: it.id,
-          product_id: it.product_id,
-          quantity: it.quantity,
-          price: it.price,
-          total: it.total,
-        }));
+    const calcAppendItems = existingItems.map((it) => ({
+      id: it.id,
+      product_id: it.product_id,
+      quantity: it.quantity,
+      price: it.price,
+      total: it.total,
+    }));
 
-        // Recalculate order totals cleanly with existing normal discount & staged coupon
-        let newSubtotal = 0;
-        let newTotalQty = 0;
-        for (const it of existingItems) {
-          newSubtotal = round2(newSubtotal + (parseFloat(it.total) || 0));
-          newTotalQty += parseInt(it.quantity, 10) || 0;
-        }
-        newSubtotal = round2(newSubtotal);
+    // Recalculate order totals cleanly with existing normal discount & staged coupon
+    let newSubtotal = 0;
+    let newTotalQty = 0;
+    for (const it of existingItems) {
+      newSubtotal = round2(newSubtotal + (parseFloat(it.total) || 0));
+      newTotalQty += parseInt(it.quantity, 10) || 0;
+    }
+    newSubtotal = round2(newSubtotal);
 
-        const discountTypeVal = order.discount_type || 'none';
-        const discountVal = parseFloat(order.discount_value) || 0;
-        const normalDiscountAmt = (discountTypeVal === 'fixed' || discountTypeVal === 'percentage')
-          ? (discountVal > 0
-            ? computeNormalDiscount(newSubtotal, discountTypeVal, discountVal)
-            : round2(Math.min(newSubtotal, Math.max(0, parseFloat(order.discount_amount) || 0))))
-          : 0;
-        const appendBizTaxCfg = await getBusinessTaxConfig(db, bId, {
-          overrideTaxGroupId: order.tax_group_id != null ? order.tax_group_id : undefined,
+    const discountTypeVal = order.discount_type || 'none';
+    const discountVal = parseFloat(order.discount_value) || 0;
+    const normalDiscountAmt = (discountTypeVal === 'fixed' || discountTypeVal === 'percentage')
+      ? (discountVal > 0
+        ? computeNormalDiscount(newSubtotal, discountTypeVal, discountVal)
+        : round2(Math.min(newSubtotal, Math.max(0, parseFloat(order.discount_amount) || 0))))
+      : 0;
+    const appendBizTaxCfg = await getBusinessTaxConfig(db, bId, {
+      overrideTaxGroupId: order.tax_group_id != null ? order.tax_group_id : undefined,
+      locationId: orderLocationId,
+    });
+    const taxPct = appendBizTaxCfg.fallbackTaxPercentage;
+
+    const rawStagedAppend = parseJsonField(order.applied_coupons_json, null);
+    const appendCouponInputs =
+      Array.isArray(rawStagedAppend) && rawStagedAppend.length > 0
+        ? rawStagedAppend
+        : (order.applied_coupon_id || order.applied_coupon_code
+          ? [{ coupon_id: order.applied_coupon_id, coupon_code: order.applied_coupon_code, quantity: 1 }]
+          : []);
+
+    let appliedEntries = [];
+    if (appendCouponInputs.length > 0) {
+      let accumOther = 0;
+      for (const item of appendCouponInputs) {
+        const v = await validateCouponForCart({
+          runner: db,
+          businessId: bId,
           locationId: orderLocationId,
-        });
-        const taxPct = appendBizTaxCfg.fallbackTaxPercentage;
-
-        const rawStagedAppend = parseJsonField(order.applied_coupons_json, null);
-        const appendCouponInputs =
-          Array.isArray(rawStagedAppend) && rawStagedAppend.length > 0
-            ? rawStagedAppend
-            : (order.applied_coupon_id || order.applied_coupon_code
-              ? [{ coupon_id: order.applied_coupon_id, coupon_code: order.applied_coupon_code, quantity: 1 }]
-              : []);
-
-        let appliedEntries = [];
-        if (appendCouponInputs.length > 0) {
-          let accumOther = 0;
-          for (const item of appendCouponInputs) {
-            const v = await validateCouponForCart({
-              runner: db,
-              businessId: bId,
-              locationId: orderLocationId,
-              couponId: item.coupon_id,
-              couponCode: item.coupon_code,
-              quantity: Math.max(1, parseInt(item.quantity ?? 1, 10) || 1),
-              otherCouponsDiscountAmount: accumOther,
-              subtotal: newSubtotal,
-              totalQuantity: newTotalQty,
-              normalDiscountAmount: normalDiscountAmt,
-              lockForUpdate: false,
-            });
-            if (v.ok) {
-              accumOther = round2(accumOther + v.coupon_discount_amount);
-              appliedEntries.push({
-                coupon: v.coupon,
-                quantity: v.quantity,
-                unit_discount_amount: v.unit_discount_amount,
-                actual_discount_amount: v.coupon_discount_amount,
-                deduction_mode: v.deduction_mode,
-              });
-            }
-          }
-        }
-
-        const totals = computeOrderTotals({
+          couponId: item.coupon_id,
+          couponCode: item.coupon_code,
+          quantity: Math.max(1, parseInt(item.quantity ?? 1, 10) || 1),
+          otherCouponsDiscountAmount: accumOther,
           subtotal: newSubtotal,
-          normalDiscountType: discountTypeVal,
-          normalDiscountValue: discountVal,
-          normalDiscountAmountOverride: normalDiscountAmt,
-          taxPercentage: taxPct,
-          taxGroup: appendBizTaxCfg.activeTaxGroup,
-          coupons: appliedEntries,
-          items: calcAppendItems,
+          totalQuantity: newTotalQty,
+          normalDiscountAmount: normalDiscountAmt,
+          lockForUpdate: false,
         });
-        const appendPrimaryCoupon = appliedEntries[0]?.coupon || null;
-        const appendAppliedCouponsJson = serializeAppliedCouponsJson(totals.applied_coupons);
-
-        const appendTaxGroupId = totals.tax_group_id ?? null;
-        const appendTaxGroupName = totals.tax_group_name ?? null;
-        const taxAmt = totals.tax_amount;
-        const effectiveAppendTaxPct = totals.tax_percentage;
-        const appendTaxBreakdownJson =
-          Array.isArray(totals.tax_breakdown) && totals.tax_breakdown.length > 0
-            ? JSON.stringify(totals.tax_breakdown)
-            : null;
-        const appendItemBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : [];
-        const grandTotal = totals.grand_total;
-
-        // Apply Round-Off matching POS calculation
-        const roundOffSettings = await getBusinessRoundOffSettings(db, bId, orderLocationId);
-        let originalAmt = grandTotal;
-        let roundOffAmt = 0.00;
-        let payableAmt = grandTotal;
-        let finalGt = grandTotal;
-        const appendRoEnabledFlag = roundOffSettings.enabled ? 1 : 0;
-        const appendRoTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
-        const appendRoStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
-
-        if (roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
-          const ro = computeRoundOff(grandTotal, roundOffSettings);
-          originalAmt = ro.original_amount;
-          roundOffAmt = ro.round_off_amount;
-          payableAmt = ro.payable_amount;
-          if (roundOffSettings.enabled) {
-            finalGt = payableAmt;
-          }
-        }
-
-        let resolvedAppendCustomerId = req.body?.customer_id
-          ? parseInt(req.body.customer_id, 10)
-          : (req.customer?.id ? parseInt(req.customer.id, 10) : (order.customer_id ? parseInt(order.customer_id, 10) : null));
-        if (isNaN(resolvedAppendCustomerId) || resolvedAppendCustomerId <= 0) {
-          resolvedAppendCustomerId = order.customer_id ? parseInt(order.customer_id, 10) : null;
-        }
-
-        let customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
-        let customerPhoneVal = customer_phone
-          ? String(customer_phone).trim().substring(0, 30)
-          : (order.customer_phone || (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null));
-
-        if (customer_id || customer_name || customer_phone || req.customer) {
-          const resolvedCust = await resolveCustomerRecord(db, {
-            customerId: resolvedAppendCustomerId,
-            customerName: customerVal,
-            customerPhone: customerPhoneVal,
-            authCustomer: req.customer,
-            businessId: bId,
-            locationId: orderLocationId,
+        if (v.ok) {
+          accumOther = round2(accumOther + v.coupon_discount_amount);
+          appliedEntries.push({
+            coupon: v.coupon,
+            quantity: v.quantity,
+            unit_discount_amount: v.unit_discount_amount,
+            actual_discount_amount: v.coupon_discount_amount,
+            deduction_mode: v.deduction_mode,
           });
-          resolvedAppendCustomerId = resolvedCust.customerId || resolvedAppendCustomerId;
-          customerVal = resolvedCust.customerName || customerVal;
-          customerPhoneVal = resolvedCust.customerPhone || customerPhoneVal;
         }
-        const paymentVal = resolvedAppendPayment.name;
+      }
+    }
 
-        await db.execute(
-          `UPDATE transactions SET
+    const totals = computeOrderTotals({
+      subtotal: newSubtotal,
+      normalDiscountType: discountTypeVal,
+      normalDiscountValue: discountVal,
+      normalDiscountAmountOverride: normalDiscountAmt,
+      taxPercentage: taxPct,
+      taxGroup: appendBizTaxCfg.activeTaxGroup,
+      coupons: appliedEntries,
+      items: calcAppendItems,
+    });
+    const appendPrimaryCoupon = appliedEntries[0]?.coupon || null;
+    const appendAppliedCouponsJson = serializeAppliedCouponsJson(totals.applied_coupons);
+
+    const appendTaxGroupId = totals.tax_group_id ?? null;
+    const appendTaxGroupName = totals.tax_group_name ?? null;
+    const taxAmt = totals.tax_amount;
+    const effectiveAppendTaxPct = totals.tax_percentage;
+    const appendTaxBreakdownJson =
+      Array.isArray(totals.tax_breakdown) && totals.tax_breakdown.length > 0
+        ? JSON.stringify(totals.tax_breakdown)
+        : null;
+    const appendItemBreakdowns = Array.isArray(totals.item_tax_breakdowns) ? totals.item_tax_breakdowns : [];
+    const grandTotal = totals.grand_total;
+
+    // Apply Round-Off matching POS calculation
+    const roundOffSettings = await getBusinessRoundOffSettings(db, bId, orderLocationId);
+    let originalAmt = grandTotal;
+    let roundOffAmt = 0.00;
+    let payableAmt = grandTotal;
+    let finalGt = grandTotal;
+    const appendRoEnabledFlag = roundOffSettings.enabled ? 1 : 0;
+    const appendRoTypeVal = roundOffSettings.enabled ? (roundOffSettings.type || 'Round Up') : null;
+    const appendRoStepVal = roundOffSettings.enabled ? (parseFloat(roundOffSettings.value) || 0.05) : null;
+
+    if (roundOffSettings.enabled || (req.body.round_off_amount !== undefined && Math.abs(parseFloat(req.body.round_off_amount)) > 0)) {
+      const ro = computeRoundOff(grandTotal, roundOffSettings);
+      originalAmt = ro.original_amount;
+      roundOffAmt = ro.round_off_amount;
+      payableAmt = ro.payable_amount;
+      if (roundOffSettings.enabled) {
+        finalGt = payableAmt;
+      }
+    }
+
+    let resolvedAppendCustomerId = req.body?.customer_id
+      ? parseInt(req.body.customer_id, 10)
+      : (req.customer?.id ? parseInt(req.customer.id, 10) : (order.customer_id ? parseInt(order.customer_id, 10) : null));
+    if (isNaN(resolvedAppendCustomerId) || resolvedAppendCustomerId <= 0) {
+      resolvedAppendCustomerId = order.customer_id ? parseInt(order.customer_id, 10) : null;
+    }
+
+    let customerVal = customer_name ? String(customer_name).trim().substring(0, 150) : order.customer_name;
+    let customerPhoneVal = customer_phone
+      ? String(customer_phone).trim().substring(0, 30)
+      : (order.customer_phone || (req.customer?.phone ? String(req.customer.phone).trim().substring(0, 30) : null));
+
+    if (customer_id || customer_name || customer_phone || req.customer) {
+      const resolvedCust = await resolveCustomerRecord(db, {
+        customerId: resolvedAppendCustomerId,
+        customerName: customerVal,
+        customerPhone: customerPhoneVal,
+        authCustomer: req.customer,
+        businessId: bId,
+        locationId: orderLocationId,
+      });
+      resolvedAppendCustomerId = resolvedCust.customerId || resolvedAppendCustomerId;
+      customerVal = resolvedCust.customerName || customerVal;
+      customerPhoneVal = resolvedCust.customerPhone || customerPhoneVal;
+    }
+    const paymentVal = resolvedAppendPayment.name;
+
+    await db.execute(
+      `UPDATE transactions SET
         subtotal = ?,
         discount_amount = ?,
         tax_group_id = ?,
@@ -5324,461 +5310,461 @@ async function claimKitchenPrint(req, res) {
         order_source = 'Smart Ordering',
         order_status = 'KitchenIn'
        WHERE id = ?`,
-          [
-            newSubtotal,
-            totals.normal_discount_amount,
-            appendTaxGroupId,
-            appendTaxGroupName,
-            effectiveAppendTaxPct,
-            taxAmt,
-            appendTaxBreakdownJson,
-            finalGt,
-            originalAmt,
-            roundOffAmt,
-            payableAmt,
-            appendRoEnabledFlag,
-            appendRoTypeVal,
-            appendRoStepVal,
-            appendPrimaryCoupon ? appendPrimaryCoupon.id : null,
-            appendPrimaryCoupon ? appendPrimaryCoupon.coupon_code : null,
-            totals.coupon_discount_amount,
-            totals.coupon_before_gst_amount || 0,
-            totals.coupon_after_gst_amount || 0,
-            totals.deduction_mode,
-            appendAppliedCouponsJson,
-            resolvedAppendCustomerId,
-            paymentVal,
-            bId,
-            orderLocationId,
-            orderId,
-          ]
-        );
+      [
+        newSubtotal,
+        totals.normal_discount_amount,
+        appendTaxGroupId,
+        appendTaxGroupName,
+        effectiveAppendTaxPct,
+        taxAmt,
+        appendTaxBreakdownJson,
+        finalGt,
+        originalAmt,
+        roundOffAmt,
+        payableAmt,
+        appendRoEnabledFlag,
+        appendRoTypeVal,
+        appendRoStepVal,
+        appendPrimaryCoupon ? appendPrimaryCoupon.id : null,
+        appendPrimaryCoupon ? appendPrimaryCoupon.coupon_code : null,
+        totals.coupon_discount_amount,
+        totals.coupon_before_gst_amount || 0,
+        totals.coupon_after_gst_amount || 0,
+        totals.deduction_mode,
+        appendAppliedCouponsJson,
+        resolvedAppendCustomerId,
+        paymentVal,
+        bId,
+        orderLocationId,
+        orderId,
+      ]
+    );
 
-        for (let idx = 0; idx < existingItems.length && idx < appendItemBreakdowns.length; idx++) {
-          const snap = appendItemBreakdowns[idx];
-          await db.execute(
-            'UPDATE order_items SET tax_breakdown = ? WHERE id = ?',
-            [JSON.stringify(snap), existingItems[idx].id]
-          );
-        }
+    for (let idx = 0; idx < existingItems.length && idx < appendItemBreakdowns.length; idx++) {
+      const snap = appendItemBreakdowns[idx];
+      await db.execute(
+        'UPDATE order_items SET tax_breakdown = ? WHERE id = ?',
+        [JSON.stringify(snap), existingItems[idx].id]
+      );
+    }
 
-        // Keep table reserved and notify floor plan
-        await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
-        emitToBusiness(bId, 'table.updated', {
-          business_id: bId,
-          location_id: orderLocationId,
-          table_id: tId,
-          status: 'Reserved',
-        });
+    // Keep table reserved and notify floor plan
+    await db.execute("UPDATE tables SET status = 'Reserved' WHERE id = ?", [tId]);
+    emitToBusiness(bId, 'table.updated', {
+      business_id: bId,
+      location_id: orderLocationId,
+      table_id: tId,
+      status: 'Reserved',
+    });
 
-        // Bind dynamic QR token (and any unlinked active tokens on this table) to the active order
-        try {
-          await bindActiveTokensToOrder({
-            businessId: bId,
-            tableId: tId,
-            orderId,
-            token: qrToken,
-          });
-        } catch (qrBindErr) {
-          console.warn('dynamic QR bind warning on appendItemsToTableOrder:', qrBindErr.message);
-        }
+    // Bind dynamic QR token (and any unlinked active tokens on this table) to the active order
+    try {
+      await bindActiveTokensToOrder({
+        businessId: bId,
+        tableId: tId,
+        orderId,
+        token: qrToken,
+      });
+    } catch (qrBindErr) {
+      console.warn('dynamic QR bind warning on appendItemsToTableOrder:', qrBindErr.message);
+    }
 
-        // Send Kitchen ticket update (accumulates all items of the order)
-        try {
-          await createTicketForOrder({
-            orderId,
-            orderNumber: order.order_number,
-            orderType: 'DineIn',
-            businessId: bId,
-            locationId: orderLocationId,
-            tableId: tId,
-            tableName: order.table_name,
-            customerName: customerVal,
-            customerPhone: customerPhoneVal,
-            items: existingItems,
-          });
-        } catch (kErr) {
-          console.warn('Kitchen ticket append notice error:', kErr);
-        }
+    // Send Kitchen ticket update (accumulates all items of the order)
+    try {
+      await createTicketForOrder({
+        orderId,
+        orderNumber: order.order_number,
+        orderType: 'DineIn',
+        businessId: bId,
+        locationId: orderLocationId,
+        tableId: tId,
+        tableName: order.table_name,
+        customerName: customerVal,
+        customerPhone: customerPhoneVal,
+        items: existingItems,
+      });
+    } catch (kErr) {
+      console.warn('Kitchen ticket append notice error:', kErr);
+    }
 
-        // Emit live socket event to POS / KDS terminals
-        const broadcastPayload = {
-          order_id: orderId,
-          order_number: order.order_number,
-          business_id: bId,
-          location_id: orderLocationId,
-          terminal_id: null,
-          terminal_name: 'Smart Ordering',
-          terminal_type: 'SmartOrdering',
-          order_source: 'Smart Ordering',
-          order_type: 'DineIn',
-          order_status: 'KitchenIn',
-          table_id: tId,
-          table_name: order.table_name,
-          customer_id: resolvedAppendCustomerId,
-          customer_name: customerVal,
-          customer_phone: customerPhoneVal,
-          payment_method: paymentVal,
-          item_count: existingItems.length,
-          items_added: items.length,
-          grand_total: grandTotal,
-          timestamp: new Date().toISOString(),
-        };
-        emitToBusiness(bId, 'order.updated', broadcastPayload);
-        emitToTable(tId, 'table_order.updated', broadcastPayload, bId);
+    // Emit live socket event to POS / KDS terminals
+    const broadcastPayload = {
+      order_id: orderId,
+      order_number: order.order_number,
+      business_id: bId,
+      location_id: orderLocationId,
+      terminal_id: null,
+      terminal_name: 'Smart Ordering',
+      terminal_type: 'SmartOrdering',
+      order_source: 'Smart Ordering',
+      order_type: 'DineIn',
+      order_status: 'KitchenIn',
+      table_id: tId,
+      table_name: order.table_name,
+      customer_id: resolvedAppendCustomerId,
+      customer_name: customerVal,
+      customer_phone: customerPhoneVal,
+      payment_method: paymentVal,
+      item_count: existingItems.length,
+      items_added: items.length,
+      grand_total: grandTotal,
+      timestamp: new Date().toISOString(),
+    };
+    emitToBusiness(bId, 'order.updated', broadcastPayload);
+    emitToTable(tId, 'table_order.updated', broadcastPayload, bId);
 
-        const [updatedOrderRows] = await db.execute(
-          `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
+    const [updatedOrderRows] = await db.execute(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points,
               t.table_name, t.floor_id, f.name AS floor_name
        FROM transactions o
        JOIN tables t ON o.table_id = t.id
        LEFT JOIN floors f ON t.floor_id = f.id
        LEFT JOIN customers c ON o.customer_id = c.id
        WHERE o.id = ?`,
-          [orderId]
-        );
+      [orderId]
+    );
 
-        const fullOrder = updatedOrderRows[0];
-        const [refreshedAppendItems] = await db.execute(
-          'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-          [orderId]
-        );
-        fullOrder.items = refreshedAppendItems;
-        await attachCouponDetails([fullOrder]);
-        await attachOrderItemModifiersAndCombos(db, [fullOrder]);
+    const fullOrder = updatedOrderRows[0];
+    const [refreshedAppendItems] = await db.execute(
+      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [orderId]
+    );
+    fullOrder.items = refreshedAppendItems;
+    await attachCouponDetails([fullOrder]);
+    await attachOrderItemModifiersAndCombos(db, [fullOrder]);
 
-        return res.status(200).json({
-          success: true,
-          message: 'Items added to existing table order successfully.',
-          order: fullOrder,
-        });
-      } catch (error) {
-        console.error('appendItemsToTableOrder error:', error);
-        return res.status(500).json({ success: false, message: 'Failed to add items to table order.' });
-      }
+    return res.status(200).json({
+      success: true,
+      message: 'Items added to existing table order successfully.',
+      order: fullOrder,
+    });
+  } catch (error) {
+    console.error('appendItemsToTableOrder error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to add items to table order.' });
+  }
+}
+
+// POST /api/orders/takeaway - Smart Ordering Takeaway (QuickSale Completed)
+async function createTakeawayOrder(req, res) {
+  req._paymentChannel = 'Smart Ordering';
+  if (!req.body) req.body = {};
+  const takeawayBiz = req.body.business_id || req.body.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id;
+  if (!takeawayBiz) {
+    return res.status(400).json({
+      success: false,
+      message: 'Business ID is required.',
+    });
+  }
+  const bizValidation = await validateBusinessId(takeawayBiz);
+  if (!bizValidation.valid) {
+    return res.status(400).json({
+      success: false,
+      message: bizValidation.message,
+    });
+  }
+  req.body.business_id = String(bizValidation.businessId).trim();
+  req.body.channel = 'Smart Ordering';
+  req.body.order_source = 'Smart Ordering';
+  req.body.terminal_name = 'Smart Ordering';
+  req.body.terminal_type = 'SmartOrdering';
+  req.body.order_type = 'QuickSale';
+  req.body.order_status = 'Completed';
+  req.body.payment_status = 'Paid';
+  req.body.table_id = null;
+  req.body.table_name = null;
+  req.body.floor_id = null;
+  req.body.floor_name = null;
+
+  if (!req.body.payment_method) {
+    req.body.payment_method = 'Card';
+  }
+
+  return createOrder(req, res);
+}
+
+// GET /api/orders/:id/refundable - Get order details with refundable items and balances
+async function getRefundableOrder(req, res) {
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
     }
 
-    // POST /api/orders/takeaway - Smart Ordering Takeaway (QuickSale Completed)
-    async function createTakeawayOrder(req, res) {
-      req._paymentChannel = 'Smart Ordering';
-      if (!req.body) req.body = {};
-      const takeawayBiz = req.body.business_id || req.body.businessId || req.headers['x-business-id'] || req.query?.businessId || req.query?.business_id;
-      if (!takeawayBiz) {
-        return res.status(400).json({
-          success: false,
-          message: 'Business ID is required.',
-        });
-      }
-      const bizValidation = await validateBusinessId(takeawayBiz);
-      if (!bizValidation.valid) {
-        return res.status(400).json({
-          success: false,
-          message: bizValidation.message,
-        });
-      }
-      req.body.business_id = String(bizValidation.businessId).trim();
-      req.body.channel = 'Smart Ordering';
-      req.body.order_source = 'Smart Ordering';
-      req.body.terminal_name = 'Smart Ordering';
-      req.body.terminal_type = 'SmartOrdering';
-      req.body.order_type = 'QuickSale';
-      req.body.order_status = 'Completed';
-      req.body.payment_status = 'Paid';
-      req.body.table_id = null;
-      req.body.table_name = null;
-      req.body.floor_id = null;
-      req.body.floor_name = null;
-
-      if (!req.body.payment_method) {
-        req.body.payment_method = 'Card';
-      }
-
-      return createOrder(req, res);
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    // GET /api/orders/:id/refundable - Get order details with refundable items and balances
-    async function getRefundableOrder(req, res) {
-      try {
-        const { id } = req.params;
-        const orderId = parseInt(id, 10);
-        if (isNaN(orderId)) {
-          return res.status(400).json({ success: false, message: 'Invalid order ID.' });
-        }
-
-        const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
-        if (!businessId) {
-          return res.status(400).json({ success: false, message: 'Business ID is required.' });
-        }
-
-        const locFilter = buildLocationFilterSql('o.location_id', req);
-        const [orderRows] = await db.execute(
-          `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
+    const locFilter = buildLocationFilterSql('o.location_id', req);
+    const [orderRows] = await db.execute(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.credits AS customer_credits, c.points AS customer_points
              FROM orders o
              LEFT JOIN customers c ON o.customer_id = c.id
             WHERE o.id = ? AND o.business_id = ? AND ${locFilter.clause}`,
-          [orderId, businessId, ...locFilter.params]
-        );
-        if (orderRows.length === 0) {
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
-
-        const order = orderRows[0];
-        await attachCouponDetails([order]);
-
-        const [orderPayments] = await db.execute(
-          'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
-          [orderId]
-        );
-        order.order_payments = orderPayments;
-        const parsedOrderSplit = parseSplitPayments(order.split_payments);
-        order.split_payments = parsedOrderSplit.length > 0 ? parsedOrderSplit : null;
-
-        const [items] = await db.execute(
-          'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ?',
-          [orderId]
-        );
-
-        const refundRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
-        const snapshot = computeOrderRefundSnapshot(
-          { ...order, items },
-          { currentRefundSubtotal: 0, roundOffSettings: refundRoSettings }
-        );
-        const orig = snapshot.original;
-        const isAfterGstCoupon = snapshot.deduction_mode === 'after_gst';
-        const taxPct = snapshot.tax_percentage;
-
-        const preTaxDiscountOrig = isAfterGstCoupon
-          ? orig.discount_amount
-          : round2(orig.discount_amount + orig.coupon_amount);
-        const preTaxRatio = orig.subtotal > 0 ? (preTaxDiscountOrig / orig.subtotal) : 0;
-        const postGstCouponRatio = (isAfterGstCoupon && orig.subtotal > 0)
-          ? (orig.coupon_amount / orig.subtotal)
-          : 0;
-        const normalDiscRatio = orig.subtotal > 0 ? (orig.discount_amount / orig.subtotal) : 0;
-        const couponRatio = orig.subtotal > 0 ? (orig.coupon_amount / orig.subtotal) : 0;
-
-        const enrichedItems = items.map((it) => {
-          const qty = parseInt(it.quantity, 10) || 0;
-          const refQty = parseInt(it.refunded_quantity, 10) || 0;
-          const remQty = Math.max(0, qty - refQty);
-          const price = parseFloat(it.price) || 0;
-          const parsedItemTax = parseJsonField(it.tax_breakdown, null);
-          const parsedRefItemTax = parseJsonField(it.refunded_tax_breakdown, []);
-          const itemTaxesList = Array.isArray(parsedItemTax?.taxes)
-            ? parsedItemTax.taxes
-            : Array.isArray(parsedItemTax)
-              ? parsedItemTax
-              : null;
-
-          const unitNormalDiscount = round2(price * normalDiscRatio);
-          const unitCouponDiscount = round2(price * couponRatio);
-          const unitPreTaxDiscount = round2(price * preTaxRatio);
-          const unitNet = Math.max(0, round2(price - unitPreTaxDiscount));
-          let unitTax = round2(unitNet * (taxPct / 100));
-          if (itemTaxesList !== null && qty > 0) {
-            const totalItemTax =
-              parsedItemTax?.total_tax_amount != null
-                ? Number(parsedItemTax.total_tax_amount)
-                : itemTaxesList.reduce((s, t) => s + (Number(t.tax_amount) || 0), 0);
-            unitTax = round2(totalItemTax / qty);
-          }
-          const unitPostGstCoupon = isAfterGstCoupon ? round2(price * postGstCouponRatio) : 0;
-          const unitDiscount = round2(unitPreTaxDiscount + unitPostGstCoupon);
-          const unitNetRefund = Math.max(0, round2(unitNet + unitTax - unitPostGstCoupon));
-
-          return {
-            ...it,
-            tax_breakdown: parsedItemTax,
-            refunded_tax_breakdown: Array.isArray(parsedRefItemTax) ? parsedRefItemTax : [],
-            quantity: qty,
-            refunded_quantity: refQty,
-            remaining_quantity: remQty,
-            can_refund: remQty > 0,
-            unit_normal_discount: unitNormalDiscount,
-            unit_coupon_discount: unitCouponDiscount,
-            unit_discount: unitDiscount,
-            unit_tax: unitTax,
-            unit_net_refund: unitNetRefund,
-          };
-        });
-
-        const [refundRows] = await db.execute(
-          'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
-          [orderId]
-        );
-        const [refundPaymentRows] = await db.execute(
-          `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
-          [orderId]
-        );
-
-        const parsedRefunds = refundRows.map((r) => {
-          const parsedItems = parseJsonField(r.items, []);
-          const parsedTaxBk = parseJsonField(r.refund_tax_breakdown, []);
-          const parsedBk = parseJsonField(r.refund_breakdown, null);
-          return {
-            ...r,
-            items: Array.isArray(parsedItems) ? parsedItems : [],
-            refund_tax_breakdown: Array.isArray(parsedTaxBk) ? parsedTaxBk : [],
-            refund_breakdown: parsedBk,
-          };
-        });
-
-        const allocPreview = allocateRefundDestinations({
-          order,
-          orderPayments,
-          previousRefunds: parsedRefunds,
-          priorRefundPaymentRows: refundPaymentRows,
-          currentRefundTotal: 0,
-          isFinishingAllItems: false,
-        });
-        const refundDestinationTotals = buildRefundDestinationTotals(
-          parsedRefunds,
-          refundPaymentRows
-        );
-
-        const grandTotal = orig.final_total;
-        const totalRefunded = parseFloat(order.total_refunded_amount) || 0;
-        const remainingRefundableAmount = snapshot.previous_remaining.final_total;
-
-        return res.status(200).json({
-          success: true,
-          order: {
-            ...order,
-            order_payments: orderPayments,
-            original_payments: allocPreview.original_payments,
-            refund_mode: allocPreview.mode,
-            refund_destinations: allocPreview.original_destinations,
-            already_refunded_by_method: allocPreview.already_refunded_by_method,
-            refund_destination_totals: refundDestinationTotals,
-            tax_breakdown: snapshot.original_tax_breakdown || [],
-            refunded_tax_breakdown: snapshot.already_refunded_tax_breakdown || [],
-            remaining_tax_breakdown: snapshot.previous_remaining_tax_breakdown || [],
-            grand_total: grandTotal,
-            total_refunded_amount: totalRefunded,
-            refunded_coupon_amount: parseFloat(order.refunded_coupon_amount) || 0,
-            remaining_refundable_amount: remainingRefundableAmount,
-            refund_status: order.refund_status || 'No Refund',
-            original_amount: orig.original_amount ?? parseFloat(order.original_amount) ?? orig.final_total,
-            round_off_amount: orig.round_off_amount ?? (parseFloat(order.round_off_amount) || 0),
-            payable_amount: orig.payable_amount ?? orig.final_total,
-            round_off_enabled: snapshot.round_off_enabled,
-            round_off_type: order.round_off_type || snapshot.round_off_type || null,
-            round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
-            original_summary: snapshot.original,
-            remaining_summary: snapshot.previous_remaining,
-            refunded_summary: snapshot.already_refunded,
-            original_tax_breakdown: snapshot.original_tax_breakdown || [],
-            refunded_tax_breakdown_summary: snapshot.already_refunded_tax_breakdown || [],
-            items: enrichedItems,
-            previous_refunds: parsedRefunds,
-          },
-        });
-      } catch (error) {
-        console.error('getRefundableOrder error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
-      }
+      [orderId, businessId, ...locFilter.params]
+    );
+    if (orderRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    // POST /api/orders/:id/refund - Process a Partial or Full Refund
-    async function processRefund(req, res) {
-      let conn;
+    const order = orderRows[0];
+    await attachCouponDetails([order]);
+
+    const [orderPayments] = await db.execute(
+      'SELECT * FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [orderId]
+    );
+    order.order_payments = orderPayments;
+    const parsedOrderSplit = parseSplitPayments(order.split_payments);
+    order.split_payments = parsedOrderSplit.length > 0 ? parsedOrderSplit : null;
+
+    const [items] = await db.execute(
+      'SELECT id, order_id, product_id, product_name, quantity, COALESCE(refunded_quantity, 0) AS refunded_quantity, price, total, tax_breakdown, COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount, refunded_tax_breakdown FROM order_items WHERE order_id = ?',
+      [orderId]
+    );
+
+    const refundRoSettings = await getBusinessRoundOffSettings(db, businessId, order.location_id || null);
+    const snapshot = computeOrderRefundSnapshot(
+      { ...order, items },
+      { currentRefundSubtotal: 0, roundOffSettings: refundRoSettings }
+    );
+    const orig = snapshot.original;
+    const isAfterGstCoupon = snapshot.deduction_mode === 'after_gst';
+    const taxPct = snapshot.tax_percentage;
+
+    const preTaxDiscountOrig = isAfterGstCoupon
+      ? orig.discount_amount
+      : round2(orig.discount_amount + orig.coupon_amount);
+    const preTaxRatio = orig.subtotal > 0 ? (preTaxDiscountOrig / orig.subtotal) : 0;
+    const postGstCouponRatio = (isAfterGstCoupon && orig.subtotal > 0)
+      ? (orig.coupon_amount / orig.subtotal)
+      : 0;
+    const normalDiscRatio = orig.subtotal > 0 ? (orig.discount_amount / orig.subtotal) : 0;
+    const couponRatio = orig.subtotal > 0 ? (orig.coupon_amount / orig.subtotal) : 0;
+
+    const enrichedItems = items.map((it) => {
+      const qty = parseInt(it.quantity, 10) || 0;
+      const refQty = parseInt(it.refunded_quantity, 10) || 0;
+      const remQty = Math.max(0, qty - refQty);
+      const price = parseFloat(it.price) || 0;
+      const parsedItemTax = parseJsonField(it.tax_breakdown, null);
+      const parsedRefItemTax = parseJsonField(it.refunded_tax_breakdown, []);
+      const itemTaxesList = Array.isArray(parsedItemTax?.taxes)
+        ? parsedItemTax.taxes
+        : Array.isArray(parsedItemTax)
+          ? parsedItemTax
+          : null;
+
+      const unitNormalDiscount = round2(price * normalDiscRatio);
+      const unitCouponDiscount = round2(price * couponRatio);
+      const unitPreTaxDiscount = round2(price * preTaxRatio);
+      const unitNet = Math.max(0, round2(price - unitPreTaxDiscount));
+      let unitTax = round2(unitNet * (taxPct / 100));
+      if (itemTaxesList !== null && qty > 0) {
+        const totalItemTax =
+          parsedItemTax?.total_tax_amount != null
+            ? Number(parsedItemTax.total_tax_amount)
+            : itemTaxesList.reduce((s, t) => s + (Number(t.tax_amount) || 0), 0);
+        unitTax = round2(totalItemTax / qty);
+      }
+      const unitPostGstCoupon = isAfterGstCoupon ? round2(price * postGstCouponRatio) : 0;
+      const unitDiscount = round2(unitPreTaxDiscount + unitPostGstCoupon);
+      const unitNetRefund = Math.max(0, round2(unitNet + unitTax - unitPostGstCoupon));
+
+      return {
+        ...it,
+        tax_breakdown: parsedItemTax,
+        refunded_tax_breakdown: Array.isArray(parsedRefItemTax) ? parsedRefItemTax : [],
+        quantity: qty,
+        refunded_quantity: refQty,
+        remaining_quantity: remQty,
+        can_refund: remQty > 0,
+        unit_normal_discount: unitNormalDiscount,
+        unit_coupon_discount: unitCouponDiscount,
+        unit_discount: unitDiscount,
+        unit_tax: unitTax,
+        unit_net_refund: unitNetRefund,
+      };
+    });
+
+    const [refundRows] = await db.execute(
+      'SELECT * FROM order_refunds WHERE order_id = ? ORDER BY created_at DESC',
+      [orderId]
+    );
+    const [refundPaymentRows] = await db.execute(
+      `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+      [orderId]
+    );
+
+    const parsedRefunds = refundRows.map((r) => {
+      const parsedItems = parseJsonField(r.items, []);
+      const parsedTaxBk = parseJsonField(r.refund_tax_breakdown, []);
+      const parsedBk = parseJsonField(r.refund_breakdown, null);
+      return {
+        ...r,
+        items: Array.isArray(parsedItems) ? parsedItems : [],
+        refund_tax_breakdown: Array.isArray(parsedTaxBk) ? parsedTaxBk : [],
+        refund_breakdown: parsedBk,
+      };
+    });
+
+    const allocPreview = allocateRefundDestinations({
+      order,
+      orderPayments,
+      previousRefunds: parsedRefunds,
+      priorRefundPaymentRows: refundPaymentRows,
+      currentRefundTotal: 0,
+      isFinishingAllItems: false,
+    });
+    const refundDestinationTotals = buildRefundDestinationTotals(
+      parsedRefunds,
+      refundPaymentRows
+    );
+
+    const grandTotal = orig.final_total;
+    const totalRefunded = parseFloat(order.total_refunded_amount) || 0;
+    const remainingRefundableAmount = snapshot.previous_remaining.final_total;
+
+    return res.status(200).json({
+      success: true,
+      order: {
+        ...order,
+        order_payments: orderPayments,
+        original_payments: allocPreview.original_payments,
+        refund_mode: allocPreview.mode,
+        refund_destinations: allocPreview.original_destinations,
+        already_refunded_by_method: allocPreview.already_refunded_by_method,
+        refund_destination_totals: refundDestinationTotals,
+        tax_breakdown: snapshot.original_tax_breakdown || [],
+        refunded_tax_breakdown: snapshot.already_refunded_tax_breakdown || [],
+        remaining_tax_breakdown: snapshot.previous_remaining_tax_breakdown || [],
+        grand_total: grandTotal,
+        total_refunded_amount: totalRefunded,
+        refunded_coupon_amount: parseFloat(order.refunded_coupon_amount) || 0,
+        remaining_refundable_amount: remainingRefundableAmount,
+        refund_status: order.refund_status || 'No Refund',
+        original_amount: orig.original_amount ?? parseFloat(order.original_amount) ?? orig.final_total,
+        round_off_amount: orig.round_off_amount ?? (parseFloat(order.round_off_amount) || 0),
+        payable_amount: orig.payable_amount ?? orig.final_total,
+        round_off_enabled: snapshot.round_off_enabled,
+        round_off_type: order.round_off_type || snapshot.round_off_type || null,
+        round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
+        original_summary: snapshot.original,
+        remaining_summary: snapshot.previous_remaining,
+        refunded_summary: snapshot.already_refunded,
+        original_tax_breakdown: snapshot.original_tax_breakdown || [],
+        refunded_tax_breakdown_summary: snapshot.already_refunded_tax_breakdown || [],
+        items: enrichedItems,
+        previous_refunds: parsedRefunds,
+      },
+    });
+  } catch (error) {
+    console.error('getRefundableOrder error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+// POST /api/orders/:id/refund - Process a Partial or Full Refund
+async function processRefund(req, res) {
+  let conn;
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
+    }
+
+    let rawBody = req.body;
+    if (typeof rawBody === 'string') {
       try {
-        const { id } = req.params;
-        const orderId = parseInt(id, 10);
-        if (isNaN(orderId)) {
-          return res.status(400).json({ success: false, message: 'Invalid order ID.' });
-        }
+        rawBody = JSON.parse(rawBody);
+      } catch (_) {
+        return res.status(400).json({ success: false, message: 'Invalid JSON request body.' });
+      }
+    }
+    const safeBody = (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody))
+      ? rawBody
+      : {};
 
-        let rawBody = req.body;
-        if (typeof rawBody === 'string') {
-          try {
-            rawBody = JSON.parse(rawBody);
-          } catch (_) {
-            return res.status(400).json({ success: false, message: 'Invalid JSON request body.' });
-          }
-        }
-        const safeBody = (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody))
-          ? rawBody
-          : {};
+    const rawRefundPaymentMethod = safeBody.refund_payment_method;
+    const {
+      refund_type: rawRefundType,
+      return_type: rawReturnType,
+      items = [],
+      refund_reason,
+      refund_payment_method = 'Cash',
+      notes = '',
+      terminal_id = null,
+    } = safeBody;
 
-        const rawRefundPaymentMethod = safeBody.refund_payment_method;
-        const {
-          refund_type: rawRefundType,
-          return_type: rawReturnType,
-          items = [],
-          refund_reason,
-          refund_payment_method = 'Cash',
-          notes = '',
-          terminal_id = null,
-        } = safeBody;
+    const refund_type = String(rawRefundType ?? rawReturnType ?? 'Partial').trim() || 'Partial';
+    if (refund_type !== 'Partial' && refund_type !== 'Full') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid refund_type. Must be Partial or Full.',
+      });
+    }
 
-        const refund_type = String(rawRefundType ?? rawReturnType ?? 'Partial').trim() || 'Partial';
-        if (refund_type !== 'Partial' && refund_type !== 'Full') {
-          return res.status(400).json({
-            success: false,
-            message: 'Invalid refund_type. Must be Partial or Full.',
-          });
-        }
+    if (!refund_reason || !String(refund_reason).trim()) {
+      return res.status(400).json({ success: false, message: 'Refund reason is required.' });
+    }
 
-        if (!refund_reason || !String(refund_reason).trim()) {
-          return res.status(400).json({ success: false, message: 'Refund reason is required.' });
-        }
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || safeBody.business_id || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
 
-        const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || safeBody.business_id || req.query.business_id;
-        if (!businessId) {
-          return res.status(400).json({ success: false, message: 'Business ID is required.' });
-        }
+    conn = await db.getConnection();
+    await conn.beginTransaction();
 
-        conn = await db.getConnection();
-        await conn.beginTransaction();
+    // 1. Lock the order row
+    const [orderRows] = await conn.execute(
+      'SELECT * FROM orders WHERE id = ? AND business_id = ? FOR UPDATE',
+      [orderId, businessId]
+    );
 
-        // 1. Lock the order row
-        const [orderRows] = await conn.execute(
-          'SELECT * FROM orders WHERE id = ? AND business_id = ? FOR UPDATE',
-          [orderId, businessId]
-        );
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
 
-        if (orderRows.length === 0) {
-          await conn.rollback();
-          return res.status(404).json({ success: false, message: 'Order not found.' });
-        }
+    const order = orderRows[0];
 
-        const order = orderRows[0];
+    const terminal = await resolveTerminal(terminal_id, businessId, conn);
+    const refundLocCheck = await resolveOrderLocation(req, businessId, conn, {
+      terminalRow: terminal,
+      existingOrderRow: order,
+      requireActive: false,
+    });
+    if (!refundLocCheck.valid) {
+      await conn.rollback();
+      return res.status(refundLocCheck.statusCode || 400).json({
+        success: false,
+        message: refundLocCheck.message,
+      });
+    }
+    const refundLocationId = refundLocCheck.locationId;
 
-        const terminal = await resolveTerminal(terminal_id, businessId, conn);
-        const refundLocCheck = await resolveOrderLocation(req, businessId, conn, {
-          terminalRow: terminal,
-          existingOrderRow: order,
-          requireActive: false,
-        });
-        if (!refundLocCheck.valid) {
-          await conn.rollback();
-          return res.status(refundLocCheck.statusCode || 400).json({
-            success: false,
-            message: refundLocCheck.message,
-          });
-        }
-        const refundLocationId = refundLocCheck.locationId;
+    if (order.order_status !== 'Completed') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Only completed orders can be refunded.',
+      });
+    }
 
-        if (order.order_status !== 'Completed') {
-          await conn.rollback();
-          return res.status(400).json({
-            success: false,
-            message: 'Only completed orders can be refunded.',
-          });
-        }
+    if (order.refund_status === 'Fully Refunded') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'This order is already fully refunded.',
+      });
+    }
 
-        if (order.refund_status === 'Fully Refunded') {
-          await conn.rollback();
-          return res.status(400).json({
-            success: false,
-            message: 'This order is already fully refunded.',
-          });
-        }
-
-        // 2. Lock item rows
-        const [dbItems] = await conn.execute(
-          `SELECT id, order_id, product_id, product_name, quantity,
+    // 2. Lock item rows
+    const [dbItems] = await conn.execute(
+      `SELECT id, order_id, product_id, product_name, quantity,
                   COALESCE(refunded_quantity, 0) AS refunded_quantity,
                   price, total, tax_breakdown,
                   COALESCE(refunded_tax_amount, 0) AS refunded_tax_amount,
@@ -5787,447 +5773,447 @@ async function claimKitchenPrint(req, res) {
              FROM order_items
             WHERE order_id = ?
             FOR UPDATE`,
-          [orderId]
-        );
+      [orderId]
+    );
 
-        await attachOrderItemModifiersAndCombos(conn, dbItems);
+    await attachOrderItemModifiersAndCombos(conn, dbItems);
 
-        if (dbItems.length === 0) {
-          await conn.rollback();
-          return res.status(400).json({ success: false, message: 'Order has no items.' });
-        }
+    if (dbItems.length === 0) {
+      await conn.rollback();
+      return res.status(400).json({ success: false, message: 'Order has no items.' });
+    }
 
-        const itemMap = new Map();
-        for (const it of dbItems) {
-          itemMap.set(it.id, it);
-        }
+    const itemMap = new Map();
+    for (const it of dbItems) {
+      itemMap.set(it.id, it);
+    }
 
-        // 3. Resolve requested items and quantities
-        const itemsToRefund = [];
+    // 3. Resolve requested items and quantities
+    const itemsToRefund = [];
 
-        if (refund_type === 'Full') {
-          for (const it of dbItems) {
-            const qty = parseInt(it.quantity, 10) || 0;
-            const refQty = parseInt(it.refunded_quantity, 10) || 0;
-            const remaining = Math.max(0, qty - refQty);
-            if (remaining > 0) {
-              itemsToRefund.push({
-                orderItem: it,
-                refund_quantity: remaining,
-              });
-            }
-          }
-        } else {
-          if (!Array.isArray(items) || items.length === 0) {
-            await conn.rollback();
-            return res.status(400).json({
-              success: false,
-              message: 'At least one item must be selected for partial refund.',
-            });
-          }
-
-          for (const reqItem of items) {
-            if (!reqItem || typeof reqItem !== 'object') continue;
-            const itemId = parseInt(reqItem.order_item_id, 10);
-            const reqQty = parseInt(reqItem.refund_quantity, 10);
-
-            if (isNaN(reqQty) || reqQty <= 0) continue;
-
-            const it = itemMap.get(itemId);
-            if (!it) {
-              await conn.rollback();
-              return res.status(400).json({
-                success: false,
-                message: `Item with ID ${itemId} does not belong to this order.`,
-              });
-            }
-
-            const qty = parseInt(it.quantity, 10) || 0;
-            const refQty = parseInt(it.refunded_quantity, 10) || 0;
-            const available = Math.max(0, qty - refQty);
-
-            if (reqQty > available) {
-              await conn.rollback();
-              return res.status(400).json({
-                success: false,
-                message: `Cannot refund ${reqQty} units of "${it.product_name}". Only ${available} available.`,
-              });
-            }
-
-            itemsToRefund.push({
-              orderItem: it,
-              refund_quantity: reqQty,
-            });
-          }
-        }
-
-        if (itemsToRefund.length === 0) {
-          await conn.rollback();
-          return res.status(400).json({
-            success: false,
-            message: 'No eligible items or quantities selected for refund.',
+    if (refund_type === 'Full') {
+      for (const it of dbItems) {
+        const qty = parseInt(it.quantity, 10) || 0;
+        const refQty = parseInt(it.refunded_quantity, 10) || 0;
+        const remaining = Math.max(0, qty - refQty);
+        if (remaining > 0) {
+          itemsToRefund.push({
+            orderItem: it,
+            refund_quantity: remaining,
           });
         }
-
-        // Check if this refund exhausts all remaining quantities on the entire order
-        let isFinishingAllItems = true;
-        for (const it of dbItems) {
-          const qty = parseInt(it.quantity, 10) || 0;
-          const refQty = parseInt(it.refunded_quantity, 10) || 0;
-          const currentRef = itemsToRefund.find((x) => x.orderItem.id === it.id)?.refund_quantity || 0;
-          if (refQty + currentRef < qty) {
-            isFinishingAllItems = false;
-            break;
-          }
-        }
-
-        // 4. Calculations — Proportional from Original Order Snapshot using Cumulative Refunded Subtotal
-        await attachCouponDetails([order], conn);
-
-        let grossSubtotalRef = 0;
-        const lineRawShares = [];
-        for (const { orderItem, refund_quantity } of itemsToRefund) {
-          const price = parseFloat(orderItem.price) || 0;
-          const lineSubtotal = round2(refund_quantity * price);
-          grossSubtotalRef = round2(grossSubtotalRef + lineSubtotal);
-          lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
-        }
-
-        const refundRoSettings = await getBusinessRoundOffSettings(conn, businessId, refundLocationId);
-        const snapshot = computeOrderRefundSnapshot(
-          { ...order, items: dbItems },
-          {
-            currentRefundSubtotal: grossSubtotalRef,
-            isAllRefunded: isFinishingAllItems,
-            roundOffSettings: refundRoSettings,
-            refundItems: itemsToRefund.map(({ orderItem, refund_quantity }) => ({
-              order_item_id: orderItem.id,
-              refund_quantity,
-            })),
-          }
-        );
-
-        grossSubtotalRef = snapshot.current_reduction.subtotal;
-        const allocatedDiscountRef = snapshot.current_reduction.discount_amount;
-        const allocatedCouponRef = snapshot.current_reduction.coupon_amount;
-        const allocatedTaxableRef = snapshot.current_reduction.taxable_subtotal;
-        const allocatedTaxRef = snapshot.current_reduction.tax_amount;
-        const allocatedTotalInclGstRef = snapshot.current_reduction.total_incl_gst;
-        const allocatedRoundOffRef = snapshot.current_reduction.round_off_amount || 0;
-        const netRefundTotal = snapshot.current_reduction.final_total;
-        const currentTaxBreakdownRef = snapshot.current_reduction_tax_breakdown || [];
-        const itemTaxRefundsMap = snapshot.item_tax_refunds || {};
-        const hasExactItemTaxRefunds = lineRawShares.every(
-          ({ orderItem }) => Boolean(itemTaxRefundsMap[orderItem.id])
-        );
-
-        if (grossSubtotalRef <= 0 && netRefundTotal <= 0) {
-          await conn.rollback();
-          return res.status(400).json({
-            success: false,
-            message: 'Calculated refund amount must be greater than zero.',
-          });
-        }
-
-        // 5. Compute authoritative refund payment destinations from original payment breakdown
-        let customerMeta = null;
-        if (order.customer_id) {
-          const [cMetaRows] = await conn.execute(
-            'SELECT id, name, phone, credits, points FROM customers WHERE id = ? LIMIT 1',
-            [order.customer_id]
-          );
-          if (cMetaRows.length > 0) customerMeta = cMetaRows[0];
-        }
-
-        const [orderPaymentRows] = await conn.execute(
-          'SELECT id, payment_method, amount, reference_number FROM order_payments WHERE order_id = ? ORDER BY id ASC',
-          [orderId]
-        );
-        const [priorRefundRows] = await conn.execute(
-          'SELECT id, refund_total_amount, refund_payment_method, refund_status, refund_breakdown FROM order_refunds WHERE order_id = ? ORDER BY id ASC',
-          [orderId]
-        );
-        const [priorOrpRows] = await conn.execute(
-          `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
-          [orderId]
-        );
-
-        const paymentAllocation = allocateRefundDestinations({
-          order: {
-            ...order,
-            customer_name: customerMeta?.name || null,
-            customer_phone: customerMeta?.phone || null,
-          },
-          orderPayments: orderPaymentRows,
-          previousRefunds: priorRefundRows,
-          priorRefundPaymentRows: priorOrpRows,
-          currentRefundTotal: netRefundTotal,
-          isFinishingAllItems: isFinishingAllItems,
-          requestedPaymentMethod: refund_payment_method,
+      }
+    } else {
+      if (!Array.isArray(items) || items.length === 0) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'At least one item must be selected for partial refund.',
         });
+      }
 
-        const hasExplicitMethodInput =
-          rawRefundPaymentMethod !== undefined &&
-          rawRefundPaymentMethod !== null &&
-          String(rawRefundPaymentMethod).trim() !== '';
+      for (const reqItem of items) {
+        if (!reqItem || typeof reqItem !== 'object') continue;
+        const itemId = parseInt(reqItem.order_item_id, 10);
+        const reqQty = parseInt(reqItem.refund_quantity, 10);
 
-        if (
-          paymentAllocation.mode === 'credits_only' &&
-          hasExplicitMethodInput &&
-          !isCreditsMethod(rawRefundPaymentMethod) &&
-          normalizePaymentMethodName(rawRefundPaymentMethod).toLowerCase() !== 'split'
-        ) {
+        if (isNaN(reqQty) || reqQty <= 0) continue;
+
+        const it = itemMap.get(itemId);
+        if (!it) {
           await conn.rollback();
           return res.status(400).json({
             success: false,
-            message: 'Orders paid with Credits or Points can only be refunded to Customer Credits.',
+            message: `Item with ID ${itemId} does not belong to this order.`,
           });
         }
 
-        let creditsRestoreAmount = round2(paymentAllocation.credits_restored || 0);
-        let updatedCustomerCredits = null;
-        if (creditsRestoreAmount > 0) {
-          if (!order.customer_id) {
-            await conn.rollback();
-            return res.status(400).json({
-              success: false,
-              message: 'Cannot restore Credits refund because no customer is assigned to this order.',
-            });
-          }
-          const [lockedCustRows] = await conn.execute(
-            'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
-            [order.customer_id]
-          );
-          if (lockedCustRows.length === 0) {
-            await conn.rollback();
-            return res.status(400).json({
-              success: false,
-              message: 'Assigned customer not found for Credits refund restoration.',
-            });
-          }
-          const prevCredits = round2(parseFloat(lockedCustRows[0].credits || 0));
-          updatedCustomerCredits = round2(prevCredits + creditsRestoreAmount);
-          await conn.execute(
-            'UPDATE customers SET credits = ? WHERE id = ?',
-            [updatedCustomerCredits, order.customer_id]
-          );
+        const qty = parseInt(it.quantity, 10) || 0;
+        const refQty = parseInt(it.refunded_quantity, 10) || 0;
+        const available = Math.max(0, qty - refQty);
+
+        if (reqQty > available) {
+          await conn.rollback();
+          return res.status(400).json({
+            success: false,
+            message: `Cannot refund ${reqQty} units of "${it.product_name}". Only ${available} available.`,
+          });
         }
 
-        const effectiveRefundPaymentMethod = paymentAllocation.summary_payment_method;
-        const cashRefundPortion = round2(paymentAllocation.cash_refund_amount || 0);
-        const refundBreakdownJson = JSON.stringify(paymentAllocation.refund_breakdown);
-
-        // Allocate exact line breakdown proportional to lineSubtotal (using stored per-item tax breakdown when available)
-        const refundedLines = [];
-        let accDisc = 0;
-        let accCoup = 0;
-        let accTax = 0;
-        let accTotal = 0;
-        lineRawShares.forEach(({ orderItem, refund_quantity, price, lineSubtotal }, idx) => {
-          const isLast = idx === lineRawShares.length - 1;
-          const shareRatio = grossSubtotalRef > 0 ? lineSubtotal / grossSubtotalRef : 0;
-          const lineDisc = isLast
-            ? round2(allocatedDiscountRef - accDisc)
-            : round2(allocatedDiscountRef * shareRatio);
-          const lineCoup = isLast
-            ? round2(allocatedCouponRef - accCoup)
-            : round2(allocatedCouponRef * shareRatio);
-          const itemTaxSnap = itemTaxRefundsMap[orderItem.id];
-          const lineTax = hasExactItemTaxRefunds && itemTaxSnap
-            ? round2(itemTaxSnap.total_tax_amount)
-            : isLast
-              ? round2(allocatedTaxRef - accTax)
-              : round2(allocatedTaxRef * shareRatio);
-          const lineTotal = isLast
-            ? round2(netRefundTotal - accTotal)
-            : hasExactItemTaxRefunds && itemTaxSnap
-              ? round2(Math.max(0, lineSubtotal - lineDisc + lineTax - lineCoup))
-              : round2(netRefundTotal * shareRatio);
-
-          accDisc = round2(accDisc + lineDisc);
-          accCoup = round2(accCoup + lineCoup);
-          accTax = round2(accTax + lineTax);
-          accTotal = round2(accTotal + lineTotal);
-
-          refundedLines.push({
-            order_item_id: orderItem.id,
-            product_id: orderItem.product_id,
-            product_name: orderItem.product_name,
-            product_type: orderItem.product_type || 'normal',
-            base_price: orderItem.base_price != null ? Number(orderItem.base_price) : price,
-            modifiers_total: Number(orderItem.modifiers_total || 0),
-            combo_items: Array.isArray(orderItem.combo_items) ? orderItem.combo_items : [],
-            modifiers: Array.isArray(orderItem.modifiers) ? orderItem.modifiers : [],
-            original_quantity: parseInt(orderItem.quantity, 10),
-            refund_quantity: refund_quantity,
-            unit_price: price,
-            item_subtotal: lineSubtotal,
-            item_discount: lineDisc,
-            item_coupon_discount: lineCoup,
-            item_tax: lineTax,
-            item_tax_breakdown: itemTaxSnap?.taxes || [],
-            item_net_refund: lineTotal,
-          });
+        itemsToRefund.push({
+          orderItem: it,
+          refund_quantity: reqQty,
         });
+      }
+    }
 
-        // 6. Generate Refund Number
-        const [cntRows] = await conn.execute(
-          'SELECT COUNT(*) AS cnt FROM order_refunds WHERE order_id = ?',
-          [orderId]
-        );
-        const refundIdx = (cntRows[0]?.cnt || 0) + 1;
-        const refundNumber = `RFND-${order.order_number}-${refundIdx}`;
+    if (itemsToRefund.length === 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'No eligible items or quantities selected for refund.',
+      });
+    }
 
-        // Attribution
+    // Check if this refund exhausts all remaining quantities on the entire order
+    let isFinishingAllItems = true;
+    for (const it of dbItems) {
+      const qty = parseInt(it.quantity, 10) || 0;
+      const refQty = parseInt(it.refunded_quantity, 10) || 0;
+      const currentRef = itemsToRefund.find((x) => x.orderItem.id === it.id)?.refund_quantity || 0;
+      if (refQty + currentRef < qty) {
+        isFinishingAllItems = false;
+        break;
+      }
+    }
 
-        const termId = terminal?.id ?? (order.terminal_id || null);
-        const termName = terminal?.terminal_name ?? (order.terminal_name || null);
-        const termType = terminal?.terminal_type ?? (order.terminal_type || null);
-        const userId = req.user?.id ?? null;
-        const userName = req.user?.username ?? null;
+    // 4. Calculations — Proportional from Original Order Snapshot using Cumulative Refunded Subtotal
+    await attachCouponDetails([order], conn);
 
-        // Look up active Primary cash shift for this business location
-        let cashShiftId = null;
-        const [openShifts] = await conn.execute(
-          `SELECT id FROM cash_shifts WHERE business_id = ? AND location_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1`,
-          [businessId, refundLocationId]
-        );
-        if (openShifts.length > 0) {
-          cashShiftId = openShifts[0].id;
-        } else if (termType === 'Sub' && cashRefundPortion > 0) {
-          await conn.rollback();
-          return res.status(400).json({
-            success: false,
-            register_closed: true,
-            message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash refunds.',
-          });
-        }
+    let grossSubtotalRef = 0;
+    const lineRawShares = [];
+    for (const { orderItem, refund_quantity } of itemsToRefund) {
+      const price = parseFloat(orderItem.price) || 0;
+      const lineSubtotal = round2(refund_quantity * price);
+      grossSubtotalRef = round2(grossSubtotalRef + lineSubtotal);
+      lineRawShares.push({ orderItem, refund_quantity, price, lineSubtotal });
+    }
 
-        // 7. Insert into order_refunds and itemized order_refund_payments
-        const refundTaxBreakdownJson =
-          Array.isArray(currentTaxBreakdownRef) && currentTaxBreakdownRef.length > 0
-            ? JSON.stringify(currentTaxBreakdownRef)
-            : null;
-        const [refundResult] = await conn.execute(
-          `INSERT INTO order_refunds
+    const refundRoSettings = await getBusinessRoundOffSettings(conn, businessId, refundLocationId);
+    const snapshot = computeOrderRefundSnapshot(
+      { ...order, items: dbItems },
+      {
+        currentRefundSubtotal: grossSubtotalRef,
+        isAllRefunded: isFinishingAllItems,
+        roundOffSettings: refundRoSettings,
+        refundItems: itemsToRefund.map(({ orderItem, refund_quantity }) => ({
+          order_item_id: orderItem.id,
+          refund_quantity,
+        })),
+      }
+    );
+
+    grossSubtotalRef = snapshot.current_reduction.subtotal;
+    const allocatedDiscountRef = snapshot.current_reduction.discount_amount;
+    const allocatedCouponRef = snapshot.current_reduction.coupon_amount;
+    const allocatedTaxableRef = snapshot.current_reduction.taxable_subtotal;
+    const allocatedTaxRef = snapshot.current_reduction.tax_amount;
+    const allocatedTotalInclGstRef = snapshot.current_reduction.total_incl_gst;
+    const allocatedRoundOffRef = snapshot.current_reduction.round_off_amount || 0;
+    const netRefundTotal = snapshot.current_reduction.final_total;
+    const currentTaxBreakdownRef = snapshot.current_reduction_tax_breakdown || [];
+    const itemTaxRefundsMap = snapshot.item_tax_refunds || {};
+    const hasExactItemTaxRefunds = lineRawShares.every(
+      ({ orderItem }) => Boolean(itemTaxRefundsMap[orderItem.id])
+    );
+
+    if (grossSubtotalRef <= 0 && netRefundTotal <= 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Calculated refund amount must be greater than zero.',
+      });
+    }
+
+    // 5. Compute authoritative refund payment destinations from original payment breakdown
+    let customerMeta = null;
+    if (order.customer_id) {
+      const [cMetaRows] = await conn.execute(
+        'SELECT id, name, phone, credits, points FROM customers WHERE id = ? LIMIT 1',
+        [order.customer_id]
+      );
+      if (cMetaRows.length > 0) customerMeta = cMetaRows[0];
+    }
+
+    const [orderPaymentRows] = await conn.execute(
+      'SELECT id, payment_method, amount, reference_number FROM order_payments WHERE order_id = ? ORDER BY id ASC',
+      [orderId]
+    );
+    const [priorRefundRows] = await conn.execute(
+      'SELECT id, refund_total_amount, refund_payment_method, refund_status, refund_breakdown FROM order_refunds WHERE order_id = ? ORDER BY id ASC',
+      [orderId]
+    );
+    const [priorOrpRows] = await conn.execute(
+      `SELECT * FROM order_refund_payments WHERE order_id = ? AND refund_status = 'Completed' ORDER BY id ASC`,
+      [orderId]
+    );
+
+    const paymentAllocation = allocateRefundDestinations({
+      order: {
+        ...order,
+        customer_name: customerMeta?.name || null,
+        customer_phone: customerMeta?.phone || null,
+      },
+      orderPayments: orderPaymentRows,
+      previousRefunds: priorRefundRows,
+      priorRefundPaymentRows: priorOrpRows,
+      currentRefundTotal: netRefundTotal,
+      isFinishingAllItems: isFinishingAllItems,
+      requestedPaymentMethod: refund_payment_method,
+    });
+
+    const hasExplicitMethodInput =
+      rawRefundPaymentMethod !== undefined &&
+      rawRefundPaymentMethod !== null &&
+      String(rawRefundPaymentMethod).trim() !== '';
+
+    if (
+      paymentAllocation.mode === 'credits_only' &&
+      hasExplicitMethodInput &&
+      !isCreditsMethod(rawRefundPaymentMethod) &&
+      normalizePaymentMethodName(rawRefundPaymentMethod).toLowerCase() !== 'split'
+    ) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Orders paid with Credits or Points can only be refunded to Customer Credits.',
+      });
+    }
+
+    let creditsRestoreAmount = round2(paymentAllocation.credits_restored || 0);
+    let updatedCustomerCredits = null;
+    if (creditsRestoreAmount > 0) {
+      if (!order.customer_id) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot restore Credits refund because no customer is assigned to this order.',
+        });
+      }
+      const [lockedCustRows] = await conn.execute(
+        'SELECT id, credits, points FROM customers WHERE id = ? FOR UPDATE',
+        [order.customer_id]
+      );
+      if (lockedCustRows.length === 0) {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          message: 'Assigned customer not found for Credits refund restoration.',
+        });
+      }
+      const prevCredits = round2(parseFloat(lockedCustRows[0].credits || 0));
+      updatedCustomerCredits = round2(prevCredits + creditsRestoreAmount);
+      await conn.execute(
+        'UPDATE customers SET credits = ? WHERE id = ?',
+        [updatedCustomerCredits, order.customer_id]
+      );
+    }
+
+    const effectiveRefundPaymentMethod = paymentAllocation.summary_payment_method;
+    const cashRefundPortion = round2(paymentAllocation.cash_refund_amount || 0);
+    const refundBreakdownJson = JSON.stringify(paymentAllocation.refund_breakdown);
+
+    // Allocate exact line breakdown proportional to lineSubtotal (using stored per-item tax breakdown when available)
+    const refundedLines = [];
+    let accDisc = 0;
+    let accCoup = 0;
+    let accTax = 0;
+    let accTotal = 0;
+    lineRawShares.forEach(({ orderItem, refund_quantity, price, lineSubtotal }, idx) => {
+      const isLast = idx === lineRawShares.length - 1;
+      const shareRatio = grossSubtotalRef > 0 ? lineSubtotal / grossSubtotalRef : 0;
+      const lineDisc = isLast
+        ? round2(allocatedDiscountRef - accDisc)
+        : round2(allocatedDiscountRef * shareRatio);
+      const lineCoup = isLast
+        ? round2(allocatedCouponRef - accCoup)
+        : round2(allocatedCouponRef * shareRatio);
+      const itemTaxSnap = itemTaxRefundsMap[orderItem.id];
+      const lineTax = hasExactItemTaxRefunds && itemTaxSnap
+        ? round2(itemTaxSnap.total_tax_amount)
+        : isLast
+          ? round2(allocatedTaxRef - accTax)
+          : round2(allocatedTaxRef * shareRatio);
+      const lineTotal = isLast
+        ? round2(netRefundTotal - accTotal)
+        : hasExactItemTaxRefunds && itemTaxSnap
+          ? round2(Math.max(0, lineSubtotal - lineDisc + lineTax - lineCoup))
+          : round2(netRefundTotal * shareRatio);
+
+      accDisc = round2(accDisc + lineDisc);
+      accCoup = round2(accCoup + lineCoup);
+      accTax = round2(accTax + lineTax);
+      accTotal = round2(accTotal + lineTotal);
+
+      refundedLines.push({
+        order_item_id: orderItem.id,
+        product_id: orderItem.product_id,
+        product_name: orderItem.product_name,
+        product_type: orderItem.product_type || 'normal',
+        base_price: orderItem.base_price != null ? Number(orderItem.base_price) : price,
+        modifiers_total: Number(orderItem.modifiers_total || 0),
+        combo_items: Array.isArray(orderItem.combo_items) ? orderItem.combo_items : [],
+        modifiers: Array.isArray(orderItem.modifiers) ? orderItem.modifiers : [],
+        original_quantity: parseInt(orderItem.quantity, 10),
+        refund_quantity: refund_quantity,
+        unit_price: price,
+        item_subtotal: lineSubtotal,
+        item_discount: lineDisc,
+        item_coupon_discount: lineCoup,
+        item_tax: lineTax,
+        item_tax_breakdown: itemTaxSnap?.taxes || [],
+        item_net_refund: lineTotal,
+      });
+    });
+
+    // 6. Generate Refund Number
+    const [cntRows] = await conn.execute(
+      'SELECT COUNT(*) AS cnt FROM order_refunds WHERE order_id = ?',
+      [orderId]
+    );
+    const refundIdx = (cntRows[0]?.cnt || 0) + 1;
+    const refundNumber = `RFND-${order.order_number}-${refundIdx}`;
+
+    // Attribution
+
+    const termId = terminal?.id ?? (order.terminal_id || null);
+    const termName = terminal?.terminal_name ?? (order.terminal_name || null);
+    const termType = terminal?.terminal_type ?? (order.terminal_type || null);
+    const userId = req.user?.id ?? null;
+    const userName = req.user?.username ?? null;
+
+    // Look up active Primary cash shift for this business location
+    let cashShiftId = null;
+    const [openShifts] = await conn.execute(
+      `SELECT id FROM cash_shifts WHERE business_id = ? AND location_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1`,
+      [businessId, refundLocationId]
+    );
+    if (openShifts.length > 0) {
+      cashShiftId = openShifts[0].id;
+    } else if (termType === 'Sub' && cashRefundPortion > 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        register_closed: true,
+        message: 'Cash Register is not opened for today. Please open the Cash Register from the Primary Terminal before proceeding with cash refunds.',
+      });
+    }
+
+    // 7. Insert into order_refunds and itemized order_refund_payments
+    const refundTaxBreakdownJson =
+      Array.isArray(currentTaxBreakdownRef) && currentTaxBreakdownRef.length > 0
+        ? JSON.stringify(currentTaxBreakdownRef)
+        : null;
+    const [refundResult] = await conn.execute(
+      `INSERT INTO order_refunds
         (refund_number, order_id, business_id, location_id, customer_id, refund_type, refund_subtotal,
          refund_discount_amount, refund_coupon_amount, refund_taxable_subtotal,
          refund_tax_amount, refund_tax_breakdown, refund_round_off_amount, refund_total_incl_gst, refund_total_amount,
          refund_reason, refund_payment_method, refund_breakdown, refund_status,
          terminal_id, terminal_name, terminal_type, user_id, username, notes, items, cash_shift_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            refundNumber,
-            orderId,
-            businessId,
-            refundLocationId,
-            order.customer_id || null,
-            refund_type,
-            grossSubtotalRef,
-            allocatedDiscountRef,
-            allocatedCouponRef,
-            allocatedTaxableRef,
-            allocatedTaxRef,
-            refundTaxBreakdownJson,
-            allocatedRoundOffRef,
-            allocatedTotalInclGstRef,
-            netRefundTotal,
-            String(refund_reason).trim(),
-            String(effectiveRefundPaymentMethod).trim(),
-            refundBreakdownJson,
-            termId,
-            termName,
-            termType,
-            userId,
-            userName,
-            notes ? String(notes).trim() : null,
-            JSON.stringify(refundedLines),
-            cashShiftId,
-          ]
-        );
+      [
+        refundNumber,
+        orderId,
+        businessId,
+        refundLocationId,
+        order.customer_id || null,
+        refund_type,
+        grossSubtotalRef,
+        allocatedDiscountRef,
+        allocatedCouponRef,
+        allocatedTaxableRef,
+        allocatedTaxRef,
+        refundTaxBreakdownJson,
+        allocatedRoundOffRef,
+        allocatedTotalInclGstRef,
+        netRefundTotal,
+        String(refund_reason).trim(),
+        String(effectiveRefundPaymentMethod).trim(),
+        refundBreakdownJson,
+        termId,
+        termName,
+        termType,
+        userId,
+        userName,
+        notes ? String(notes).trim() : null,
+        JSON.stringify(refundedLines),
+        cashShiftId,
+      ]
+    );
 
-        const refundId = refundResult.insertId;
+    const refundId = refundResult.insertId;
 
-        for (const alloc of paymentAllocation.active_allocations) {
-          await conn.execute(
-            `INSERT INTO order_refund_payments
+    for (const alloc of paymentAllocation.active_allocations) {
+      await conn.execute(
+        `INSERT INTO order_refund_payments
               (refund_id, order_id, business_id, location_id, cash_shift_id, terminal_id, customer_id,
                source_payment_method, refund_method, amount, refund_status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
-            [
-              refundId,
-              orderId,
-              String(businessId).trim(),
-              refundLocationId,
-              cashShiftId,
-              termId,
-              order.customer_id || null,
-              String(alloc.source_payment_method || alloc.refund_method).trim().substring(0, 100),
-              String(alloc.refund_method).trim().substring(0, 100),
-              round2(alloc.amount),
-            ]
-          );
+        [
+          refundId,
+          orderId,
+          String(businessId).trim(),
+          refundLocationId,
+          cashShiftId,
+          termId,
+          order.customer_id || null,
+          String(alloc.source_payment_method || alloc.refund_method).trim().substring(0, 100),
+          String(alloc.refund_method).trim().substring(0, 100),
+          round2(alloc.amount),
+        ]
+      );
+    }
+
+    // 8. Update order_items refunded_quantity + cumulative refunded_tax_breakdown
+    for (const { order_item_id, refund_quantity, item_tax, item_tax_breakdown } of refundedLines) {
+      const origItemRow = dbItems.find((it) => Number(it.id) === Number(order_item_id));
+      const prevRefTaxArr = parseJsonField(origItemRow?.refunded_tax_breakdown, []);
+      const mergedItemTaxMap = new Map();
+      if (Array.isArray(prevRefTaxArr)) {
+        for (const prevT of prevRefTaxArr) {
+          const tk =
+            prevT.tax_id != null
+              ? `id:${prevT.tax_id}`
+              : `name:${String(prevT.name || 'Tax').trim().toLowerCase()}:${Number(prevT.percentage) || 0}`;
+          mergedItemTaxMap.set(tk, {
+            tax_id: prevT.tax_id ?? null,
+            name: String(prevT.name || 'Tax').trim(),
+            percentage: Number(prevT.percentage) || 0,
+            tax_amount: round2(Number(prevT.tax_amount) || 0),
+          });
         }
-
-        // 8. Update order_items refunded_quantity + cumulative refunded_tax_breakdown
-        for (const { order_item_id, refund_quantity, item_tax, item_tax_breakdown } of refundedLines) {
-          const origItemRow = dbItems.find((it) => Number(it.id) === Number(order_item_id));
-          const prevRefTaxArr = parseJsonField(origItemRow?.refunded_tax_breakdown, []);
-          const mergedItemTaxMap = new Map();
-          if (Array.isArray(prevRefTaxArr)) {
-            for (const prevT of prevRefTaxArr) {
-              const tk =
-                prevT.tax_id != null
-                  ? `id:${prevT.tax_id}`
-                  : `name:${String(prevT.name || 'Tax').trim().toLowerCase()}:${Number(prevT.percentage) || 0}`;
-              mergedItemTaxMap.set(tk, {
-                tax_id: prevT.tax_id ?? null,
-                name: String(prevT.name || 'Tax').trim(),
-                percentage: Number(prevT.percentage) || 0,
-                tax_amount: round2(Number(prevT.tax_amount) || 0),
-              });
-            }
-          }
-          for (const curT of item_tax_breakdown || []) {
-            const tk =
-              curT.tax_id != null
-                ? `id:${curT.tax_id}`
-                : `name:${String(curT.name || 'Tax').trim().toLowerCase()}:${Number(curT.percentage) || 0}`;
-            if (!mergedItemTaxMap.has(tk)) {
-              mergedItemTaxMap.set(tk, {
-                tax_id: curT.tax_id ?? null,
-                name: String(curT.name || 'Tax').trim(),
-                percentage: Number(curT.percentage) || 0,
-                tax_amount: 0,
-              });
-            }
-            const ex = mergedItemTaxMap.get(tk);
-            ex.tax_amount = round2(ex.tax_amount + (Number(curT.tax_amount) || 0));
-          }
-          const nextItemRefTaxes = Array.from(mergedItemTaxMap.values());
-          await conn.execute(
-            'UPDATE order_items SET refunded_quantity = refunded_quantity + ?, refunded_tax_amount = refunded_tax_amount + ?, refunded_tax_breakdown = ? WHERE id = ? AND order_id = ?',
-            [
-              refund_quantity,
-              round2(item_tax || 0),
-              nextItemRefTaxes.length > 0 ? JSON.stringify(nextItemRefTaxes) : null,
-              order_item_id,
-              orderId,
-            ]
-          );
+      }
+      for (const curT of item_tax_breakdown || []) {
+        const tk =
+          curT.tax_id != null
+            ? `id:${curT.tax_id}`
+            : `name:${String(curT.name || 'Tax').trim().toLowerCase()}:${Number(curT.percentage) || 0}`;
+        if (!mergedItemTaxMap.has(tk)) {
+          mergedItemTaxMap.set(tk, {
+            tax_id: curT.tax_id ?? null,
+            name: String(curT.name || 'Tax').trim(),
+            percentage: Number(curT.percentage) || 0,
+            tax_amount: 0,
+          });
         }
+        const ex = mergedItemTaxMap.get(tk);
+        ex.tax_amount = round2(ex.tax_amount + (Number(curT.tax_amount) || 0));
+      }
+      const nextItemRefTaxes = Array.from(mergedItemTaxMap.values());
+      await conn.execute(
+        'UPDATE order_items SET refunded_quantity = refunded_quantity + ?, refunded_tax_amount = refunded_tax_amount + ?, refunded_tax_breakdown = ? WHERE id = ? AND order_id = ?',
+        [
+          refund_quantity,
+          round2(item_tax || 0),
+          nextItemRefTaxes.length > 0 ? JSON.stringify(nextItemRefTaxes) : null,
+          order_item_id,
+          orderId,
+        ]
+      );
+    }
 
-        // 9. Update orders cumulative totals and status (authoritative cumulative values from original)
-        const newRefundStatus = isFinishingAllItems ? 'Fully Refunded' : 'Partially Refunded';
-        const cumRef = snapshot.cumulative_refunded;
-        const cumRefTaxBreakdownJson =
-          Array.isArray(snapshot.cumulative_refunded_tax_breakdown) &&
-          snapshot.cumulative_refunded_tax_breakdown.length > 0
-            ? JSON.stringify(snapshot.cumulative_refunded_tax_breakdown)
-            : null;
+    // 9. Update orders cumulative totals and status (authoritative cumulative values from original)
+    const newRefundStatus = isFinishingAllItems ? 'Fully Refunded' : 'Partially Refunded';
+    const cumRef = snapshot.cumulative_refunded;
+    const cumRefTaxBreakdownJson =
+      Array.isArray(snapshot.cumulative_refunded_tax_breakdown) &&
+        snapshot.cumulative_refunded_tax_breakdown.length > 0
+        ? JSON.stringify(snapshot.cumulative_refunded_tax_breakdown)
+        : null;
 
-        await conn.execute(
-          `UPDATE orders SET
+    await conn.execute(
+      `UPDATE orders SET
         refund_status = ?,
         total_refunded_amount = ?,
         refunded_subtotal = ?,
@@ -6237,212 +6223,212 @@ async function claimKitchenPrint(req, res) {
         refunded_tax_breakdown = ?,
         refunded_round_off_amount = ?
        WHERE id = ?`,
-          [
-            newRefundStatus,
-            cumRef.final_total,
-            cumRef.subtotal,
-            cumRef.discount_amount,
-            cumRef.coupon_amount,
-            cumRef.tax_amount,
-            cumRefTaxBreakdownJson,
-            cumRef.round_off_amount || 0,
+      [
+        newRefundStatus,
+        cumRef.final_total,
+        cumRef.subtotal,
+        cumRef.discount_amount,
+        cumRef.coupon_amount,
+        cumRef.tax_amount,
+        cumRefTaxBreakdownJson,
+        cumRef.round_off_amount || 0,
+        orderId,
+      ]
+    );
+
+    // 10. Restore stock for refunded items (unless restock is explicitly false)
+    const shouldRestock = safeBody.restock !== false;
+    const stockUpdatesOnRefund = [];
+
+    if (shouldRestock) {
+      for (const { order_item_id, refund_quantity } of refundedLines) {
+        const itemRow = itemMap.get(order_item_id) || dbItems.find(it => it.id === order_item_id);
+        if (itemRow && itemRow.product_id && refund_quantity > 0) {
+          const prodId = itemRow.product_id;
+          const stockUpdate = await applyOrderLocationStockDelta(conn, {
+            productId: prodId,
+            locationId: refundLocationId,
+            businessId,
+            delta: -refund_quantity,
             orderId,
-          ]
-        );
-
-        // 10. Restore stock for refunded items (unless restock is explicitly false)
-        const shouldRestock = safeBody.restock !== false;
-        const stockUpdatesOnRefund = [];
-
-        if (shouldRestock) {
-          for (const { order_item_id, refund_quantity } of refundedLines) {
-            const itemRow = itemMap.get(order_item_id) || dbItems.find(it => it.id === order_item_id);
-            if (itemRow && itemRow.product_id && refund_quantity > 0) {
-              const prodId = itemRow.product_id;
-              const stockUpdate = await applyOrderLocationStockDelta(conn, {
-                productId: prodId,
-                locationId: refundLocationId,
-                businessId,
-                delta: -refund_quantity,
-                orderId,
-                terminalId: termId,
-                userId,
-                changeType: 'Refund',
-                notes: `Restocked from Refund #${refundNumber}`,
-                mode: 'restore',
-              });
-              if (stockUpdate) {
-                stockUpdatesOnRefund.push(stockUpdate);
-              }
-            }
-          }
-        }
-
-        await conn.commit();
-
-        if (stockUpdatesOnRefund.length > 0) {
-          try {
-            emitToBusiness(businessId, 'stock.updated', {
-              business_id: businessId,
-              location_id: refundLocationId,
-              updates: stockUpdatesOnRefund,
-            });
-          } catch (stockEmitErr) {
-            console.error('stock broadcast error on refund:', stockEmitErr.message);
-          }
-        }
-
-        // 10. Broadcast via socket
-        try {
-          emitToBusiness(businessId, 'order.refunded', {
-            business_id: businessId,
-            location_id: refundLocationId,
-            order_id: orderId,
-            order_number: order.order_number,
-            refund_id: refundId,
-            refund_number: refundNumber,
-            refund_total_amount: netRefundTotal,
-            refund_status: newRefundStatus,
-            refund_reason: String(refund_reason).trim(),
-            username: userName,
-            timestamp: new Date().toISOString(),
+            terminalId: termId,
+            userId,
+            changeType: 'Refund',
+            notes: `Restocked from Refund #${refundNumber}`,
+            mode: 'restore',
           });
-        } catch (sockErr) {
-          console.error('order.refunded broadcast error:', sockErr.message);
+          if (stockUpdate) {
+            stockUpdatesOnRefund.push(stockUpdate);
+          }
         }
-
-        const remainingBalance = snapshot.new_remaining.final_total;
-
-        return res.status(201).json({
-          success: true,
-          message: `${refund_type} refund processed successfully.`,
-          refund: {
-            id: refundId,
-            refund_number: refundNumber,
-            order_id: orderId,
-            order_number: order.order_number,
-            location_id: refundLocationId,
-            refund_type: refund_type,
-            refund_subtotal: grossSubtotalRef,
-            refund_discount_amount: allocatedDiscountRef,
-            refund_coupon_amount: allocatedCouponRef,
-            refund_taxable_subtotal: allocatedTaxableRef,
-            refund_tax_amount: allocatedTaxRef,
-            refund_tax_breakdown: currentTaxBreakdownRef,
-            refund_round_off_amount: allocatedRoundOffRef,
-            refund_total_incl_gst: allocatedTotalInclGstRef,
-            refund_total_amount: netRefundTotal,
-            round_off_enabled: snapshot.round_off_enabled,
-            round_off_type: order.round_off_type || snapshot.round_off_type || null,
-            round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
-            tax_percentage: snapshot.tax_percentage,
-            coupon_name: (Array.isArray(order.applied_coupons) && order.applied_coupons.length > 0)
-              ? order.applied_coupons.map((c) => c.coupon_name).filter(Boolean).join(', ')
-              : (order.coupon_details?.coupon_name || order.coupon_name || null),
-            coupon_code: order.coupon_details?.coupon_code || order.applied_coupon_code || null,
-            coupon_type: order.coupon_details?.coupon_type || null,
-            coupon_deduction_mode: snapshot.deduction_mode,
-            applied_coupons: Array.isArray(order.applied_coupons) ? order.applied_coupons : [],
-            coupon_details_list: Array.isArray(order.coupon_details_list) ? order.coupon_details_list : [],
-            refund_reason: refund_reason,
-            refund_payment_method: effectiveRefundPaymentMethod,
-            refund_breakdown: paymentAllocation.refund_breakdown,
-            refund_destinations: paymentAllocation.refund_breakdown.destinations,
-            credits_restored: creditsRestoreAmount,
-            updated_customer_credits: updatedCustomerCredits,
-            customer_id: order.customer_id || null,
-            customer_name: customerMeta?.name || null,
-            customer_phone: customerMeta?.phone || null,
-            refund_status: newRefundStatus,
-            remaining_balance: remainingBalance,
-            original_summary: snapshot.original,
-            remaining_summary: snapshot.new_remaining,
-            original_tax_breakdown: snapshot.original_tax_breakdown || [],
-            remaining_tax_breakdown: snapshot.new_remaining_tax_breakdown || [],
-            created_at: new Date().toISOString(),
-            items: refundedLines,
-          },
-        });
-      } catch (error) {
-        if (conn) {
-          try { await conn.rollback(); } catch (_) { }
-        }
-        console.error('processRefund error:', error);
-        return res.status(500).json({ success: false, message: 'Failed to process refund: ' + error.message });
-      } finally {
-        if (conn) conn.release();
       }
     }
 
-    // GET /api/orders/:id/refunds - Get all refund receipts for an order
-    async function getOrderRefunds(req, res) {
+    await conn.commit();
+
+    if (stockUpdatesOnRefund.length > 0) {
       try {
-        const { id } = req.params;
-        const orderId = parseInt(id, 10);
-        if (isNaN(orderId)) {
-          return res.status(400).json({ success: false, message: 'Invalid order ID.' });
-        }
-
-        const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
-        if (!businessId) {
-          return res.status(400).json({ success: false, message: 'Business ID is required.' });
-        }
-
-        const locFilter = buildLocationFilterSql('location_id', req);
-        const [rows] = await db.execute(
-          `SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} ORDER BY created_at DESC`,
-          [orderId, businessId, ...locFilter.params]
-        );
-        const [orpRows] = await db.execute(
-          `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} AND refund_status = 'Completed' ORDER BY id ASC`,
-          [orderId, businessId, ...locFilter.params]
-        );
-        const orpByRefund = new Map();
-        for (const rp of orpRows) {
-          if (!orpByRefund.has(rp.refund_id)) orpByRefund.set(rp.refund_id, []);
-          orpByRefund.get(rp.refund_id).push(rp);
-        }
-
-        const refunds = rows.map((r) => {
-          const items = parseJsonField(r.items, []);
-          const refundTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
-          const refundBreakdown = parseJsonField(r.refund_breakdown, null);
-          return {
-            ...r,
-            items: Array.isArray(items) ? items : [],
-            refund_tax_breakdown: Array.isArray(refundTaxBreakdown) ? refundTaxBreakdown : [],
-            refund_breakdown: refundBreakdown,
-            refund_payments: orpByRefund.get(r.id) || [],
-          };
+        emitToBusiness(businessId, 'stock.updated', {
+          business_id: businessId,
+          location_id: refundLocationId,
+          updates: stockUpdatesOnRefund,
         });
-
-        return res.status(200).json({ success: true, refunds });
-      } catch (error) {
-        console.error('getOrderRefunds error:', error);
-        return res.status(500).json({ success: false, message: 'Internal server error.' });
+      } catch (stockEmitErr) {
+        console.error('stock broadcast error on refund:', stockEmitErr.message);
       }
     }
 
-    module.exports = {
-      createOrder,
-      createTakeawayOrder,
-      getOrders,
-      getOrderStats,
-      deleteCancelledOrders,
-      deleteOrderById,
-      getOrderById,
-      getActiveOrderByTable,
-      appendItemsToTableOrder,
-      updateOrderStatus,
-      claimKitchenPrint,
-      claimKitchenBatch,
-      settleKitchenBatch,
-      getKitchenPending,
-      getRefundableOrder,
-      processRefund,
-      getOrderRefunds,
-      resolveCustomerRecord,
-      itemKeyFor,
-      computeKitchenDelta,
-      stripOrderCommissionFields,
-    };
+    // 10. Broadcast via socket
+    try {
+      emitToBusiness(businessId, 'order.refunded', {
+        business_id: businessId,
+        location_id: refundLocationId,
+        order_id: orderId,
+        order_number: order.order_number,
+        refund_id: refundId,
+        refund_number: refundNumber,
+        refund_total_amount: netRefundTotal,
+        refund_status: newRefundStatus,
+        refund_reason: String(refund_reason).trim(),
+        username: userName,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (sockErr) {
+      console.error('order.refunded broadcast error:', sockErr.message);
+    }
+
+    const remainingBalance = snapshot.new_remaining.final_total;
+
+    return res.status(201).json({
+      success: true,
+      message: `${refund_type} refund processed successfully.`,
+      refund: {
+        id: refundId,
+        refund_number: refundNumber,
+        order_id: orderId,
+        order_number: order.order_number,
+        location_id: refundLocationId,
+        refund_type: refund_type,
+        refund_subtotal: grossSubtotalRef,
+        refund_discount_amount: allocatedDiscountRef,
+        refund_coupon_amount: allocatedCouponRef,
+        refund_taxable_subtotal: allocatedTaxableRef,
+        refund_tax_amount: allocatedTaxRef,
+        refund_tax_breakdown: currentTaxBreakdownRef,
+        refund_round_off_amount: allocatedRoundOffRef,
+        refund_total_incl_gst: allocatedTotalInclGstRef,
+        refund_total_amount: netRefundTotal,
+        round_off_enabled: snapshot.round_off_enabled,
+        round_off_type: order.round_off_type || snapshot.round_off_type || null,
+        round_off_value: order.round_off_value != null ? parseFloat(order.round_off_value) : snapshot.round_off_value,
+        tax_percentage: snapshot.tax_percentage,
+        coupon_name: (Array.isArray(order.applied_coupons) && order.applied_coupons.length > 0)
+          ? order.applied_coupons.map((c) => c.coupon_name).filter(Boolean).join(', ')
+          : (order.coupon_details?.coupon_name || order.coupon_name || null),
+        coupon_code: order.coupon_details?.coupon_code || order.applied_coupon_code || null,
+        coupon_type: order.coupon_details?.coupon_type || null,
+        coupon_deduction_mode: snapshot.deduction_mode,
+        applied_coupons: Array.isArray(order.applied_coupons) ? order.applied_coupons : [],
+        coupon_details_list: Array.isArray(order.coupon_details_list) ? order.coupon_details_list : [],
+        refund_reason: refund_reason,
+        refund_payment_method: effectiveRefundPaymentMethod,
+        refund_breakdown: paymentAllocation.refund_breakdown,
+        refund_destinations: paymentAllocation.refund_breakdown.destinations,
+        credits_restored: creditsRestoreAmount,
+        updated_customer_credits: updatedCustomerCredits,
+        customer_id: order.customer_id || null,
+        customer_name: customerMeta?.name || null,
+        customer_phone: customerMeta?.phone || null,
+        refund_status: newRefundStatus,
+        remaining_balance: remainingBalance,
+        original_summary: snapshot.original,
+        remaining_summary: snapshot.new_remaining,
+        original_tax_breakdown: snapshot.original_tax_breakdown || [],
+        remaining_tax_breakdown: snapshot.new_remaining_tax_breakdown || [],
+        created_at: new Date().toISOString(),
+        items: refundedLines,
+      },
+    });
+  } catch (error) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    console.error('processRefund error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to process refund: ' + error.message });
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+// GET /api/orders/:id/refunds - Get all refund receipts for an order
+async function getOrderRefunds(req, res) {
+  try {
+    const { id } = req.params;
+    const orderId = parseInt(id, 10);
+    if (isNaN(orderId)) {
+      return res.status(400).json({ success: false, message: 'Invalid order ID.' });
+    }
+
+    const businessId = req.businessId || req.user?.business_id || req.headers['x-business-id'] || req.query.business_id;
+    if (!businessId) {
+      return res.status(400).json({ success: false, message: 'Business ID is required.' });
+    }
+
+    const locFilter = buildLocationFilterSql('location_id', req);
+    const [rows] = await db.execute(
+      `SELECT * FROM order_refunds WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} ORDER BY created_at DESC`,
+      [orderId, businessId, ...locFilter.params]
+    );
+    const [orpRows] = await db.execute(
+      `SELECT * FROM order_refund_payments WHERE order_id = ? AND business_id = ? AND ${locFilter.clause} AND refund_status = 'Completed' ORDER BY id ASC`,
+      [orderId, businessId, ...locFilter.params]
+    );
+    const orpByRefund = new Map();
+    for (const rp of orpRows) {
+      if (!orpByRefund.has(rp.refund_id)) orpByRefund.set(rp.refund_id, []);
+      orpByRefund.get(rp.refund_id).push(rp);
+    }
+
+    const refunds = rows.map((r) => {
+      const items = parseJsonField(r.items, []);
+      const refundTaxBreakdown = parseJsonField(r.refund_tax_breakdown, []);
+      const refundBreakdown = parseJsonField(r.refund_breakdown, null);
+      return {
+        ...r,
+        items: Array.isArray(items) ? items : [],
+        refund_tax_breakdown: Array.isArray(refundTaxBreakdown) ? refundTaxBreakdown : [],
+        refund_breakdown: refundBreakdown,
+        refund_payments: orpByRefund.get(r.id) || [],
+      };
+    });
+
+    return res.status(200).json({ success: true, refunds });
+  } catch (error) {
+    console.error('getOrderRefunds error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error.' });
+  }
+}
+
+module.exports = {
+  createOrder,
+  createTakeawayOrder,
+  getOrders,
+  getOrderStats,
+  deleteCancelledOrders,
+  deleteOrderById,
+  getOrderById,
+  getActiveOrderByTable,
+  appendItemsToTableOrder,
+  updateOrderStatus,
+  claimKitchenPrint,
+  claimKitchenBatch,
+  settleKitchenBatch,
+  getKitchenPending,
+  getRefundableOrder,
+  processRefund,
+  getOrderRefunds,
+  resolveCustomerRecord,
+  itemKeyFor,
+  computeKitchenDelta,
+  stripOrderCommissionFields,
+};
