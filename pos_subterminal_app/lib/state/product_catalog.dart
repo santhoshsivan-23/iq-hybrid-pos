@@ -8,6 +8,7 @@ import '../data/product_repository.dart';
 import '../models/models.dart';
 import '../services/auth_service.dart';
 import '../services/image_sync_service.dart';
+import '../services/location_service.dart';
 import '../services/pos_service.dart';
 import '../utils/serving_schedule_helper.dart';
 
@@ -64,10 +65,24 @@ class ProductCatalog extends ChangeNotifier {
     }
   };
 
+  /// How the catalogue learns which branch location it belongs to.
+  @visibleForTesting
+  Future<int> Function() resolveLocationId = () async {
+    try {
+      return LocationService.instance.currentLocationId ??
+          PosService.instance.terminal?.locationId ??
+          (await AuthService.instance.getLocationId()) ??
+          0;
+    } catch (_) {
+      return 0;
+    }
+  };
+
   // ── State ───────────────────────────────────────────────────
 
-  /// The business whose catalogue is currently loaded.
+  /// The business and branch location whose catalogue is currently loaded.
   String _businessId = '';
+  int _locationId = 0;
 
   List<ProductModel> _products = const [];
   List<CategoryModel> _categories = const [];
@@ -212,7 +227,14 @@ class ProductCatalog extends ChangeNotifier {
   /// Ensures the catalogue is loaded from local SQLite cache first, only
   /// hitting the API on first run or after cache clear.
   Future<void> ensureLoaded() {
-    if (_status == ProductCatalogStatus.ready) return Future.value();
+    if (_status == ProductCatalogStatus.ready) {
+      final activeLoc = LocationService.instance.currentLocationId ??
+          PosService.instance.terminal?.locationId;
+      if (activeLoc == null || activeLoc <= 0 || activeLoc == _locationId) {
+        return Future.value();
+      }
+      _status = ProductCatalogStatus.idle;
+    }
     return _initialLoad ??= _load();
   }
 
@@ -224,6 +246,7 @@ class ProductCatalog extends ChangeNotifier {
       await _pendingWipe;
 
       _businessId = await resolveBusinessId();
+      _locationId = await resolveLocationId();
 
       try {
         await ImageSyncService.instance.initialize();
@@ -231,7 +254,10 @@ class ProductCatalog extends ChangeNotifier {
         // Non-fatal in headless test environments.
       }
 
-      final cached = await repository.loadFromCache(_businessId);
+      final cached = await repository.loadFromCache(
+        _businessId,
+        locationId: _locationId,
+      );
 
       if (cached.isNotEmpty) {
         final reconciled = _reconcileDiskImagePaths(cached.products);
@@ -294,13 +320,20 @@ class ProductCatalog extends ChangeNotifier {
 
     try {
       _businessId = await resolveBusinessId();
+      _locationId = await resolveLocationId();
       try {
         await ImageSyncService.instance.initialize();
       } catch (_) {}
 
       final result = _products.isNotEmpty
-          ? await repository.syncDelta(businessId: _businessId)
-          : await repository.sync(businessId: _businessId);
+          ? await repository.syncDelta(
+              businessId: _businessId,
+              locationId: _locationId,
+            )
+          : await repository.sync(
+              businessId: _businessId,
+              locationId: _locationId,
+            );
 
       if (!result.success) {
         _lastError = result.message ?? 'Unable to synchronize updated products.';
@@ -355,6 +388,7 @@ class ProductCatalog extends ChangeNotifier {
 
     try {
       _businessId = await resolveBusinessId();
+      _locationId = await resolveLocationId();
       try {
         await ImageSyncService.instance.initialize();
       } catch (_) {}
@@ -366,6 +400,7 @@ class ProductCatalog extends ChangeNotifier {
         final product = await PosService.instance.getProduct(
           id,
           businessId: _businessId,
+          locationId: _locationId > 0 ? _locationId : null,
         );
         if (product == null || !product.isActive) {
           requiresDeltaFallback = true;
@@ -375,7 +410,10 @@ class ProductCatalog extends ChangeNotifier {
       }
 
       if (requiresDeltaFallback) {
-        final deltaResult = await repository.syncDelta(businessId: _businessId);
+        final deltaResult = await repository.syncDelta(
+          businessId: _businessId,
+          locationId: _locationId,
+        );
         if (!deltaResult.success) {
           _lastError =
               deltaResult.message ?? 'Unable to synchronize updated products.';
@@ -403,7 +441,11 @@ class ProductCatalog extends ChangeNotifier {
 
       // Persist only those updated product rows into SQLite while preserving
       // existing categories, modifiers, and modifier sets.
-      await repository.saveProducts(_businessId, imageSynced);
+      await repository.saveProducts(
+        _businessId,
+        imageSynced,
+        locationId: _locationId,
+      );
 
       // Update in-memory catalog in place (or append new active products).
       final updatedById = <int, ProductModel>{
@@ -429,6 +471,7 @@ class ProductCatalog extends ChangeNotifier {
       await PosService.instance.acknowledgeProductSync(
         productIds: ids,
         businessId: _businessId,
+        locationId: _locationId > 0 ? _locationId : null,
       );
 
       _publish(
@@ -478,6 +521,7 @@ class ProductCatalog extends ChangeNotifier {
 
     try {
       _businessId = await resolveBusinessId();
+      _locationId = await resolveLocationId();
       try {
         await ImageSyncService.instance.initialize();
       } catch (_) {}
@@ -486,9 +530,13 @@ class ProductCatalog extends ChangeNotifier {
       final useIncremental = !forceFull && hasTerminal && _products.isNotEmpty;
 
       final result = useIncremental
-          ? await repository.syncDelta(businessId: _businessId)
+          ? await repository.syncDelta(
+              businessId: _businessId,
+              locationId: _locationId,
+            )
           : await repository.sync(
               businessId: _businessId,
+              locationId: _locationId,
               since: _lastSyncedAt,
             );
 
@@ -543,6 +591,7 @@ class ProductCatalog extends ChangeNotifier {
     _anyServingSchedule = false;
     _haystacks = const [];
     _businessId = '';
+    _locationId = 0;
     _status = ProductCatalogStatus.idle;
     _isRefreshing = false;
     _lastError = null;

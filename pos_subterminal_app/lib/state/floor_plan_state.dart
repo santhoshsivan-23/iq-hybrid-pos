@@ -6,6 +6,8 @@ import '../data/floor_table_cache.dart';
 import '../data/floor_table_repository.dart';
 import '../models/floor_table_model.dart';
 import '../services/auth_service.dart';
+import '../services/location_service.dart';
+import '../services/pos_service.dart';
 
 enum FloorPlanStatus {
   idle,
@@ -32,7 +34,20 @@ class FloorPlanState extends ChangeNotifier {
     }
   };
 
+  @visibleForTesting
+  Future<int> Function() resolveLocationId = () async {
+    try {
+      return LocationService.instance.currentLocationId ??
+          PosService.instance.terminal?.locationId ??
+          (await AuthService.instance.getLocationId()) ??
+          0;
+    } catch (_) {
+      return 0;
+    }
+  };
+
   String _businessId = '';
+  int _locationId = 0;
   List<FloorModel> _floors = const [];
   List<TableModel> _tables = const [];
   Map<int, List<TableModel>> _tablesByFloor = const {};
@@ -59,6 +74,7 @@ class FloorPlanState extends ChangeNotifier {
   bool get lastErrorOffline => _lastErrorOffline;
   DateTime? get lastSyncedAt => _lastSyncedAt;
   String get currentBusinessId => _businessId;
+  int get currentLocationId => _locationId;
 
   List<TableModel> tablesForFloor(int floorId) =>
       _tablesByFloor[floorId] ?? const [];
@@ -68,19 +84,26 @@ class FloorPlanState extends ChangeNotifier {
   /// Loads cached floors/tables from SQLite (`pos_floor_plan.db`) once,
   /// fetching from API only when SQLite is empty.
   Future<void> ensureLoaded() async {
-    if (_status == FloorPlanStatus.loading || _status == FloorPlanStatus.ready) {
+    if (_status == FloorPlanStatus.loading) return;
+    final businessId = await resolveBusinessId();
+    final locationId = await resolveLocationId();
+    if (_status == FloorPlanStatus.ready &&
+        _businessId == businessId &&
+        _locationId == locationId &&
+        _floors.isNotEmpty) {
       return;
     }
 
-    final businessId = await resolveBusinessId();
-    if (_businessId == businessId && _floors.isNotEmpty) return;
-
     _status = FloorPlanStatus.loading;
     _businessId = businessId;
+    _locationId = locationId;
     _lastError = null;
     notifyListeners();
 
-    final cached = await repository.loadCached(businessId);
+    final cached = await repository.loadCached(
+      businessId,
+      locationId: locationId,
+    );
     if (cached.isNotEmpty) {
       _apply(cached);
       _status = FloorPlanStatus.ready;
@@ -88,7 +111,10 @@ class FloorPlanState extends ChangeNotifier {
       return;
     }
 
-    final result = await repository.syncAll(businessId: businessId);
+    final result = await repository.syncAll(
+      businessId: businessId,
+      locationId: locationId,
+    );
     if (result.success) {
       _applyFromSync(result);
       _status = FloorPlanStatus.ready;
@@ -109,7 +135,9 @@ class FloorPlanState extends ChangeNotifier {
   }) async {
     final effectiveSyncedAt = syncedAt ?? DateTime.now();
     final businessId = await resolveBusinessId();
+    final locationId = await resolveLocationId();
     _businessId = businessId;
+    _locationId = locationId;
     _floors = List.unmodifiable(floors);
     _tables = List.unmodifiable(tables);
     _lastSyncedAt = effectiveSyncedAt;
@@ -121,6 +149,7 @@ class FloorPlanState extends ChangeNotifier {
     if (businessId.isNotEmpty) {
       await persistSyncedFloorPlan(
         businessId: businessId,
+        locationId: locationId,
         floors: floors,
         tables: tables,
         syncedAt: effectiveSyncedAt,
@@ -131,6 +160,7 @@ class FloorPlanState extends ChangeNotifier {
   /// Persists floors & tables directly to SQLite without touching network.
   Future<void> persistSyncedFloorPlan({
     String? businessId,
+    int? locationId,
     required List<FloorModel> floors,
     required List<TableModel> tables,
     DateTime? syncedAt,
@@ -140,10 +170,13 @@ class FloorPlanState extends ChangeNotifier {
             ? businessId.trim()
             : await resolveBusinessId();
     if (resolvedBusinessId.isEmpty) return;
+    final resolvedLocationId =
+        (locationId != null && locationId > 0) ? locationId : await resolveLocationId();
 
     try {
       await repository.saveFloorPlanLocally(
         businessId: resolvedBusinessId,
+        locationId: resolvedLocationId,
         floors: floors,
         tables: tables,
         syncedAt: syncedAt ?? DateTime.now(),
@@ -163,12 +196,16 @@ class FloorPlanState extends ChangeNotifier {
     notifyListeners();
 
     final businessId = await resolveBusinessId();
-    final result = await repository.syncAll(businessId: businessId);
+    final locationId = await resolveLocationId();
+    final result = await repository.syncAll(
+      businessId: businessId,
+      locationId: locationId,
+    );
 
     _isRefreshing = false;
 
     if (result.success) {
-      _commitSyncResult(businessId, result);
+      _commitSyncResult(businessId, locationId, result);
       return true;
     } else {
       _lastError = result.message;
@@ -196,17 +233,26 @@ class FloorPlanState extends ChangeNotifier {
 
     final businessId =
         _businessId.isNotEmpty ? _businessId : await resolveBusinessId();
-    final result = await repository.syncStatuses(businessId: businessId);
+    final locationId = _locationId > 0 ? _locationId : await resolveLocationId();
+    final result = await repository.syncStatuses(
+      businessId: businessId,
+      locationId: locationId,
+    );
 
     if (result.success) {
-      _commitSyncResult(businessId, result);
+      _commitSyncResult(businessId, locationId, result);
       return true;
     }
     return false;
   }
 
-  void _commitSyncResult(String businessId, FloorPlanSyncResult result) {
+  void _commitSyncResult(
+    String businessId,
+    int locationId,
+    FloorPlanSyncResult result,
+  ) {
     _businessId = businessId;
+    _locationId = locationId;
     _applyFromSync(result);
     _lastError = null;
     _lastErrorOffline = false;
@@ -230,6 +276,7 @@ class FloorPlanState extends ChangeNotifier {
     if (_businessId.isEmpty) return;
     await repository.updateTableLocally(
       businessId: _businessId,
+      locationId: _locationId,
       tableId: tableId,
       status: 'Reserved',
       hasActiveOrder: true,
@@ -250,6 +297,7 @@ class FloorPlanState extends ChangeNotifier {
     if (_businessId.isEmpty) return;
     await repository.updateTableLocally(
       businessId: _businessId,
+      locationId: _locationId,
       tableId: tableId,
       status: 'Available',
       hasActiveOrder: false,
@@ -265,6 +313,7 @@ class FloorPlanState extends ChangeNotifier {
     final existing = _tableById[tableId];
     await repository.updateTableLocally(
       businessId: _businessId,
+      locationId: _locationId,
       tableId: tableId,
       status: status,
       hasActiveOrder: existing?.hasActiveOrder ?? false,
@@ -279,6 +328,7 @@ class FloorPlanState extends ChangeNotifier {
     _tablesByFloor = const {};
     _tableById = const {};
     _businessId = '';
+    _locationId = 0;
     _status = FloorPlanStatus.idle;
     _isRefreshing = false;
     _hasTriggeredLaunchStatusSync = false;

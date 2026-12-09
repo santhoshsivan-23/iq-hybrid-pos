@@ -4,6 +4,7 @@ import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../models/tax_model.dart';
 import '../services/auth_service.dart';
+import '../services/location_service.dart';
 import '../services/pos_service.dart';
 import '../services/session.dart';
 import '../services/settings_service.dart';
@@ -129,6 +130,45 @@ class _AccountScreenState extends State<AccountScreen> {
     );
   }
 
+  Future<void> _confirmSwitchTerminal() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppConstants.surface,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Switch terminal or branch?',
+            style: GoogleFonts.inter(
+                fontWeight: FontWeight.w700, color: AppConstants.textDark)),
+        content: Text(
+          'You can choose a different Sub terminal or switch to another '
+          'authorized Business Location.',
+          style: GoogleFonts.inter(
+              fontSize: 13.5, color: AppConstants.textMedium, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel',
+                style: GoogleFonts.inter(color: AppConstants.textMedium)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('Switch',
+                style: GoogleFonts.inter(
+                    color: AppConstants.green, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    await leaveTerminalSession(clearLocation: false);
+    if (!mounted) return;
+    Navigator.of(context).pushNamedAndRemoveUntil('/terminal', (_) => false);
+  }
+
   Future<void> _confirmLogout() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -252,9 +292,22 @@ class _AccountScreenState extends State<AccountScreen> {
                 ],
                 if ((_user?.businessId ?? '').isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  Text('Business ${_user!.businessId}',
-                      style: GoogleFonts.inter(
-                          fontSize: 11.5, color: AppConstants.textLight)),
+                  ValueListenableBuilder<LocationModel?>(
+                    valueListenable: LocationService.instance.currentNotifier,
+                    builder: (context, activeLoc, _) {
+                      final locText = activeLoc?.displayLabel ??
+                          PosService.instance.terminal?.locationName;
+                      return Text(
+                        (locText != null && locText.isNotEmpty)
+                            ? 'Business ${_user!.businessId} · $locText'
+                            : 'Business ${_user!.businessId}',
+                        style: GoogleFonts.inter(
+                            fontSize: 11.5, color: AppConstants.textLight),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      );
+                    },
+                  ),
                 ],
               ],
             ),
@@ -727,45 +780,105 @@ class _AccountScreenState extends State<AccountScreen> {
         borderRadius: BorderRadius.circular(15),
         border: Border.all(color: const Color(0xFFE5E7EB)),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: AppConstants.indigo.withValues(alpha: 0.11),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(Icons.tablet_mac_rounded,
-                color: AppConstants.indigo, size: 20),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Terminal',
-                    style: GoogleFonts.inter(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppConstants.textLight,
-                        letterSpacing: 0.3)),
-                const SizedBox(height: 2),
-                Text(terminal.terminalName,
-                    style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: AppConstants.textDark),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 2),
-                Text('${terminal.terminalCode} · Sub terminal',
-                    style: GoogleFonts.inter(
-                        fontSize: 12, color: AppConstants.textMedium)),
-              ],
-            ),
-          ),
-        ],
+      child: ValueListenableBuilder<LocationModel?>(
+        valueListenable: LocationService.instance.currentNotifier,
+        builder: (context, activeLoc, _) {
+          final branchLabel = activeLoc?.displayLabel ??
+              ((terminal.locationName?.isNotEmpty == true)
+                  ? ((terminal.locationCode?.isNotEmpty == true)
+                      ? '${terminal.locationName} (${terminal.locationCode})'
+                      : terminal.locationName!)
+                  : null);
+          return Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppConstants.indigo.withValues(alpha: 0.11),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.tablet_mac_rounded,
+                    color: AppConstants.indigo, size: 20),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Terminal',
+                        style: GoogleFonts.inter(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppConstants.textLight,
+                            letterSpacing: 0.3)),
+                    const SizedBox(height: 2),
+                    Text(terminal.terminalName,
+                        style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: AppConstants.textDark),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text('${terminal.terminalCode} · Sub terminal',
+                        style: GoogleFonts.inter(
+                            fontSize: 12, color: AppConstants.textMedium)),
+                    if (branchLabel != null && branchLabel.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.storefront_outlined,
+                            size: 13.5,
+                            color: AppConstants.green,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              branchLabel,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppConstants.green,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _confirmSwitchTerminal,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppConstants.indigo,
+                  side: BorderSide(
+                    color: AppConstants.indigo.withValues(alpha: 0.35),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: Text(
+                  'Switch',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

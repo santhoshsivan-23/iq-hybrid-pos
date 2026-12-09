@@ -43,14 +43,19 @@ abstract class ProductCache {
 
   bool get isPersistent;
 
-  Future<CachedCatalog> read(String businessId);
+  Future<CachedCatalog> read(String businessId, {int? locationId});
 
-  Future<ProductModel?> findByScanCode(String businessId, String code);
+  Future<ProductModel?> findByScanCode(
+    String businessId,
+    String code, {
+    int? locationId,
+  });
 
-  Future<bool> retainOnly(String businessId);
+  Future<bool> retainOnly(String businessId, {int? locationId});
 
   Future<void> replaceCatalog({
     required String businessId,
+    int? locationId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
@@ -60,32 +65,52 @@ abstract class ProductCache {
 
   Future<void> replaceModifiers({
     required String businessId,
+    int? locationId,
     required List<ModifierModel> modifiers,
     required List<ModifierSetModel> modifierSets,
   });
 
-  Future<void> upsertModifiers(String businessId, List<ModifierModel> modifiers);
+  Future<void> upsertModifiers(
+    String businessId,
+    List<ModifierModel> modifiers, {
+    int? locationId,
+  });
 
-  Future<void> removeModifiers(String businessId, List<int> ids);
+  Future<void> removeModifiers(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  });
 
   Future<void> upsertModifierSets(
     String businessId,
-    List<ModifierSetModel> modifierSets,
-  );
+    List<ModifierSetModel> modifierSets, {
+    int? locationId,
+  });
 
-  Future<void> removeModifierSets(String businessId, List<int> ids);
+  Future<void> removeModifierSets(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  });
 
   Future<void> upsertProducts(
     String businessId,
     List<ProductModel> products, {
+    int? locationId,
     DateTime? syncedAt,
   });
 
-  Future<void> removeProducts(String businessId, List<int> ids);
+  Future<void> removeProducts(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  });
 
   Future<List<ProductModel>> searchProducts(
     String businessId,
     String query, {
+    int? locationId,
     int limit = 50,
   });
 
@@ -94,15 +119,21 @@ abstract class ProductCache {
     int productId,
     int? stock,
     String stockStatus, {
+    int? locationId,
     bool? trackStock,
   });
 
   Future<void> upsertCategories(
     String businessId,
-    List<CategoryModel> categories,
-  );
+    List<CategoryModel> categories, {
+    int? locationId,
+  });
 
-  Future<void> removeCategories(String businessId, List<int> ids);
+  Future<void> removeCategories(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  });
 
   Future<void> clear();
 }
@@ -110,7 +141,13 @@ abstract class ProductCache {
 /// The cache for platforms with no SQLite of their own, and the fallback for a
 /// handset whose database would not open.
 class InMemoryProductCache implements ProductCache {
-  final Map<String, CachedCatalog> _byBusiness = {};
+  final Map<String, CachedCatalog> _byScope = {};
+
+  static int _loc(int? locationId) =>
+      (locationId != null && locationId > 0) ? locationId : 0;
+
+  static String _scopeKey(String businessId, int? locationId) =>
+      '$businessId::${_loc(locationId)}';
 
   @override
   bool get isPersistent => false;
@@ -119,15 +156,20 @@ class InMemoryProductCache implements ProductCache {
   Future<void> open() async {}
 
   @override
-  Future<CachedCatalog> read(String businessId) async =>
-      _byBusiness[businessId] ?? const CachedCatalog.empty();
+  Future<CachedCatalog> read(String businessId, {int? locationId}) async =>
+      _byScope[_scopeKey(businessId, locationId)] ??
+      const CachedCatalog.empty();
 
   @override
-  Future<ProductModel?> findByScanCode(String businessId, String code) async {
+  Future<ProductModel?> findByScanCode(
+    String businessId,
+    String code, {
+    int? locationId,
+  }) async {
     final wanted = code.trim();
     if (wanted.isEmpty) return null;
 
-    final products = (await read(businessId)).products;
+    final products = (await read(businessId, locationId: locationId)).products;
     for (final product in products) {
       if (_sameCode(product.sku, wanted)) return product;
     }
@@ -144,22 +186,29 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<bool> retainOnly(String businessId) async {
-    final before = _byBusiness.length;
-    _byBusiness.removeWhere((key, _) => key != businessId);
-    return _byBusiness.length < before;
+  Future<bool> retainOnly(String businessId, {int? locationId}) async {
+    final before = _byScope.length;
+    if (locationId != null) {
+      final keep = _scopeKey(businessId, locationId);
+      _byScope.removeWhere((key, _) => key != keep);
+    } else {
+      final prefix = '$businessId::';
+      _byScope.removeWhere((key, _) => !key.startsWith(prefix));
+    }
+    return _byScope.length < before;
   }
 
   @override
   Future<void> replaceCatalog({
     required String businessId,
+    int? locationId,
     required List<ProductModel> products,
     required List<CategoryModel> categories,
     required DateTime syncedAt,
     List<ModifierModel> modifiers = const [],
     List<ModifierSetModel> modifierSets = const [],
   }) async {
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[_scopeKey(businessId, locationId)] = CachedCatalog(
       products: List<ProductModel>.unmodifiable(products),
       categories: List<CategoryModel>.unmodifiable(categories),
       modifiers: List<ModifierModel>.unmodifiable(modifiers),
@@ -171,11 +220,13 @@ class InMemoryProductCache implements ProductCache {
   @override
   Future<void> replaceModifiers({
     required String businessId,
+    int? locationId,
     required List<ModifierModel> modifiers,
     required List<ModifierSetModel> modifierSets,
   }) async {
-    final current = await read(businessId);
-    _byBusiness[businessId] = CachedCatalog(
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: current.categories,
       modifiers: List<ModifierModel>.unmodifiable(modifiers),
@@ -187,15 +238,17 @@ class InMemoryProductCache implements ProductCache {
   @override
   Future<void> upsertModifiers(
     String businessId,
-    List<ModifierModel> modifiers,
-  ) async {
+    List<ModifierModel> modifiers, {
+    int? locationId,
+  }) async {
     if (modifiers.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final byId = {for (final m in current.modifiers) m.id: m};
     for (final m in modifiers) {
       byId[m.id] = m;
     }
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: current.categories,
       modifiers: List<ModifierModel>.unmodifiable(byId.values),
@@ -205,9 +258,14 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeModifiers(String businessId, List<int> ids) async {
+  Future<void> removeModifiers(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
     if (ids.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final drop = ids.toSet();
     final nextMods = current.modifiers.where((m) => !drop.contains(m.id)).toList();
     final nextSets = current.modifierSets.map((ms) {
@@ -227,7 +285,7 @@ class InMemoryProductCache implements ProductCache {
         updatedAt: ms.updatedAt,
       );
     }).toList();
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: current.categories,
       modifiers: List<ModifierModel>.unmodifiable(nextMods),
@@ -239,15 +297,17 @@ class InMemoryProductCache implements ProductCache {
   @override
   Future<void> upsertModifierSets(
     String businessId,
-    List<ModifierSetModel> modifierSets,
-  ) async {
+    List<ModifierSetModel> modifierSets, {
+    int? locationId,
+  }) async {
     if (modifierSets.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final byId = {for (final s in current.modifierSets) s.id: s};
     for (final s in modifierSets) {
       byId[s.id] = s;
     }
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: current.categories,
       modifiers: current.modifiers,
@@ -257,11 +317,16 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeModifierSets(String businessId, List<int> ids) async {
+  Future<void> removeModifierSets(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
     if (ids.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final drop = ids.toSet();
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: current.categories,
       modifiers: current.modifiers,
@@ -276,14 +341,16 @@ class InMemoryProductCache implements ProductCache {
   Future<void> upsertProducts(
     String businessId,
     List<ProductModel> products, {
+    int? locationId,
     DateTime? syncedAt,
   }) async {
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final byId = {for (final p in current.products) p.id: p};
     for (final p in products) {
       byId[p.id] = p;
     }
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: List<ProductModel>.unmodifiable(byId.values),
       categories: current.categories,
       modifiers: current.modifiers,
@@ -293,11 +360,16 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeProducts(String businessId, List<int> ids) async {
+  Future<void> removeProducts(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
     if (ids.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final drop = ids.toSet();
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: List<ProductModel>.unmodifiable(
         current.products.where((p) => !drop.contains(p.id)),
       ),
@@ -312,12 +384,13 @@ class InMemoryProductCache implements ProductCache {
   Future<List<ProductModel>> searchProducts(
     String businessId,
     String query, {
+    int? locationId,
     int limit = 50,
   }) async {
     final wanted = query.trim().toLowerCase();
     if (wanted.isEmpty) return const [];
 
-    final catalog = await read(businessId);
+    final catalog = await read(businessId, locationId: locationId);
     final results = <ProductModel>[];
     for (final p in catalog.products) {
       final name = p.name.toLowerCase();
@@ -337,9 +410,11 @@ class InMemoryProductCache implements ProductCache {
     int productId,
     int? stock,
     String stockStatus, {
+    int? locationId,
     bool? trackStock,
   }) async {
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final list = List<ProductModel>.from(current.products);
     final idx = list.indexWhere((p) => p.id == productId);
     if (idx >= 0) {
@@ -348,7 +423,7 @@ class InMemoryProductCache implements ProductCache {
         stockStatus: stockStatus,
         trackStock: trackStock ?? list[idx].trackStock,
       );
-      _byBusiness[businessId] = CachedCatalog(
+      _byScope[key] = CachedCatalog(
         products: List<ProductModel>.unmodifiable(list),
         categories: current.categories,
         modifiers: current.modifiers,
@@ -361,15 +436,17 @@ class InMemoryProductCache implements ProductCache {
   @override
   Future<void> upsertCategories(
     String businessId,
-    List<CategoryModel> categories,
-  ) async {
+    List<CategoryModel> categories, {
+    int? locationId,
+  }) async {
     if (categories.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final byId = {for (final c in current.categories) c.id: c};
     for (final c in categories) {
       byId[c.id] = c;
     }
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: List.unmodifiable(byId.values),
       modifiers: current.modifiers,
@@ -379,11 +456,16 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> removeCategories(String businessId, List<int> ids) async {
+  Future<void> removeCategories(
+    String businessId,
+    List<int> ids, {
+    int? locationId,
+  }) async {
     if (ids.isEmpty) return;
-    final current = await read(businessId);
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
     final drop = ids.toSet();
-    _byBusiness[businessId] = CachedCatalog(
+    _byScope[key] = CachedCatalog(
       products: current.products,
       categories: List.unmodifiable(
         current.categories.where((c) => !drop.contains(c.id)),
@@ -395,5 +477,5 @@ class InMemoryProductCache implements ProductCache {
   }
 
   @override
-  Future<void> clear() async => _byBusiness.clear();
+  Future<void> clear() async => _byScope.clear();
 }

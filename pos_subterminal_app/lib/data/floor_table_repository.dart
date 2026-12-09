@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/floor_table_model.dart';
 import '../services/floor_table_service.dart';
+import '../services/location_service.dart';
 import '../utils/api_error_helper.dart';
 import 'floor_table_cache.dart';
 import 'floor_table_cache_unsupported.dart'
@@ -62,11 +63,31 @@ class FloorTableRepository {
     await cache.open();
   }
 
-  Future<CachedFloorPlan> loadCached(String businessId) async {
+  int _effectiveLocationId([int? locationId]) =>
+      (locationId != null && locationId > 0)
+          ? locationId
+          : (LocationService.instance.currentLocationId ?? 0);
+
+  Future<void> retainLocationContext(
+    String businessId, {
+    int? locationId,
+  }) async {
     await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
+    await _withCacheTimeout(
+      () => cache.retainOnly(businessId, locationId: locId),
+    );
+  }
+
+  Future<CachedFloorPlan> loadCached(
+    String businessId, {
+    int? locationId,
+  }) async {
+    await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
     try {
       return await cache
-          .read(businessId)
+          .read(businessId, locationId: locId)
           .timeout(_cacheTimeout, onTimeout: () => const CachedFloorPlan.empty());
     } catch (e) {
       debugPrint('FloorTableRepository.loadCached error: $e');
@@ -74,8 +95,12 @@ class FloorTableRepository {
     }
   }
 
-  Future<FloorPlanSyncResult> syncAll({required String businessId}) async {
+  Future<FloorPlanSyncResult> syncAll({
+    required String businessId,
+    int? locationId,
+  }) async {
     await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
 
     try {
       final results = await Future.wait([
@@ -114,10 +139,13 @@ class FloorTableRepository {
       final tables = (tablesResult['tables'] as List<dynamic>).cast<TableModel>();
       final syncedAt = DateTime.now();
 
-      await _withCacheTimeout(() => cache.retainOnly(businessId));
+      await _withCacheTimeout(
+        () => cache.retainOnly(businessId, locationId: locId),
+      );
       await _withCacheTimeout(
         () => cache.replaceFloorPlan(
           businessId: businessId,
+          locationId: locId,
           floors: floors,
           tables: tables,
           syncedAt: syncedAt,
@@ -141,12 +169,19 @@ class FloorTableRepository {
   /// Lightweight app-launch status synchronization (`GET /api/floors/statuses`),
   /// merging latest statuses onto locally cached floor/table records and
   /// persisting to SQLite (`pos_floor_plan.db`).
-  Future<FloorPlanSyncResult> syncStatuses({required String businessId}) async {
+  Future<FloorPlanSyncResult> syncStatuses({
+    required String businessId,
+    int? locationId,
+  }) async {
     await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
 
     try {
       final statusResult =
-          await FloorTableService.instance.getFloorTableStatuses();
+          await FloorTableService.instance.getFloorTableStatuses(
+        businessIdOverride: businessId,
+        locationIdOverride: locId > 0 ? locId : null,
+      );
       if (statusResult['success'] != true) {
         final offline =
             ApiErrorHelper.classifyResult(statusResult) == ApiErrorKind.offline;
@@ -164,7 +199,7 @@ class FloorTableRepository {
       final remoteTables =
           (statusResult['tables'] as List<dynamic>).cast<TableModel>();
 
-      final existing = await loadCached(businessId);
+      final existing = await loadCached(businessId, locationId: locId);
       final prevFloorById = {for (final f in existing.floors) f.id: f};
       final prevTableById = {for (final t in existing.tables) t.id: t};
 
@@ -198,10 +233,13 @@ class FloorTableRepository {
       }).toList(growable: false);
 
       final syncedAt = DateTime.now();
-      await _withCacheTimeout(() => cache.retainOnly(businessId));
+      await _withCacheTimeout(
+        () => cache.retainOnly(businessId, locationId: locId),
+      );
       await _withCacheTimeout(
         () => cache.replaceFloorPlan(
           businessId: businessId,
+          locationId: locId,
           floors: mergedFloors,
           tables: mergedTables,
           syncedAt: syncedAt,
@@ -224,16 +262,21 @@ class FloorTableRepository {
 
   Future<void> saveFloorPlanLocally({
     required String businessId,
+    int? locationId,
     required List<FloorModel> floors,
     required List<TableModel> tables,
     DateTime? syncedAt,
   }) async {
     await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
     final effectiveSyncedAt = syncedAt ?? DateTime.now();
-    await _withCacheTimeout(() => cache.retainOnly(businessId));
+    await _withCacheTimeout(
+      () => cache.retainOnly(businessId, locationId: locId),
+    );
     await _withCacheTimeout(
       () => cache.replaceFloorPlan(
         businessId: businessId,
+        locationId: locId,
         floors: floors,
         tables: tables,
         syncedAt: effectiveSyncedAt,
@@ -243,6 +286,7 @@ class FloorTableRepository {
 
   Future<void> updateTableLocally({
     required String businessId,
+    int? locationId,
     required int tableId,
     required String status,
     required bool hasActiveOrder,
@@ -250,9 +294,11 @@ class FloorTableRepository {
     String? activeOrderNumber,
   }) async {
     await _ensureCacheOpen();
+    final locId = _effectiveLocationId(locationId);
     await _withCacheTimeout(
       () => cache.updateTableStatus(
         businessId: businessId,
+        locationId: locId,
         tableId: tableId,
         status: status,
         hasActiveOrder: hasActiveOrder,

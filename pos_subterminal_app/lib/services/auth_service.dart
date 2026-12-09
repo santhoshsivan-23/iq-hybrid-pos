@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
+import 'location_service.dart';
 
 /// Sign-in for the Mobile POS.
 ///
@@ -80,7 +81,37 @@ class AuthService {
     return token != null && token.isNotEmpty;
   }
 
+  Future<int?> getLocationId() async {
+    final inMemory = LocationService.instance.currentLocationId;
+    if (inMemory != null && inMemory > 0) return inMemory;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final locId = prefs.getInt(AppConstants.prefLocationId);
+      if (locId != null && locId > 0) return locId;
+
+      final locRaw = prefs.getString(AppConstants.prefLocation);
+      if (locRaw != null && locRaw.isNotEmpty) {
+        final parsed = LocationModel.fromJsonString(locRaw);
+        if (parsed.id > 0) return parsed.id;
+      }
+
+      final termRaw = prefs.getString(AppConstants.prefTerminal);
+      if (termRaw != null && termRaw.isNotEmpty) {
+        final terminal = TerminalModel.fromJsonString(termRaw);
+        if (terminal.locationId != null && terminal.locationId! > 0) {
+          return terminal.locationId;
+        }
+      }
+    } catch (_) {}
+    final user = await getStoredUser();
+    if (user?.locationId != null && user!.locationId! > 0) {
+      return user.locationId;
+    }
+    return null;
+  }
+
   Future<void> logout() async {
+    await LocationService.instance.clearLocation();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(AppConstants.prefToken);
@@ -88,25 +119,46 @@ class AuthService {
     } catch (_) {}
   }
 
-  /// Authorization and tenant headers (`Bearer` token + `X-Business-Id`, plus optional `X-Terminal-Id`).
+  /// Authorization and tenant headers (`Bearer` token + `X-Business-Id`, plus optional `X-Location-Id` & `X-Terminal-Id`).
   Future<Map<String, String>> authHeaders({
     bool json = false,
     String? businessId,
+    int? locationId,
     int? terminalId,
+    bool includeLocationHeader = true,
   }) async {
     final token = await getToken();
     final explicitBiz = businessId?.trim();
     final bizId = (explicitBiz != null && explicitBiz.isNotEmpty)
         ? explicitBiz
         : await getBusinessId();
+    final resolvedLoc = includeLocationHeader
+        ? ((locationId != null && locationId > 0)
+            ? locationId
+            : await getLocationId())
+        : null;
     return {
       ...(json ? AppConstants.jsonHeaders : AppConstants.apiHeaders),
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
       if (bizId != null && bizId.isNotEmpty) 'X-Business-Id': bizId,
+      if (resolvedLoc != null && resolvedLoc > 0)
+        'X-Location-Id': '$resolvedLoc',
       if (terminalId != null && terminalId > 0) 'X-Terminal-Id': '$terminalId',
     };
   }
 
-  Future<Map<String, String>> getAuthHeaders({bool isJson = false}) =>
-      authHeaders(json: isJson);
+  Future<Map<String, String>> getAuthHeaders({
+    bool isJson = false,
+    String? businessId,
+    int? locationId,
+    int? terminalId,
+    bool includeLocationHeader = true,
+  }) =>
+      authHeaders(
+        json: isJson,
+        businessId: businessId,
+        locationId: locationId,
+        terminalId: terminalId,
+        includeLocationHeader: includeLocationHeader,
+      );
 }

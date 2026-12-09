@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../models/tax_model.dart';
 import '../utils/order_pricing.dart';
 import 'auth_service.dart';
+import 'location_service.dart';
 import 'settings_service.dart';
 
 /// Everything the Mobile POS reads and writes, in one service.
@@ -104,16 +105,39 @@ class PosService {
     }
   }
 
-  Future<void> selectTerminal(TerminalModel terminal) async {
+  Future<void> selectTerminal(
+    TerminalModel terminal, {
+    LocationModel? location,
+  }) async {
     _terminal = terminal;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.prefTerminal, terminal.toJsonString());
+    if (location != null) {
+      await LocationService.instance.saveLocation(location);
+    } else if (terminal.locationId != null && terminal.locationId! > 0) {
+      final currentLocId = LocationService.instance.currentLocationId;
+      if (currentLocId != terminal.locationId) {
+        await LocationService.instance.saveLocation(
+          LocationModel(
+            id: terminal.locationId!,
+            businessId: terminal.businessId,
+            name: (terminal.locationName?.isNotEmpty == true)
+                ? terminal.locationName!
+                : 'Location #${terminal.locationId}',
+            locationCode: terminal.locationCode ?? '',
+          ),
+        );
+      }
+    }
   }
 
-  Future<void> clearTerminal() async {
+  Future<void> clearTerminal({bool clearLocation = true}) async {
     _terminal = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(AppConstants.prefTerminal);
+    if (clearLocation) {
+      await LocationService.instance.clearLocation();
+    }
   }
 
   /// Resolves the active tenant `business_id` from an explicit override,
@@ -128,16 +152,36 @@ class PosService {
     return '';
   }
 
-  /// Builds a backend URI with [query] and `business_id` when available.
+  /// Resolves the active branch `location_id` from an explicit override,
+  /// [LocationService.currentLocationId], the selected terminal, or persisted prefs.
+  Future<int?> _resolveLocationId([int? locationId]) async {
+    if (locationId != null && locationId > 0) return locationId;
+    final inMem = LocationService.instance.currentLocationId;
+    if (inMem != null && inMem > 0) return inMem;
+    final fromTerminal = _terminal?.locationId;
+    if (fromTerminal != null && fromTerminal > 0) return fromTerminal;
+    final fromAuth = await AuthService.instance.getLocationId();
+    if (fromAuth != null && fromAuth > 0) return fromAuth;
+    return null;
+  }
+
+  /// Builds a backend URI with [query], `business_id`, and `location_id` when available.
   Uri _buildUri(
     String path, {
     Map<String, String> query = const {},
     String? businessId,
+    int? locationId,
+    bool includeLocationQuery = true,
   }) {
     final cleanBiz = businessId?.trim() ?? '';
+    final effectiveLoc = (locationId != null && locationId > 0)
+        ? locationId
+        : (LocationService.instance.currentLocationId ?? _terminal?.locationId);
     final params = <String, String>{
       ...query,
       if (cleanBiz.isNotEmpty) 'business_id': cleanBiz,
+      if (includeLocationQuery && effectiveLoc != null && effectiveLoc > 0)
+        'location_id': '$effectiveLoc',
     };
     return Uri.parse('${AppConstants.baseUrl}$path').replace(
       queryParameters: params.isEmpty ? null : params,
@@ -145,34 +189,49 @@ class PosService {
   }
 
   /// Builds request headers carrying `Authorization`, `X-Business-Id`, and
-  /// optional `X-Terminal-Id`.
+  /// optional `X-Location-Id` & `X-Terminal-Id`.
   Future<Map<String, String>> _requestHeaders({
     bool json = false,
     String? businessId,
+    int? locationId,
     int? terminalId,
+    bool includeLocationHeader = true,
   }) {
     return AuthService.instance.authHeaders(
       json: json,
       businessId: businessId,
+      locationId: locationId,
       terminalId: terminalId,
+      includeLocationHeader: includeLocationHeader,
     );
   }
 
-  /// Active Sub terminals only.
+  /// Active Sub terminals only (optionally scoped to [locationId]).
   ///
   /// The filter is applied by the server (`type=Sub`) and asserted again below.
   /// A phone must never operate as the Primary till: Primary owns the receipt
   /// and kitchen printers, which this app has no way to drive.
-  Future<Map<String, dynamic>> fetchSubTerminals({String? businessId}) async {
+  Future<Map<String, dynamic>> fetchSubTerminals({
+    String? businessId,
+    int? locationId,
+  }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         AppConstants.terminalsEndpoint,
         query: const {'status': 'Active', 'type': 'Sub'},
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
-          .get(uri, headers: await _requestHeaders(businessId: bizId))
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -200,25 +259,30 @@ class PosService {
     }
   }
 
-  /// Checks whether an active Cash Register shift is currently open on the Primary Terminal.
+  /// Checks whether an active Cash Register shift is currently open on the Primary Terminal
+  /// for the active/requested branch location.
   Future<Map<String, dynamic>> checkCashRegisterStatus({
     int? terminalId,
+    int? locationId,
     String? businessId,
   }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/cash-float/status',
         query: {
           if (terminalId != null) 'terminal_id': '$terminalId',
         },
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
           .get(
             uri,
             headers: await _requestHeaders(
               businessId: bizId,
+              locationId: locId,
               terminalId: terminalId,
             ),
           )
@@ -254,16 +318,27 @@ class PosService {
   // It is not survivable now that the answers are *stored*: a refresh that
   // failed would overwrite a working catalogue with nothing.
 
-  Future<CategoryFetch> fetchCategories({String? businessId}) async {
+  Future<CategoryFetch> fetchCategories({
+    String? businessId,
+    int? locationId,
+  }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/categories',
         query: const {'all': 'true', 'limit': '200'},
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
-          .get(uri, headers: await _requestHeaders(businessId: bizId))
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] != true) {
@@ -297,10 +372,12 @@ class PosService {
     int limit = 500,
     DateTime? updatedSince,
     String? businessId,
+    int? locationId,
   }) async {
     try {
       final tid = _terminal?.id;
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/products',
         query: {
@@ -312,11 +389,16 @@ class PosService {
           if (tid != null && tid > 0) 'terminal_id': '$tid',
         },
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
           .get(
             uri,
-            headers: await _requestHeaders(businessId: bizId, terminalId: tid),
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+              terminalId: tid,
+            ),
           )
           .timeout(const Duration(seconds: 20));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -345,6 +427,7 @@ class PosService {
   /// proceeding with Kitchen In or Pending Order.
   Future<Map<String, dynamic>> checkProductSyncStatus({
     String? businessId,
+    int? locationId,
   }) async {
     final tid = _terminal?.id;
     if (tid == null || tid <= 0) {
@@ -357,15 +440,21 @@ class PosService {
 
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/products/sync-status',
         query: {'terminal_id': '$tid'},
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
           .get(
             uri,
-            headers: await _requestHeaders(businessId: bizId, terminalId: tid),
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+              terminalId: tid,
+            ),
           )
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
@@ -400,21 +489,31 @@ class PosService {
   }
 
   /// Fetches a single product by ID from `GET /api/products/:id`.
-  Future<ProductModel?> getProduct(int id, {String? businessId}) async {
+  Future<ProductModel?> getProduct(
+    int id, {
+    String? businessId,
+    int? locationId,
+  }) async {
     try {
       final tid = _terminal?.id;
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/products/$id',
         query: {
           if (tid != null && tid > 0) 'terminal_id': '$tid',
         },
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
           .get(
             uri,
-            headers: await _requestHeaders(businessId: bizId, terminalId: tid),
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+              terminalId: tid,
+            ),
           )
           .timeout(const Duration(seconds: 10));
       if (response.statusCode != 200) return null;
@@ -435,17 +534,24 @@ class PosService {
   /// (`GET /api/modifiers/sync-bundle`) for initial or manual full catalog sync.
   Future<ModifierSyncBundle?> getModifierSyncBundle({
     String? businessId,
+    int? locationId,
   }) async {
     final bizId = await _resolveBusinessId(businessId);
     if (bizId.isEmpty) return const ModifierSyncBundle();
 
     try {
-      final uri = _buildUri('/api/modifiers/sync-bundle', businessId: bizId);
+      final locId = await _resolveLocationId(locationId);
+      final uri = _buildUri(
+        '/api/modifiers/sync-bundle',
+        businessId: bizId,
+        locationId: locId,
+      );
       final response = await client
           .get(
             uri,
             headers: await _requestHeaders(
               businessId: bizId,
+              locationId: locId,
               terminalId: _terminal?.id,
             ),
           )
@@ -487,6 +593,7 @@ class PosService {
   /// `GET /api/products/sync-delta?terminal_id=<id>`.
   Future<Map<String, dynamic>> fetchProductSyncDelta({
     String? businessId,
+    int? locationId,
   }) async {
     final tid = _terminal?.id;
     if (tid == null || tid <= 0) {
@@ -495,15 +602,21 @@ class PosService {
 
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/products/sync-delta',
         query: {'terminal_id': '$tid'},
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
           .get(
             uri,
-            headers: await _requestHeaders(businessId: bizId, terminalId: tid),
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+              terminalId: tid,
+            ),
           )
           .timeout(const Duration(seconds: 15));
       if (response.statusCode == 404) {
@@ -528,28 +641,36 @@ class PosService {
     List<int>? modifierSetIds,
     String? syncedBefore,
     String? businessId,
+    int? locationId,
   }) async {
     final tid = _terminal?.id;
     if (tid == null || tid <= 0) return true;
 
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final hasExplicit =
           (productIds != null && productIds.isNotEmpty) ||
           (modifierIds != null && modifierIds.isNotEmpty) ||
           (modifierSetIds != null && modifierSetIds.isNotEmpty);
 
-      final uri = _buildUri('/api/products/sync-ack', businessId: bizId);
+      final uri = _buildUri(
+        '/api/products/sync-ack',
+        businessId: bizId,
+        locationId: locId,
+      );
       final response = await client
           .post(
             uri,
             headers: await _requestHeaders(
               json: true,
               businessId: bizId,
+              locationId: locId,
               terminalId: tid,
             ),
             body: jsonEncode({
               if (bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
               'terminal_id': tid,
               if (hasExplicit) 'product_ids': productIds ?? const <int>[],
               if (hasExplicit) 'modifier_ids': modifierIds ?? const <int>[],
@@ -570,12 +691,26 @@ class PosService {
 
   // ── Floor plan ────────────────────────────────────
 
-  Future<List<FloorModel>> fetchFloors({String? businessId}) async {
+  Future<List<FloorModel>> fetchFloors({
+    String? businessId,
+    int? locationId,
+  }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
-      final uri = _buildUri('/api/floors', businessId: bizId);
+      final locId = await _resolveLocationId(locationId);
+      final uri = _buildUri(
+        '/api/floors',
+        businessId: bizId,
+        locationId: locId,
+      );
       final response = await client
-          .get(uri, headers: await _requestHeaders(businessId: bizId))
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] != true) return [];
@@ -591,18 +726,27 @@ class PosService {
   Future<List<TableModel>> fetchTables({
     int? floorId,
     String? businessId,
+    int? locationId,
   }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/tables',
         query: {
           if (floorId != null) 'floor_id': '$floorId',
         },
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
-          .get(uri, headers: await _requestHeaders(businessId: bizId))
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['success'] != true) return [];
@@ -619,17 +763,28 @@ class PosService {
     int tableId,
     String status, {
     String? businessId,
+    int? locationId,
   }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
-      final uri = _buildUri('/api/tables/$tableId/status', businessId: bizId);
+      final locId = await _resolveLocationId(locationId);
+      final uri = _buildUri(
+        '/api/tables/$tableId/status',
+        businessId: bizId,
+        locationId: locId,
+      );
       final response = await client
           .put(
             uri,
-            headers: await _requestHeaders(json: true, businessId: bizId),
+            headers: await _requestHeaders(
+              json: true,
+              businessId: bizId,
+              locationId: locId,
+            ),
             body: jsonEncode({
               'status': status,
               if (bizId.isNotEmpty) 'business_id': bizId,
+              if (locId != null && locId > 0) 'location_id': locId,
             }),
           )
           .timeout(const Duration(seconds: 15));
@@ -660,9 +815,11 @@ class PosService {
   Future<ActiveTableOrder> fetchActiveOrderForTable(
     int tableId, {
     String? businessId,
+    int? locationId,
   }) async {
     try {
       final bizId = await _resolveBusinessId(businessId);
+      final locId = await _resolveLocationId(locationId);
       final uri = _buildUri(
         '/api/orders',
         query: {
@@ -672,9 +829,16 @@ class PosService {
           'limit': '1',
         },
         businessId: bizId,
+        locationId: locId,
       );
       final response = await client
-          .get(uri, headers: await _requestHeaders(businessId: bizId))
+          .get(
+            uri,
+            headers: await _requestHeaders(
+              businessId: bizId,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -703,6 +867,7 @@ class PosService {
     required String orderType,
     required String orderStatus,
     String? businessId,
+    int? locationId,
     double? taxPercentage,
     TaxGroupModel? taxGroup,
     bool useConfiguredTaxGroup = true,
@@ -764,19 +929,27 @@ class PosService {
 
     try {
       final resolvedBizId = await _resolveBusinessId(businessId);
+      final resolvedLocId = await _resolveLocationId(locationId);
       final salesCommissionEnabled =
           await SettingsService.instance.getSalesCommissionEnabled();
-      final uri = _buildUri('/api/orders', businessId: resolvedBizId);
+      final uri = _buildUri(
+        '/api/orders',
+        businessId: resolvedBizId,
+        locationId: resolvedLocId,
+      );
       final response = await client
           .post(
             uri,
             headers: await _requestHeaders(
               json: true,
               businessId: resolvedBizId,
+              locationId: resolvedLocId,
               terminalId: _terminal?.id,
             ),
             body: jsonEncode({
               if (resolvedBizId.isNotEmpty) 'business_id': resolvedBizId,
+              if (resolvedLocId != null && resolvedLocId > 0)
+                'location_id': resolvedLocId,
               'terminal_id': _terminal?.id,
               'items': items.map((i) => i.toOrderItem()).toList(),
               'subtotal': pricing.subtotal,

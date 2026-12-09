@@ -18,6 +18,7 @@ class AppConstants {
   static const String baseUrl = 'https://eleni-unjoyous-nonprovocatively.ngrok-free.dev';
 
   static const String loginEndpoint = '/api/auth/login';
+  static const String locationsEndpoint = '/api/locations';
   static const String terminalsEndpoint = '/api/terminals';
   static const String syncSettingsEndpoint = '/api/settings/sync';
   static const String settingsEndpoint = '/api/settings';
@@ -40,8 +41,12 @@ class AppConstants {
   static const String prefToken = 'auth_token';
   static const String prefUser = 'auth_user';
   static const String prefTerminal = 'selected_terminal';
+  static const String prefLocationId = 'selected_location_id';
+  static const String prefLocation = 'selected_location';
+  static const String prefLastCachedLocationKey = 'last_cached_location_key';
   static const String prefMenuLayout = 'menu_layout_mode';
   static const String prefSyncedBusinessId = 'synced_settings_business_id';
+  static const String prefSyncedLocationId = 'synced_settings_location_id';
   static const String prefSyncedSettingsAt = 'synced_settings_at';
   static const String prefSyncedSettingsJson = 'synced_settings_json';
   static const String prefTax = 'configured_tax_percentage';

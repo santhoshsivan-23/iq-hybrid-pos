@@ -3,9 +3,11 @@ import '../constants/app_constants.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../utils/serving_schedule_helper.dart';
+import 'location_model.dart';
 import 'modifier_model.dart';
 
 export 'floor_table_model.dart';
+export 'location_model.dart';
 export 'modifier_model.dart';
 
 /// Data shapes the Mobile POS reads from the backend.
@@ -19,6 +21,8 @@ export 'modifier_model.dart';
 class UserModel {
   final int id;
   final String businessId;
+  final int? locationId;
+  final List<LocationModel> allowedLocations;
   final String username;
   final String email;
   final String role;
@@ -27,24 +31,47 @@ class UserModel {
   const UserModel({
     required this.id,
     required this.businessId,
+    this.locationId,
+    this.allowedLocations = const [],
     required this.username,
     required this.email,
     required this.role,
     this.status = 'Active',
   });
 
-  factory UserModel.fromJson(Map<String, dynamic> json) => UserModel(
-        id: AppConstants.parseInt(json['id']),
-        businessId: json['business_id']?.toString() ?? '',
-        username: json['username']?.toString() ?? '',
-        email: json['email']?.toString() ?? '',
-        role: json['role']?.toString() ?? 'Staff',
-        status: json['status']?.toString() ?? 'Active',
-      );
+  factory UserModel.fromJson(Map<String, dynamic> json) {
+    final parsedLocId = json['location_id'] != null
+        ? AppConstants.parseInt(json['location_id'])
+        : 0;
+    final rawAllowed = json['allowed_locations'];
+    final allowed = <LocationModel>[];
+    if (rawAllowed is List) {
+      for (final item in rawAllowed) {
+        if (item is Map<String, dynamic>) {
+          final parsed = LocationModel.fromJson(item);
+          if (parsed.id > 0) allowed.add(parsed);
+        }
+      }
+    }
+    return UserModel(
+      id: AppConstants.parseInt(json['id']),
+      businessId: json['business_id']?.toString() ?? '',
+      locationId: parsedLocId > 0 ? parsedLocId : null,
+      allowedLocations: List.unmodifiable(allowed),
+      username: json['username']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      role: json['role']?.toString() ?? 'Staff',
+      status: json['status']?.toString() ?? 'Active',
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'business_id': businessId,
+        if (locationId != null) 'location_id': locationId,
+        if (allowedLocations.isNotEmpty)
+          'allowed_locations':
+              allowedLocations.map((e) => e.toJson()).toList(growable: false),
         'username': username,
         'email': email,
         'role': role,
@@ -62,6 +89,9 @@ class UserModel {
 class TerminalModel {
   final int id;
   final String businessId;
+  final int? locationId;
+  final String? locationName;
+  final String? locationCode;
   final String terminalName;
   final String terminalCode;
   final String terminalType;
@@ -70,6 +100,9 @@ class TerminalModel {
   const TerminalModel({
     required this.id,
     required this.businessId,
+    this.locationId,
+    this.locationName,
+    this.locationCode,
     required this.terminalName,
     required this.terminalCode,
     required this.terminalType,
@@ -82,18 +115,29 @@ class TerminalModel {
   bool get isPrimary => terminalType == typePrimary;
   bool get isSub => !isPrimary;
 
-  factory TerminalModel.fromJson(Map<String, dynamic> json) => TerminalModel(
-        id: AppConstants.parseInt(json['id']),
-        businessId: json['business_id']?.toString() ?? '',
-        terminalName: json['terminal_name']?.toString() ?? '',
-        terminalCode: json['terminal_code']?.toString() ?? '',
-        terminalType: json['terminal_type']?.toString() ?? typeSub,
-        status: json['status']?.toString() ?? 'Active',
-      );
+  factory TerminalModel.fromJson(Map<String, dynamic> json) {
+    final parsedLocId = json['location_id'] != null
+        ? AppConstants.parseInt(json['location_id'])
+        : 0;
+    return TerminalModel(
+      id: AppConstants.parseInt(json['id']),
+      businessId: json['business_id']?.toString() ?? '',
+      locationId: parsedLocId > 0 ? parsedLocId : null,
+      locationName: json['location_name']?.toString(),
+      locationCode: json['location_code']?.toString(),
+      terminalName: json['terminal_name']?.toString() ?? '',
+      terminalCode: json['terminal_code']?.toString() ?? '',
+      terminalType: json['terminal_type']?.toString() ?? typeSub,
+      status: json['status']?.toString() ?? 'Active',
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'business_id': businessId,
+        if (locationId != null) 'location_id': locationId,
+        if (locationName != null) 'location_name': locationName,
+        if (locationCode != null) 'location_code': locationCode,
         'terminal_name': terminalName,
         'terminal_code': terminalCode,
         'terminal_type': terminalType,

@@ -8,6 +8,7 @@ import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../models/tax_model.dart';
 import 'auth_service.dart';
+import 'location_service.dart';
 import 'pos_service.dart';
 
 /// Synchronizes and caches POS settings, Tax Groups, Normal Tax rate, Round-Off
@@ -43,6 +44,7 @@ class SettingsService {
 
   bool _loaded = false;
   String? _loadedBusinessId;
+  int? _loadedLocationId;
   double _cachedTaxPercentage = 5.0;
   List<TaxItemModel> _cachedTaxes = const [];
   List<TaxGroupModel> _cachedTaxGroups = const [];
@@ -122,25 +124,36 @@ class SettingsService {
     return '';
   }
 
-  Uri _buildUri(String path, {String? businessId}) {
+  Future<int?> _resolveLocationId([int? explicit]) async {
+    if (explicit != null && explicit > 0) return explicit;
+    final fromLoc = LocationService.instance.currentLocationId;
+    if (fromLoc != null && fromLoc > 0) return fromLoc;
+    final fromTerminal = PosService.instance.terminal?.locationId;
+    if (fromTerminal != null && fromTerminal > 0) return fromTerminal;
+    final fromAuth = await AuthService.instance.getLocationId();
+    if (fromAuth != null && fromAuth > 0) return fromAuth;
+    return null;
+  }
+
+  Uri _buildUri(String path, {String? businessId, int? locationId}) {
     final uri = Uri.parse('${AppConstants.baseUrl}$path');
     final bId = businessId?.trim() ?? '';
-    if (bId.isEmpty) return uri;
-    return uri.replace(
-      queryParameters: {
-        ...uri.queryParameters,
-        'business_id': bId,
-      },
-    );
+    final qp = <String, String>{...uri.queryParameters};
+    if (bId.isNotEmpty) qp['business_id'] = bId;
+    if (locationId != null && locationId > 0) qp['location_id'] = '$locationId';
+    if (qp.isEmpty) return uri;
+    return uri.replace(queryParameters: qp);
   }
 
   Future<Map<String, String>> _headers({
     bool json = false,
     String? businessId,
+    int? locationId,
   }) async {
     return AuthService.instance.authHeaders(
       json: json,
       businessId: businessId,
+      locationId: locationId,
       terminalId: PosService.instance.terminal?.id,
     );
   }
@@ -148,6 +161,7 @@ class SettingsService {
   void _clearInMemoryState() {
     _loaded = false;
     _loadedBusinessId = null;
+    _loadedLocationId = null;
     _cachedTaxPercentage = 5.0;
     _cachedTaxes = const [];
     _cachedTaxGroups = const [];
@@ -180,16 +194,71 @@ class SettingsService {
     client = null;
   }
 
+  /// Clears branch-scoped synced settings from memory and [SharedPreferences]
+  /// when switching Business Locations so stale taxes, round-off, or floor/payment
+  /// configurations from another branch cannot leak across.
+  Future<void> clearBranchSyncedSettings() async {
+    _inFlightSync = null;
+    _clearInMemoryState();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const keysToRemove = <String>[
+        AppConstants.prefSyncedBusinessId,
+        AppConstants.prefSyncedLocationId,
+        AppConstants.prefSyncedSettingsAt,
+        AppConstants.prefSyncedSettingsJson,
+        AppConstants.prefSyncedTax,
+        AppConstants.prefTax,
+        AppConstants.prefTaxesJson,
+        AppConstants.prefTaxGroupsJson,
+        AppConstants.prefActiveTaxGroupId,
+        AppConstants.prefActiveTaxGroupJson,
+        AppConstants.prefSyncedFloorsJson,
+        AppConstants.prefSyncedTablesJson,
+        AppConstants.prefSyncedPaymentMethodsJson,
+        AppConstants.prefSyncedLanPrinterCount,
+        AppConstants.prefRoundOffEnabled,
+        AppConstants.prefSyncedRoundOffEnabled,
+        AppConstants.prefRoundOffType,
+        AppConstants.prefSyncedRoundOffType,
+        AppConstants.prefRoundOffValue,
+        AppConstants.prefSyncedRoundOffValue,
+        AppConstants.prefQrOrderType,
+        AppConstants.prefSyncedQrOrderType,
+        'view_orders_mode',
+        'show_print_qr_cart',
+        'register_with_password',
+        'smart_ordering_base_url',
+        'configured_points_value',
+        'configured_points_min_order_amount',
+        'configured_points_redeem_amount',
+        'customer_credits_enabled',
+        'customer_points_enabled',
+        'sales_commission_enabled',
+      ];
+      for (final key in keysToRemove) {
+        await prefs.remove(key);
+      }
+    } catch (_) {}
+    syncRevision.value++;
+  }
+
   /// Hydrates tax, active tax group, round-off, and synced settings caches from
   /// [SharedPreferences] without performing network requests.
   Future<void> ensureLoaded({bool forceReload = false}) async {
     final currentBiz = await _resolveBusinessId();
+    final currentLoc = await _resolveLocationId();
     final bizChanged = currentBiz.isNotEmpty &&
         _loadedBusinessId != null &&
         _loadedBusinessId!.isNotEmpty &&
         _loadedBusinessId != currentBiz;
+    final locChanged = currentLoc != null &&
+        currentLoc > 0 &&
+        _loadedLocationId != null &&
+        _loadedLocationId! > 0 &&
+        _loadedLocationId != currentLoc;
 
-    if (!forceReload && _loaded && !bizChanged) {
+    if (!forceReload && _loaded && !bizChanged && !locChanged) {
       return;
     }
 
@@ -197,14 +266,21 @@ class SettingsService {
       final prefs = await SharedPreferences.getInstance();
       final storedBiz =
           prefs.getString(AppConstants.prefSyncedBusinessId)?.trim() ?? '';
+      final storedLoc = prefs.getInt(AppConstants.prefSyncedLocationId);
 
-      // If cached settings belong to another business, do not apply them.
-      if (currentBiz.isNotEmpty &&
-          storedBiz.isNotEmpty &&
-          storedBiz != currentBiz) {
+      // If cached settings belong to another business or branch, do not apply them.
+      if ((currentBiz.isNotEmpty &&
+              storedBiz.isNotEmpty &&
+              storedBiz != currentBiz) ||
+          (currentLoc != null &&
+              currentLoc > 0 &&
+              storedLoc != null &&
+              storedLoc > 0 &&
+              storedLoc != currentLoc)) {
         _clearInMemoryState();
         _loaded = true;
         _loadedBusinessId = currentBiz;
+        _loadedLocationId = currentLoc;
         return;
       }
 
@@ -244,6 +320,7 @@ class SettingsService {
           syncedAtStr != null ? DateTime.tryParse(syncedAtStr) : null;
 
       _loadedBusinessId = currentBiz.isNotEmpty ? currentBiz : storedBiz;
+      _loadedLocationId = currentLoc ?? storedLoc;
       _loaded = true;
     } catch (_) {
       _loaded = true;
@@ -512,11 +589,17 @@ class SettingsService {
   /// Active Tax Group, Round-Off Up/Down, Floors, Tables, Payment Types,
   /// LAN Printers, Points, and Customer Toggles) from `/api/settings/sync`,
   /// falling back to individual endpoints on 404 — exact parity with Main POS.
-  Future<Map<String, dynamic>> syncSettings({String? businessId}) {
+  Future<Map<String, dynamic>> syncSettings({
+    String? businessId,
+    int? locationId,
+  }) {
     final existing = _inFlightSync;
     if (existing != null) return existing;
 
-    final future = _performSyncSettings(businessId: businessId);
+    final future = _performSyncSettings(
+      businessId: businessId,
+      locationId: locationId,
+    );
     _inFlightSync = future;
     future.whenComplete(() {
       if (identical(_inFlightSync, future)) {
@@ -528,6 +611,7 @@ class SettingsService {
 
   Future<Map<String, dynamic>> _performSyncSettings({
     String? businessId,
+    int? locationId,
   }) async {
     double? tax;
     bool? roundOffEnabled;
@@ -555,7 +639,8 @@ class SettingsService {
     var useLegacyFallback = false;
 
     final bId = await _resolveBusinessId(businessId);
-    final reqHeaders = await _headers(businessId: bId);
+    final locId = await _resolveLocationId(locationId);
+    final reqHeaders = await _headers(businessId: bId, locationId: locId);
 
     void recordFailure(http.Response response) {
       try {
@@ -573,7 +658,11 @@ class SettingsService {
 
     // ── 1. Unified Sync Endpoint ───────────────────────────────────
     try {
-      final uri = _buildUri(AppConstants.syncSettingsEndpoint, businessId: bId);
+      final uri = _buildUri(
+        AppConstants.syncSettingsEndpoint,
+        businessId: bId,
+        locationId: locId,
+      );
       final response = await _client
           .get(uri, headers: reqHeaders)
           .timeout(const Duration(seconds: 15));
@@ -757,7 +846,11 @@ class SettingsService {
     // ── 2. Fallback for legacy backends or partial responses ───────
     if (errors.isEmpty && (useLegacyFallback || tax == null)) {
       try {
-        final uri = _buildUri(AppConstants.settingsEndpoint, businessId: bId);
+        final uri = _buildUri(
+          AppConstants.settingsEndpoint,
+          businessId: bId,
+          locationId: locId,
+        );
         final res = await _client
             .get(uri, headers: reqHeaders)
             .timeout(const Duration(seconds: 10));
@@ -814,7 +907,11 @@ class SettingsService {
     if (errors.isEmpty &&
         (useLegacyFallback || syncedTaxes == null || syncedTaxGroups == null)) {
       try {
-        final uri = _buildUri(AppConstants.taxesEndpoint, businessId: bId);
+        final uri = _buildUri(
+          AppConstants.taxesEndpoint,
+          businessId: bId,
+          locationId: locId,
+        );
         final res = await _client
             .get(uri, headers: reqHeaders)
             .timeout(const Duration(seconds: 10));
@@ -863,7 +960,11 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || floors == null)) {
       try {
-        final uri = _buildUri(AppConstants.floorsEndpoint, businessId: bId);
+        final uri = _buildUri(
+          AppConstants.floorsEndpoint,
+          businessId: bId,
+          locationId: locId,
+        );
         final res = await _client
             .get(uri, headers: reqHeaders)
             .timeout(const Duration(seconds: 10));
@@ -881,7 +982,11 @@ class SettingsService {
 
     if (errors.isEmpty && (useLegacyFallback || tables == null)) {
       try {
-        final uri = _buildUri(AppConstants.tablesEndpoint, businessId: bId);
+        final uri = _buildUri(
+          AppConstants.tablesEndpoint,
+          businessId: bId,
+          locationId: locId,
+        );
         final res = await _client
             .get(uri, headers: reqHeaders)
             .timeout(const Duration(seconds: 10));
@@ -902,6 +1007,7 @@ class SettingsService {
         final uri = _buildUri(
           AppConstants.paymentMethodsEndpoint,
           businessId: bId,
+          locationId: locId,
         );
         final res = await _client
             .get(uri, headers: reqHeaders)
@@ -1156,10 +1262,16 @@ class SettingsService {
       _cachedSyncedAt = nowDt;
       _loaded = true;
       _loadedBusinessId = bId;
+      _loadedLocationId = locId;
       try {
         await prefs?.setString(AppConstants.prefSyncedSettingsAt, nowIso);
         if (bId.isNotEmpty) {
           await prefs?.setString(AppConstants.prefSyncedBusinessId, bId);
+        }
+        if (locId != null && locId > 0) {
+          await prefs?.setInt(AppConstants.prefSyncedLocationId, locId);
+        } else {
+          await prefs?.remove(AppConstants.prefSyncedLocationId);
         }
       } catch (_) {}
       syncRevision.value++;

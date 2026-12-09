@@ -197,7 +197,7 @@ void main() {
   });
 
   group('SQLite v8 schema & legacy v2 migration', () {
-    test('upgrades an outdated v2 database cleanly to v8 and stores linked modifiers & label_printer_enabled', () async {
+    test('upgrades an outdated v2 database cleanly to v9 and stores linked modifiers & label_printer_enabled', () async {
       ffi.sqfliteFfiInit();
       final legacyDbDir = await Directory(
         p.join(tempDir.path, 'legacy_v2'),
@@ -318,12 +318,13 @@ void main() {
         ]),
       );
       final versionRows = await rawDb.rawQuery('PRAGMA user_version');
-      expect(versionRows.first['user_version'], 8);
+      expect(versionRows.first['user_version'], 9);
       final rawProdRows = await rawDb.rawQuery(
-        'SELECT label_printer_enabled FROM products WHERE business_id = ? AND id = ?',
+        'SELECT label_printer_enabled, location_id FROM products WHERE business_id = ? AND id = ?',
         ['988', 101],
       );
       expect(rawProdRows.single['label_printer_enabled'], 1);
+      expect(rawProdRows.single['location_id'], 0);
       final productLinks = await rawDb.rawQuery(
         'SELECT * FROM modifier_set_products WHERE business_id = ?',
         ['988'],

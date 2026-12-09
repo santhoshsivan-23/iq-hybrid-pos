@@ -25,13 +25,39 @@ class FloorTableService {
   Future<String> _resolveBusinessId() async {
     try {
       final user = await AuthService.instance.getStoredUser();
-      return user?.businessId.trim() ?? '';
-    } catch (_) {
-      return '';
-    }
+      final fromUser = user?.businessId.trim() ?? '';
+      if (fromUser.isNotEmpty) return fromUser;
+    } catch (_) {}
+    return PosService.instance.terminal?.businessId.trim() ?? '';
+  }
+
+  Future<int?> _resolveLocationId() async {
+    try {
+      final locId = await AuthService.instance.getLocationId();
+      if (locId != null && locId > 0) return locId;
+    } catch (_) {}
+    final termLoc = PosService.instance.terminal?.locationId;
+    return (termLoc != null && termLoc > 0) ? termLoc : null;
+  }
+
+  Uri _buildUri(
+    String path, {
+    required String businessId,
+    int? locationId,
+    Map<String, String> extraQuery = const {},
+  }) {
+    final params = <String, String>{
+      ...extraQuery,
+      if (businessId.isNotEmpty) 'business_id': businessId,
+      if (locationId != null && locationId > 0) 'location_id': '$locationId',
+    };
+    return Uri.parse('${AppConstants.baseUrl}$path').replace(
+      queryParameters: params.isEmpty ? null : params,
+    );
   }
 
   Future<Map<String, dynamic>> getFloors({bool forceApi = false}) async {
+    final locId = await _resolveLocationId();
     if (!forceApi) {
       final state = FloorPlanState.instance;
       if (state.isReady && state.floors.isNotEmpty) {
@@ -39,7 +65,10 @@ class FloorTableService {
       }
       final bId = await _resolveBusinessId();
       if (bId.isNotEmpty) {
-        final cached = await FloorTableRepository.instance.loadCached(bId);
+        final cached = await FloorTableRepository.instance.loadCached(
+          bId,
+          locationId: locId,
+        );
         if (cached.floors.isNotEmpty) {
           return {'success': true, 'floors': cached.floors};
         }
@@ -48,12 +77,19 @@ class FloorTableService {
 
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty
-          ? '?business_id=${Uri.encodeComponent(businessId)}'
-          : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors$q');
+      final uri = _buildUri(
+        '/api/floors',
+        businessId: businessId,
+        locationId: locId,
+      );
       final response = await client
-          .get(uri, headers: await AuthService.instance.getAuthHeaders())
+          .get(
+            uri,
+            headers: await AuthService.instance.getAuthHeaders(
+              businessId: businessId.isNotEmpty ? businessId : null,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
       final body = ApiErrorHelper.fromHttpResponse(response);
 
@@ -72,8 +108,10 @@ class FloorTableService {
     } catch (e) {
       final businessId = await _resolveBusinessId();
       if (businessId.isNotEmpty) {
-        final cached =
-            await FloorTableRepository.instance.loadCached(businessId);
+        final cached = await FloorTableRepository.instance.loadCached(
+          businessId,
+          locationId: locId,
+        );
         if (cached.floors.isNotEmpty) {
           return {'success': true, 'floors': cached.floors};
         }
@@ -89,6 +127,7 @@ class FloorTableService {
     int? floorId,
     bool forceApi = false,
   }) async {
+    final locId = await _resolveLocationId();
     if (!forceApi) {
       final state = FloorPlanState.instance;
       if (state.isReady && state.tables.isNotEmpty) {
@@ -100,7 +139,10 @@ class FloorTableService {
       }
       final bId = await _resolveBusinessId();
       if (bId.isNotEmpty) {
-        final cached = await FloorTableRepository.instance.loadCached(bId);
+        final cached = await FloorTableRepository.instance.loadCached(
+          bId,
+          locationId: locId,
+        );
         if (cached.tables.isNotEmpty) {
           return {
             'success': true,
@@ -114,15 +156,22 @@ class FloorTableService {
 
     try {
       final businessId = await _resolveBusinessId();
-      final params = <String>[];
-      if (floorId != null) params.add('floor_id=$floorId');
-      if (businessId.isNotEmpty) {
-        params.add('business_id=${Uri.encodeComponent(businessId)}');
-      }
-      final q = params.isNotEmpty ? '?${params.join('&')}' : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables$q');
+      final uri = _buildUri(
+        '/api/tables',
+        businessId: businessId,
+        locationId: locId,
+        extraQuery: {
+          if (floorId != null) 'floor_id': '$floorId',
+        },
+      );
       final response = await client
-          .get(uri, headers: await AuthService.instance.getAuthHeaders())
+          .get(
+            uri,
+            headers: await AuthService.instance.getAuthHeaders(
+              businessId: businessId.isNotEmpty ? businessId : null,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 15));
       final body = ApiErrorHelper.fromHttpResponse(response);
 
@@ -141,8 +190,10 @@ class FloorTableService {
     } catch (e) {
       final businessId = await _resolveBusinessId();
       if (businessId.isNotEmpty) {
-        final cached =
-            await FloorTableRepository.instance.loadCached(businessId);
+        final cached = await FloorTableRepository.instance.loadCached(
+          businessId,
+          locationId: locId,
+        );
         if (cached.tables.isNotEmpty) {
           return {
             'success': true,
@@ -159,16 +210,31 @@ class FloorTableService {
     }
   }
 
-  /// Lightweight app-launch API (`GET /api/floors/statuses?business_id=...`).
-  Future<Map<String, dynamic>> getFloorTableStatuses() async {
+  /// Lightweight app-launch API (`GET /api/floors/statuses?business_id=...&location_id=...`).
+  Future<Map<String, dynamic>> getFloorTableStatuses({
+    String? businessIdOverride,
+    int? locationIdOverride,
+  }) async {
     try {
-      final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty
-          ? '?business_id=${Uri.encodeComponent(businessId)}'
-          : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/floors/statuses$q');
+      final businessId = (businessIdOverride != null && businessIdOverride.trim().isNotEmpty)
+          ? businessIdOverride.trim()
+          : await _resolveBusinessId();
+      final locId = (locationIdOverride != null && locationIdOverride > 0)
+          ? locationIdOverride
+          : await _resolveLocationId();
+      final uri = _buildUri(
+        '/api/floors/statuses',
+        businessId: businessId,
+        locationId: locId,
+      );
       final response = await client
-          .get(uri, headers: await AuthService.instance.getAuthHeaders())
+          .get(
+            uri,
+            headers: await AuthService.instance.getAuthHeaders(
+              businessId: businessId.isNotEmpty ? businessId : null,
+              locationId: locId,
+            ),
+          )
           .timeout(const Duration(seconds: 10));
       final body = ApiErrorHelper.fromHttpResponse(response);
 
@@ -222,17 +288,24 @@ class FloorTableService {
   ) async {
     try {
       final businessId = await _resolveBusinessId();
-      final q = businessId.isNotEmpty
-          ? '?business_id=${Uri.encodeComponent(businessId)}'
-          : '';
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/tables/$id/status$q');
+      final locId = await _resolveLocationId();
+      final uri = _buildUri(
+        '/api/tables/$id/status',
+        businessId: businessId,
+        locationId: locId,
+      );
       final response = await client
           .put(
             uri,
-            headers: await AuthService.instance.getAuthHeaders(isJson: true),
+            headers: await AuthService.instance.getAuthHeaders(
+              isJson: true,
+              businessId: businessId.isNotEmpty ? businessId : null,
+              locationId: locId,
+            ),
             body: jsonEncode({
               'status': status,
               if (businessId.isNotEmpty) 'business_id': businessId,
+              if (locId != null && locId > 0) 'location_id': locId,
             }),
           )
           .timeout(const Duration(seconds: 15));
