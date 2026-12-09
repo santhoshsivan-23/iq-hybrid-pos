@@ -205,7 +205,7 @@ async function validateActiveBusiness(businessId) {
 
   if (!rows || rows.length === 0) {
     [rows] = await db.execute(
-      `SELECT business_id, status
+      `SELECT business_id, 'Active' AS status
        FROM users
        WHERE business_id = ?
        ORDER BY (CASE WHEN role = 'Admin' THEN 0 ELSE 1 END), id ASC
@@ -394,7 +394,7 @@ function init(httpServer) {
       // If the user record exists in DB, verify active status and business ownership.
       if (payload.id !== undefined && payload.id !== null) {
         const [userRows] = await db.execute(
-          'SELECT id, business_id, status FROM users WHERE id = ? LIMIT 1',
+          'SELECT id, business_id, role FROM users WHERE id = ? LIMIT 1',
           [payload.id]
         );
         if (userRows && userRows.length > 0) {
@@ -404,11 +404,17 @@ function init(httpServer) {
               new Error('User does not belong to the token business_id.')
             );
           }
-          if (
-            userRows[0].status &&
-            String(userRows[0].status).trim().toLowerCase() === 'inactive'
-          ) {
-            return next(new Error('User account is inactive.'));
+          if (userRows[0].role === 'Staff') {
+            const [ulRows] = await db.execute(
+              'SELECT status FROM user_locations WHERE user_id = ?',
+              [payload.id]
+            );
+            if (
+              ulRows.length > 0 &&
+              ulRows.every((r) => String(r.status || 'Active').trim().toLowerCase() === 'inactive')
+            ) {
+              return next(new Error('User account is inactive.'));
+            }
           }
         }
       }

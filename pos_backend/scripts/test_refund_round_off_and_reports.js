@@ -378,24 +378,37 @@ async function runEndToEndDbAndControllers() {
   const shiftId = shiftRes.insertId;
 
   // Categories & products: Prod A (89.29) + Prod B (97.27) = 186.56
+  const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+  const defLoc = await getDefaultLocationForBusiness(BIZ, db);
   const [catRes] = await db.execute(
-    `INSERT INTO categories (business_id, name, status) VALUES (?, '__R97_CAT', 'Active')`,
+    `INSERT INTO categories (business_id, name) VALUES (?, '__R97_CAT')`,
     [BIZ]
   );
+  await db.execute(
+    `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order) VALUES (?, ?, ?, 'Active', 0)`,
+    [BIZ, catRes.insertId, defLoc.id]
+  );
   const [prodA] = await db.execute(
-    `INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status)
-     VALUES (?, '__R97_ItemA', ?, 89.29, 500, 'Active', 'in_stock')`,
+    `INSERT INTO products (business_id, name, category_id)
+     VALUES (?, '__R97_ItemA', ?)`,
     [BIZ, catRes.insertId]
   );
   const [prodB] = await db.execute(
-    `INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status)
-     VALUES (?, '__R97_ItemB', ?, 97.27, 500, 'Active', 'in_stock')`,
+    `INSERT INTO products (business_id, name, category_id)
+     VALUES (?, '__R97_ItemB', ?)`,
     [BIZ, catRes.insertId]
   );
   const [prodC] = await db.execute(
-    `INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status)
-     VALUES (?, '__R97_ItemC', ?, 41.13, 500, 'Active', 'in_stock')`,
+    `INSERT INTO products (business_id, name, category_id)
+     VALUES (?, '__R97_ItemC', ?)`,
     [BIZ, catRes.insertId]
+  );
+  await db.execute(
+    `INSERT INTO product_locations (business_id, product_id, location_id, price, stock, status, stock_status)
+     VALUES (?, ?, ?, 89.29, 500, 'Active', 'in_stock'),
+            (?, ?, ?, 97.27, 500, 'Active', 'in_stock'),
+            (?, ?, ?, 41.13, 500, 'Active', 'in_stock')`,
+    [BIZ, prodA.insertId, defLoc.id, BIZ, prodB.insertId, defLoc.id, BIZ, prodC.insertId, defLoc.id]
   );
 
   // Coupon: Discount Rs 25.00 fixed

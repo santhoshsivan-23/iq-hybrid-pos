@@ -3,6 +3,7 @@ const {
   resolveWriteLocationIds,
   validateLocationIdsForBusiness,
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   hydrateLocationsMap,
   hydrateLocationOverridesMap,
   syncEntityLocations,
@@ -112,21 +113,23 @@ async function getPrinterGroups(req, res) {
       ? buildJunctionLocationFilterSql('printer_group_locations', 'printer_group_id', 'pg', req)
       : { clause: '1 = 1', params: [] };
 
-    const joinSql = singleLoc
-      ? ' LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?'
-      : '';
-    const selectFields = singleLoc
-      ? `pg.id, pg.business_id, pg.name, pg.description, pg.created_at,
+    const ovJoin = singleLoc
+      ? {
+          joinSql: ' LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('printer_group_locations', 'printer_group_id', 'pg', 'pgl_ov', req);
+    const selectFields = `pg.id, pg.business_id, pg.name, pg.description, pg.created_at,
          GREATEST(pg.updated_at, COALESCE(pgl_ov.updated_at, pg.updated_at)) AS updated_at,
-         COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
-         COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
-         COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids`
-      : 'pg.*';
-    const queryParams = singleLoc ? [readLocId, businessId, ...locFilter.params] : [businessId, ...locFilter.params];
+         COALESCE(pgl_ov.assignment_type, 'Category') AS assignment_type,
+         pgl_ov.category_ids AS category_ids,
+         pgl_ov.product_ids AS product_ids`;
+    const queryParams = [...ovJoin.params, businessId, ...locFilter.params];
 
     let [rows] = await db.execute(
       `SELECT ${selectFields}
-         FROM printer_groups pg${joinSql}
+         FROM printer_groups pg
+         ${ovJoin.joinSql}
         WHERE pg.business_id = ?
           AND ${locFilter.clause}
         ORDER BY pg.id DESC`,
@@ -237,18 +240,22 @@ async function getPrinterGroupById(req, res) {
 
     const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     let row = access.row;
-    if (readLocId) {
-      const [ovRows] = await db.execute(
-        `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
-                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
-                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
-           FROM printer_groups pg
-           LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
-          WHERE pg.id = ?`,
-        [readLocId, id]
-      );
-      if (ovRows.length > 0) row = { ...row, ...ovRows[0] };
-    }
+    const ovJoin = readLocId
+      ? {
+          joinSql: 'LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('printer_group_locations', 'printer_group_id', 'pg', 'pgl_ov', req);
+    const [ovRows] = await db.execute(
+      `SELECT COALESCE(pgl_ov.assignment_type, 'Category') AS assignment_type,
+              pgl_ov.category_ids AS category_ids,
+              pgl_ov.product_ids AS product_ids
+         FROM printer_groups pg
+         ${ovJoin.joinSql}
+        WHERE pg.id = ?`,
+      [...ovJoin.params, id]
+    );
+    if (ovRows.length > 0) row = { ...row, ...ovRows[0] };
     const [locMap, ovMap] = await Promise.all([
       hydrateLocationsMap('printer_group_locations', 'printer_group_id', [row.id], db),
       hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', [row.id], PRINTER_GROUP_OVERRIDE_COLS, db),
@@ -328,14 +335,11 @@ async function addPrinterGroup(req, res) {
     const cleanProductIds = type === 'Product' ? parseIdArray(product_ids) : [];
 
     const [result] = await db.execute(
-      `INSERT INTO printer_groups (business_id, name, assignment_type, category_ids, product_ids, description)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO printer_groups (business_id, name, description)
+       VALUES (?, ?, ?)`,
       [
         businessId,
         trimmedName,
-        type,
-        JSON.stringify(cleanCategoryIds),
-        JSON.stringify(cleanProductIds),
         description ? String(description).trim() : null,
       ]
     );
@@ -379,7 +383,7 @@ async function addPrinterGroup(req, res) {
         locations: locs,
         location_overrides: overrides,
         name: newRows[0].name,
-        assignment_type: newRows[0].assignment_type,
+        assignment_type: type,
         category_ids: cleanCategoryIds,
         product_ids: cleanProductIds,
         description: newRows[0].description,
@@ -427,19 +431,24 @@ function buildPrinterGroupOverrideValues(input = {}, baseRow = {}) {
  * Formats an updated/created printer group response hydrated with locations & overrides.
  */
 async function buildFormattedPrinterGroup(groupId, businessId, readLocId = null) {
+  const ovJoin = readLocId
+    ? {
+        joinSql: 'LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?',
+        params: [readLocId],
+      }
+    : buildDefaultOverrideJoinSql('printer_group_locations', 'printer_group_id', 'pg', 'pgl_ov', {});
   const [[pgRows], locMap, ovMap] = await Promise.all([
-    readLocId
-      ? db.execute(
-        `SELECT pg.id, pg.business_id, pg.name, pg.description, pg.created_at, pg.updated_at,
-                COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
-                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
-                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
-           FROM printer_groups pg
-           LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
-          WHERE pg.id = ? AND pg.business_id = ?`,
-        [readLocId, groupId, businessId]
-      )
-      : db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [groupId, businessId]),
+    db.execute(
+      `SELECT pg.id, pg.business_id, pg.name, pg.description, pg.created_at,
+              GREATEST(pg.updated_at, COALESCE(pgl_ov.updated_at, pg.updated_at)) AS updated_at,
+              COALESCE(pgl_ov.assignment_type, 'Category') AS assignment_type,
+              pgl_ov.category_ids AS category_ids,
+              pgl_ov.product_ids AS product_ids
+         FROM printer_groups pg
+         ${ovJoin.joinSql}
+        WHERE pg.id = ? AND pg.business_id = ?`,
+      [...ovJoin.params, groupId, businessId]
+    ),
     hydrateLocationsMap('printer_group_locations', 'printer_group_id', [groupId], db),
     hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', [groupId], PRINTER_GROUP_OVERRIDE_COLS, db),
   ]);
@@ -524,13 +533,13 @@ async function updatePrinterGroup(req, res) {
 
     // Mode A: Assign additional location(s)
     if (editScopeRaw === 'assign_locations') {
-      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || oldLocIds[0] || null;
       let baseRow = existingRow;
       if (sourceLocId) {
         const [srcRows] = await db.execute(
-          `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
-                  COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
-                  COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+          `SELECT COALESCE(pgl_ov.assignment_type, 'Category') AS assignment_type,
+                  pgl_ov.category_ids AS category_ids,
+                  pgl_ov.product_ids AS product_ids
              FROM printer_groups pg
              LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
             WHERE pg.id = ?`,
@@ -582,9 +591,9 @@ async function updatePrinterGroup(req, res) {
         return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
       }
       const [prevRows] = await db.execute(
-        `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
-                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
-                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+        `SELECT COALESCE(pgl_ov.assignment_type, 'Category') AS assignment_type,
+                pgl_ov.category_ids AS category_ids,
+                pgl_ov.product_ids AS product_ids
            FROM printer_groups pg
            LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
           WHERE pg.id = ?`,
@@ -647,17 +656,15 @@ async function updatePrinterGroup(req, res) {
     }
 
     const trimmedName = String(name).trim();
-    const ov = buildPrinterGroupOverrideValues({ assignment_type, category_ids, product_ids }, existingRow);
+    const baseGroup = (await buildFormattedPrinterGroup(id, businessId, oldLocIds[0] || null)) || existingRow;
+    const ov = buildPrinterGroupOverrideValues({ assignment_type, category_ids, product_ids }, baseGroup);
 
     await db.execute(
       `UPDATE printer_groups
-       SET name = ?, assignment_type = ?, category_ids = ?, product_ids = ?, description = ?
+       SET name = ?, description = ?
        WHERE id = ? AND business_id = ?`,
       [
         trimmedName,
-        ov.type,
-        ov.values.category_ids,
-        ov.values.product_ids,
         description !== undefined ? (description ? String(description).trim() : null) : existingRow.description,
         id,
         businessId,

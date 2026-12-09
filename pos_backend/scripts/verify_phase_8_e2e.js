@@ -71,8 +71,8 @@ async function runPhase8Checks() {
   );
 
   assert(
-    controllerJs.includes("UPDATE smart_order_images SET is_active = 0 WHERE image_type = 'landing'") ||
-    controllerJs.includes("UPDATE smart_order_images SET is_active = FALSE WHERE image_type = 'landing'"),
+    controllerJs.includes('deactivateCompetingSingleActiveImages') &&
+    controllerJs.includes('SET soil.is_active = 0'),
     'Controller strictly enforces single-active exclusivity for landing images and logos'
   );
 

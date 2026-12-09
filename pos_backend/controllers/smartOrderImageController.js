@@ -23,9 +23,30 @@ const {
   getEntityLocationIds,
   parseLocationIds,
   getDefaultLocationForBusiness,
+  buildDefaultOverrideJoinSql,
 } = require('../utils/locationValidator');
 
 const IMAGE_OVERRIDE_COLS = ['title', 'is_active', 'display_order'];
+
+async function fetchImageRowsWithOverrides(id, locId = null, req = {}) {
+  const ovJoin = locId
+    ? {
+        joinSql: 'LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?',
+        params: [locId],
+      }
+    : buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil_ov', req);
+  return db.query(
+    `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
+            COALESCE(soil_ov.title, '') AS title,
+            COALESCE(soil_ov.is_active, 1) AS is_active,
+            COALESCE(soil_ov.display_order, 0) AS display_order,
+            soi.created_at, soi.updated_at
+       FROM smart_order_images soi
+       ${ovJoin.joinSql}
+      WHERE soi.id = ?`,
+    [...ovJoin.params, id]
+  );
+}
 
 async function resolveImageReadLocationId(req, businessId) {
   if (req?.locationScope === 'single' && req.locationId) return Number(req.locationId);
@@ -193,12 +214,18 @@ async function deactivateCompetingSingleActiveImages(imageType, businessId, excl
   if (cleanLocIds.length === 0) {
     if (businessId) {
       await db.query(
-        'UPDATE smart_order_images SET is_active = 0 WHERE image_type = ? AND business_id = ? AND id <> ?',
+        `UPDATE smart_order_image_locations soil
+         INNER JOIN smart_order_images soi ON soi.id = soil.image_id
+            SET soil.is_active = 0
+          WHERE soi.image_type = ? AND soi.business_id = ? AND soil.image_id <> ?`,
         [imageType, businessId, excludeImageId || 0]
       );
     } else {
       await db.query(
-        'UPDATE smart_order_images SET is_active = 0 WHERE image_type = ? AND id <> ?',
+        `UPDATE smart_order_image_locations soil
+         INNER JOIN smart_order_images soi ON soi.id = soil.image_id
+            SET soil.is_active = 0
+          WHERE soi.image_type = ? AND soil.image_id <> ?`,
         [imageType, excludeImageId || 0]
       );
     }
@@ -282,18 +309,20 @@ async function getDisplayAssets(req, res) {
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
     const locId = await resolveImageReadLocationId(req, bizId);
+    const defImgJoin = !locId
+      ? buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil', {})
+      : null;
     const imgJoinSql = locId
       ? ' INNER JOIN smart_order_image_locations soil ON soil.image_id = soi.id AND soil.location_id = ?'
-      : '';
-    const effSelect = locId
-      ? `soi.id, soi.business_id, soi.image_type, soi.image_url,
-         COALESCE(soil.title, soi.title) AS title,
-         COALESCE(soil.is_active, soi.is_active) AS is_active,
-         COALESCE(soil.display_order, soi.display_order) AS display_order,
-         soi.created_at, soi.updated_at`
-      : 'soi.*';
-    const activeCond = locId ? 'COALESCE(soil.is_active, soi.is_active) = 1' : 'soi.is_active = 1';
-    const orderDisplayExpr = locId ? 'COALESCE(soil.display_order, soi.display_order)' : 'soi.display_order';
+      : ` ${defImgJoin.joinSql}`;
+    const effSelect = `soi.id, soi.business_id, soi.image_type, soi.image_url,
+         COALESCE(soil.title, '') AS title,
+         COALESCE(soil.is_active, 1) AS is_active,
+         COALESCE(soil.display_order, 0) AS display_order,
+         soi.created_at, soi.updated_at`;
+    const activeCond = 'COALESCE(soil.is_active, 1) = 1';
+    const orderDisplayExpr = 'COALESCE(soil.display_order, 0)';
+    const baseImgParams = locId ? [locId] : [...defImgJoin.params];
 
     // 1. Fetch active Landing Image (scoped to business & location if specified)
     const landingSql = bizId
@@ -304,8 +333,8 @@ async function getDisplayAssets(req, res) {
          WHERE soi.image_type = 'landing' AND ${activeCond}
          ORDER BY soi.id DESC LIMIT 1`;
     const landingParams = bizId
-      ? [...(locId ? [locId, bizId, bizId] : [bizId, bizId])]
-      : (locId ? [locId] : []);
+      ? [...baseImgParams, bizId, bizId]
+      : [...baseImgParams];
     const [landingRows] = await db.query(landingSql, landingParams);
 
     // 2. Fetch active Logo (scoped to business & location if specified)
@@ -317,8 +346,8 @@ async function getDisplayAssets(req, res) {
          WHERE soi.image_type = 'logo' AND ${activeCond}
          ORDER BY soi.id DESC LIMIT 1`;
     const logoParams = bizId
-      ? [...(locId ? [locId, bizId, bizId] : [bizId, bizId])]
-      : (locId ? [locId] : []);
+      ? [...baseImgParams, bizId, bizId]
+      : [...baseImgParams];
     const [logoRows] = await db.query(logoSql, logoParams);
 
     // 3. Fetch active Banner Images (scoped to business & location if specified)
@@ -330,8 +359,8 @@ async function getDisplayAssets(req, res) {
          WHERE soi.image_type = 'banner' AND ${activeCond}
          ORDER BY ${orderDisplayExpr} ASC, soi.id DESC`;
     const bannerParams = bizId
-      ? [...(locId ? [locId, bizId, bizId] : [bizId, bizId])]
-      : (locId ? [locId] : []);
+      ? [...baseImgParams, bizId, bizId]
+      : [...baseImgParams];
     const [bannerRows] = await db.query(bannerSql, bannerParams);
 
     const allAssetIds = [
@@ -397,21 +426,22 @@ async function getAllImages(req, res) {
     const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const singleLoc = Boolean(readLocId);
     const locFilter = buildJunctionLocationFilterSql('smart_order_image_locations', 'image_id', 'soi', req);
+    const defImgJoin = !singleLoc
+      ? buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil_ov', {})
+      : null;
 
     const joinSql = singleLoc
       ? ' LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?'
-      : '';
-    const selectFields = singleLoc
-      ? `soi.id, soi.business_id, soi.image_type, soi.image_url,
-         COALESCE(soil_ov.title, soi.title) AS title,
-         COALESCE(soil_ov.is_active, soi.is_active) AS is_active,
-         COALESCE(soil_ov.display_order, soi.display_order) AS display_order,
+      : ` ${defImgJoin.joinSql}`;
+    const selectFields = `soi.id, soi.business_id, soi.image_type, soi.image_url,
+         COALESCE(soil_ov.title, '') AS title,
+         COALESCE(soil_ov.is_active, 1) AS is_active,
+         COALESCE(soil_ov.display_order, 0) AS display_order,
          soi.created_at,
-         GREATEST(soi.updated_at, COALESCE(soil_ov.updated_at, soi.updated_at)) AS updated_at`
-      : 'soi.*';
+         GREATEST(soi.updated_at, COALESCE(soil_ov.updated_at, soi.updated_at)) AS updated_at`;
 
     let sql = `SELECT ${selectFields} FROM smart_order_images soi${joinSql} WHERE ${locFilter.clause}`;
-    const params = singleLoc ? [readLocId, ...locFilter.params] : [...locFilter.params];
+    const params = singleLoc ? [readLocId, ...locFilter.params] : [...defImgJoin.params, ...locFilter.params];
 
     if (bizId) {
       sql += ' AND (soi.business_id = ? OR soi.business_id IS NULL)';
@@ -423,9 +453,7 @@ async function getAllImages(req, res) {
       params.push(requestedType);
     }
 
-    sql += singleLoc
-      ? ' ORDER BY soi.image_type ASC, COALESCE(soil_ov.display_order, soi.display_order) ASC, soi.id DESC'
-      : ' ORDER BY soi.image_type ASC, soi.display_order ASC, soi.id DESC';
+    sql += ' ORDER BY soi.image_type ASC, COALESCE(soil_ov.display_order, 0) ASC, soi.id DESC';
 
     const [rows] = await db.query(sql, params);
     const rowIds = rows.map((r) => r.id);
@@ -506,11 +534,10 @@ async function uploadImage(req, res) {
     }
     const writeLocationIds = locCheck.locationIds;
 
-    // Insert new image as active (is_active = 1) with business_id
     const [result] = await db.query(
-      `INSERT INTO smart_order_images(business_id, image_type, image_url, title, is_active, display_order)
-  VALUES(?, ?, ?, ?, 1, ?)`,
-      [bizId, normType, relativeUrl, title, displayOrder]
+      `INSERT INTO smart_order_images(business_id, image_type, image_url)
+  VALUES(?, ?, ?)`,
+      [bizId, normType, relativeUrl]
     );
     const initOvValues = { title, is_active: 1, display_order: displayOrder };
     await upsertEntityLocationOverrides(
@@ -528,7 +555,7 @@ async function uploadImage(req, res) {
     }
 
     const [[newRows], locMap, ovMap] = await Promise.all([
-      db.query('SELECT * FROM smart_order_images WHERE id = ?', [result.insertId]),
+      fetchImageRowsWithOverrides(result.insertId, writeLocationIds[0] || null, req),
       hydrateLocationsMap('smart_order_image_locations', 'image_id', [result.insertId], db),
       hydrateLocationOverridesMap('smart_order_image_locations', 'image_id', [result.insertId], IMAGE_OVERRIDE_COLS, db),
     ]);
@@ -568,9 +595,18 @@ async function toggleImageStatus(req, res) {
 
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
+    const baseImgJoin = buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil_ov', req);
     const [rows] = await db.query(
-      'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
-      [id]
+      `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
+              COALESCE(soil_ov.title, '') AS title,
+              COALESCE(soil_ov.is_active, 1) AS is_active,
+              COALESCE(soil_ov.display_order, 0) AS display_order,
+              soi.created_at, soi.updated_at
+         FROM smart_order_images soi
+         ${baseImgJoin.joinSql}
+        WHERE soi.id = ?
+        LIMIT 1`,
+      [...baseImgJoin.params, id]
     );
 
     if (rows.length === 0) {
@@ -588,13 +624,23 @@ async function toggleImageStatus(req, res) {
       });
     }
     const targetLocId = resolveTargetLocationIdFromReq(req);
-    let currentEffActive = Boolean(current.is_active);
+    let currentEffActive = true;
     if (targetLocId) {
       const [locRows] = await db.query(
-        'SELECT COALESCE(is_active, ?) AS eff_active FROM smart_order_image_locations WHERE image_id = ? AND location_id = ? LIMIT 1',
-        [current.is_active ? 1 : 0, id, targetLocId]
+        'SELECT is_active AS eff_active FROM smart_order_image_locations WHERE image_id = ? AND location_id = ? LIMIT 1',
+        [id, targetLocId]
       );
-      if (locRows.length > 0) currentEffActive = Boolean(locRows[0].eff_active);
+      if (locRows.length > 0 && locRows[0].eff_active !== null && locRows[0].eff_active !== undefined) {
+        currentEffActive = Boolean(locRows[0].eff_active);
+      }
+    } else {
+      const [anyRows] = await db.query(
+        'SELECT MAX(is_active) AS eff_active FROM smart_order_image_locations WHERE image_id = ?',
+        [id]
+      );
+      if (anyRows.length > 0 && anyRows[0].eff_active !== null && anyRows[0].eff_active !== undefined) {
+        currentEffActive = Boolean(anyRows[0].eff_active);
+      }
     }
 
     let newStatus;
@@ -624,29 +670,13 @@ async function toggleImageStatus(req, res) {
         await deactivateCompetingSingleActiveImages(current.image_type, effBizId, id, curLocIds);
       }
       await db.query(
-        'UPDATE smart_order_images SET is_active = ? WHERE id = ?',
-        [newStatus ? 1 : 0, id]
-      );
-      await db.query(
         'UPDATE smart_order_image_locations SET is_active = ? WHERE image_id = ?',
         [newStatus ? 1 : 0, id]
       );
     }
 
     const [[updatedRows], locMap, ovMap] = await Promise.all([
-      targetLocId
-        ? db.query(
-          `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
-                  COALESCE(soil_ov.title, soi.title) AS title,
-                  COALESCE(soil_ov.is_active, soi.is_active) AS is_active,
-                  COALESCE(soil_ov.display_order, soi.display_order) AS display_order,
-                  soi.created_at, soi.updated_at
-             FROM smart_order_images soi
-             LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?
-            WHERE soi.id = ?`,
-          [targetLocId, id]
-        )
-        : db.query('SELECT * FROM smart_order_images WHERE id = ?', [id]),
+      fetchImageRowsWithOverrides(id, targetLocId, req),
       hydrateLocationsMap('smart_order_image_locations', 'image_id', [id], db),
       hydrateLocationOverridesMap('smart_order_image_locations', 'image_id', [id], IMAGE_OVERRIDE_COLS, db),
     ]);
@@ -681,9 +711,18 @@ async function updateImageDetails(req, res) {
 
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
+    const baseImgJoin = buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil_ov', req);
     const [rows] = await db.query(
-      'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
-      [id]
+      `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
+              COALESCE(soil_ov.title, '') AS title,
+              COALESCE(soil_ov.is_active, 1) AS is_active,
+              COALESCE(soil_ov.display_order, 0) AS display_order,
+              soi.created_at, soi.updated_at
+         FROM smart_order_images soi
+         ${baseImgJoin.joinSql}
+        WHERE soi.id = ?
+        LIMIT 1`,
+      [...baseImgJoin.params, id]
     );
 
     if (rows.length === 0) {
@@ -742,9 +781,9 @@ async function updateImageDetails(req, res) {
       let baseRow = current;
       if (sourceLocId) {
         const [srcRows] = await db.query(
-          `SELECT COALESCE(soil.title, soi.title) AS title,
-                  COALESCE(soil.is_active, soi.is_active) AS is_active,
-                  COALESCE(soil.display_order, soi.display_order) AS display_order
+          `SELECT COALESCE(soil.title, '') AS title,
+                  COALESCE(soil.is_active, 1) AS is_active,
+                  COALESCE(soil.display_order, 0) AS display_order
              FROM smart_order_images soi
              LEFT JOIN smart_order_image_locations soil ON soil.image_id = soi.id AND soil.location_id = ?
             WHERE soi.id = ?`,
@@ -780,19 +819,7 @@ async function updateImageDetails(req, res) {
 
       const previewLocId = sourceLocId || scopeRes.updatedLocationIds[0] || null;
       const [[updatedRows], locMap, ovMap] = await Promise.all([
-        previewLocId
-          ? db.query(
-            `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
-                    COALESCE(soil_ov.title, soi.title) AS title,
-                    COALESCE(soil_ov.is_active, soi.is_active) AS is_active,
-                    COALESCE(soil_ov.display_order, soi.display_order) AS display_order,
-                    soi.created_at, soi.updated_at
-               FROM smart_order_images soi
-               LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?
-              WHERE soi.id = ?`,
-            [previewLocId, id]
-          )
-          : db.query('SELECT * FROM smart_order_images WHERE id = ?', [id]),
+        fetchImageRowsWithOverrides(id, previewLocId, req),
         hydrateLocationsMap('smart_order_image_locations', 'image_id', [id], db),
         hydrateLocationOverridesMap('smart_order_image_locations', 'image_id', [id], IMAGE_OVERRIDE_COLS, db),
       ]);
@@ -821,9 +848,9 @@ async function updateImageDetails(req, res) {
         return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
       }
       const [prevRows] = await db.query(
-        `SELECT COALESCE(soil_ov.title, soi.title) AS title,
-                COALESCE(soil_ov.is_active, soi.is_active) AS is_active,
-                COALESCE(soil_ov.display_order, soi.display_order) AS display_order
+        `SELECT COALESCE(soil_ov.title, '') AS title,
+                COALESCE(soil_ov.is_active, 1) AS is_active,
+                COALESCE(soil_ov.display_order, 0) AS display_order
            FROM smart_order_images soi
            LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?
           WHERE soi.id = ?`,
@@ -862,9 +889,9 @@ async function updateImageDetails(req, res) {
       const [[updatedRows], locMap, ovMap] = await Promise.all([
         db.query(
           `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
-                  COALESCE(soil_ov.title, soi.title) AS title,
-                  COALESCE(soil_ov.is_active, soi.is_active) AS is_active,
-                  COALESCE(soil_ov.display_order, soi.display_order) AS display_order,
+                  COALESCE(soil_ov.title, '') AS title,
+                  COALESCE(soil_ov.is_active, 1) AS is_active,
+                  COALESCE(soil_ov.display_order, 0) AS display_order,
                   soi.created_at, soi.updated_at
              FROM smart_order_images soi
              LEFT JOIN smart_order_image_locations soil_ov ON soil_ov.image_id = soi.id AND soil_ov.location_id = ?
@@ -901,16 +928,15 @@ async function updateImageDetails(req, res) {
         : current.display_order;
     const isActiveVal = req.body.is_active !== undefined ? (Boolean(req.body.is_active) ? 1 : 0) : (Boolean(current.is_active) ? 1 : 0);
 
-    await db.query(
-      'UPDATE smart_order_images SET title = ?, display_order = ?, is_active = ? WHERE id = ?',
-      [title, displayOrder, isActiveVal, id]
-    );
     const effectiveLocs = nextLocationIds || oldLocIds;
     if (nextLocationIds) {
       await syncEntityLocations(db, 'smart_order_image_locations', 'image_id', effBizId, id, nextLocationIds);
     }
     const addedLocs = effectiveLocs.filter((lid) => !oldLocIds.includes(lid));
-    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocs.length === 1 ? effectiveLocs : addedLocs;
+    const hasFieldChange = req.body.title !== undefined || req.body.display_order !== undefined || req.body.is_active !== undefined;
+    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocs.length === 1
+      ? effectiveLocs
+      : (addedLocs.length > 0 ? addedLocs : (hasFieldChange ? effectiveLocs : []));
     if (locsToWriteOv.length > 0) {
       await upsertEntityLocationOverrides(
         db,
@@ -924,7 +950,7 @@ async function updateImageDetails(req, res) {
     }
 
     const [[updatedRows], locMap, ovMap] = await Promise.all([
-      db.query('SELECT * FROM smart_order_images WHERE id = ?', [id]),
+      fetchImageRowsWithOverrides(id, null, req),
       hydrateLocationsMap('smart_order_image_locations', 'image_id', [id], db),
       hydrateLocationOverridesMap('smart_order_image_locations', 'image_id', [id], IMAGE_OVERRIDE_COLS, db),
     ]);
@@ -959,9 +985,18 @@ async function deleteImage(req, res) {
 
     const rawBiz = resolveBusinessIdFromReq(req);
     const bizId = rawBiz ? String(rawBiz).trim() : null;
+    const baseImgJoin = buildDefaultOverrideJoinSql('smart_order_image_locations', 'image_id', 'soi', 'soil_ov', req);
     const [rows] = await db.query(
-      'SELECT * FROM smart_order_images WHERE id = ? LIMIT 1',
-      [id]
+      `SELECT soi.id, soi.business_id, soi.image_type, soi.image_url,
+              COALESCE(soil_ov.title, '') AS title,
+              COALESCE(soil_ov.is_active, 1) AS is_active,
+              COALESCE(soil_ov.display_order, 0) AS display_order,
+              soi.created_at, soi.updated_at
+         FROM smart_order_images soi
+         ${baseImgJoin.joinSql}
+        WHERE soi.id = ?
+        LIMIT 1`,
+      [...baseImgJoin.params, id]
     );
 
     if (rows.length === 0) {

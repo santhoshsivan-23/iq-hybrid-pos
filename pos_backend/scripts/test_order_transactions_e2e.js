@@ -511,12 +511,19 @@ async function runTests() {
     // 8. Verify atomic rollback safety if transfer fails at coupon exhaustion step during completion
     {
       const todayStr = todayYmd();
+      const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+      const defLoc = await getDefaultLocationForBusiness(TEST_BIZ, db);
       const [coupIns] = await db.execute(
-        `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value, total_quantity, redeemed_quantity, start_date, end_date, start_time, end_time, status)
-         VALUES (?, 'Limited Promo', 'T88ONCE', 'Promo Code', 'fixed', 10.00, 1, 0, ?, ?, '00:00:00', '23:59:59', 'Active')`,
-        [TEST_BIZ, todayStr, todayStr]
+        `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type)
+         VALUES (?, 'Limited Promo', 'T88ONCE', 'Promo Code')`,
+        [TEST_BIZ]
       );
       const couponId = coupIns.insertId;
+      await db.execute(
+        `INSERT INTO coupon_locations (business_id, coupon_id, location_id, discount_type, discount_value, total_quantity, redeemed_quantity, start_date, end_date, start_time, end_time, status)
+         VALUES (?, ?, ?, 'fixed', 10.00, 1, 0, ?, ?, '00:00:00', '23:59:59', 'Active')`,
+        [TEST_BIZ, couponId, defLoc.id, todayStr, todayStr]
+      );
 
       const p3 = mockReqRes({
         body: {
@@ -535,7 +542,7 @@ async function runTests() {
       const rollbackTxId = p3.res.data.order_id;
 
       // Consume the coupon externally before completion triggers transfer
-      await db.execute('UPDATE coupons SET redeemed_quantity = 1 WHERE id = ?', [couponId]);
+      await db.execute('UPDATE coupon_locations SET redeemed_quantity = 1 WHERE coupon_id = ?', [couponId]);
 
       const compFail = mockReqRes({
         params: { id: String(rollbackTxId) },

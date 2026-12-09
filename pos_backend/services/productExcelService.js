@@ -8,6 +8,8 @@ const {
 const { emitToBusiness } = require('../socket');
 const {
   PRODUCT_OVERRIDE_COLS,
+  buildDefaultOverrideJoinSql,
+  buildEffectiveProductSelectSql,
   getDefaultLocationForBusiness,
   getAuthorizedLocationsForUser,
   parseLocationIds,
@@ -1025,7 +1027,7 @@ async function importValidatedExcelRows({
       await conn.beginTransaction();
 
       const placeholders = chunk
-        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .join(', ');
       const values = [];
       for (const item of chunk) {
@@ -1038,21 +1040,14 @@ async function importValidatedExcelRows({
           p.sku,
           p.barcode,
           p.brand,
-          p.price,
-          p.stock,
-          p.track_stock,
-          p.label_printer_enabled,
-          p.status,
-          p.stock_status,
           p.image_url,
-          p.serving_sequence,
           p.product_type
         );
       }
 
       const [insertRes] = await conn.execute(
         `INSERT INTO products
-          (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, serving_sequence, product_type)
+          (business_id, name, subtitle, category_id, sku, barcode, brand, image_url, product_type)
          VALUES ${placeholders}`,
         values
       );
@@ -1060,7 +1055,7 @@ async function importValidatedExcelRows({
       const firstId = Number(insertRes.insertId);
       const count = Number(insertRes.affectedRows) || chunk.length;
       const [fetchedChunk] = await conn.execute(
-        `SELECT id, name, track_stock, stock
+        `SELECT id, name
            FROM products
           WHERE business_id = ? AND id >= ?
           ORDER BY id ASC
@@ -1076,6 +1071,7 @@ async function importValidatedExcelRows({
           price: payload.price,
           stock: payload.stock,
           track_stock: payload.track_stock,
+          label_printer_enabled: payload.label_printer_enabled,
           stock_status: payload.stock_status,
           status: payload.status,
           serving_sequence: payload.serving_sequence,
@@ -1116,8 +1112,8 @@ async function importValidatedExcelRows({
         try {
           const [singleRes] = await conn.execute(
             `INSERT INTO products
-              (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, serving_sequence, product_type)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (business_id, name, subtitle, category_id, sku, barcode, brand, image_url, product_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               p.business_id,
               p.name,
@@ -1126,14 +1122,7 @@ async function importValidatedExcelRows({
               p.sku,
               p.barcode,
               p.brand,
-              p.price,
-              p.stock,
-              p.track_stock,
-              p.label_printer_enabled,
-              p.status,
-              p.stock_status,
               p.image_url,
-              p.serving_sequence,
               p.product_type,
             ]
           );
@@ -1142,6 +1131,7 @@ async function importValidatedExcelRows({
             price: p.price,
             stock: p.stock,
             track_stock: p.track_stock,
+            label_printer_enabled: p.label_printer_enabled,
             stock_status: p.stock_status,
             status: p.status,
             serving_sequence: p.serving_sequence,
@@ -1250,12 +1240,14 @@ async function importValidatedExcelRows({
 
       if (runtimeCreatedIds.length <= 25) {
         const placeholders = runtimeCreatedIds.map(() => '?').join(', ');
+        const ovJoin = buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {});
         const [newProds] = await db.execute(
-          `SELECT p.*, c.name AS category_name
+          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
              FROM products p
+             ${ovJoin.joinSql}
              LEFT JOIN categories c ON p.category_id = c.id
             WHERE p.id IN (${placeholders})`,
-          runtimeCreatedIds
+          [...ovJoin.params, ...runtimeCreatedIds]
         );
         for (const row of newProds) {
           emitToBusiness(effectiveBizId, 'product.created', {

@@ -96,12 +96,16 @@ async function run() {
     // Seed Businesses A & B (with Sales Commission module enabled)
     await ensureSchema.ensureMandatoryBusinessIdSchema().catch(() => {});
     await ensureSchema.ensureBusinessModulesSchema().catch(() => {});
+    await ensureSchema.ensureLocationSchema().catch(() => {});
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
     await db.execute(
       `INSERT INTO businesses (business_id, company_name, owner_name, email, status, module_sales_commission)
        VALUES (?, 'Commission Cafe A', 'Owner A', 'comm_a@example.com', 'Active', 1),
               (?, 'Commission Cafe B', 'Owner B', 'comm_b@example.com', 'Active', 1)`,
       [BIZ_A, BIZ_B]
     );
+    const defLocA = await getDefaultLocationForBusiness(BIZ_A, db);
+    const defLocB = await getDefaultLocationForBusiness(BIZ_B, db);
     await db.execute(
       `INSERT INTO settings (business_id, setting_key, setting_value)
        VALUES (?, 'tax_percentage', '0'), (?, 'round_off_enabled', 'false'),
@@ -109,10 +113,16 @@ async function run() {
       [BIZ_A, BIZ_A, BIZ_B, BIZ_B]
     );
     await db.execute(
-      `INSERT INTO users (id, business_id, company_name, username, email, password, role, status)
-       VALUES (99201, ?, 'Commission Cafe A', 'admin_c91', 'admin_c91@example.com', 'hash', 'Admin', 'Active'),
-              (99202, ?, 'Commission Cafe B', 'admin_c92', 'admin_c92@example.com', 'hash', 'Admin', 'Active')`,
+      `INSERT INTO users (id, business_id, company_name, username, email, password, role)
+       VALUES (99201, ?, 'Commission Cafe A', 'admin_c91', 'admin_c91@example.com', 'hash', 'Admin'),
+              (99202, ?, 'Commission Cafe B', 'admin_c92', 'admin_c92@example.com', 'hash', 'Admin')`,
       [BIZ_A, BIZ_B]
+    );
+    await db.execute(
+      `INSERT INTO user_locations (business_id, user_id, location_id, status, commission_mode)
+       VALUES (?, 99201, ?, 'Active', 'none'),
+              (?, 99202, ?, 'Active', 'none')`,
+      [BIZ_A, defLocA.id, BIZ_B, defLocB.id]
     );
 
     const [tResA] = await db.execute(
@@ -163,15 +173,25 @@ async function run() {
     assert.strictEqual(enableCfg.res.data.config.is_commission_enabled, true);
 
     // Seed Categories & Products for Priority Testing
-    const [cSpecial] = await db.execute(`INSERT INTO categories (business_id, name, status) VALUES (?, 'Specials', 'Active')`, [BIZ_A]);
-    const [cRegular] = await db.execute(`INSERT INTO categories (business_id, name, status) VALUES (?, 'Regular', 'Active')`, [BIZ_A]);
+    const [cSpecial] = await db.execute(`INSERT INTO categories (business_id, name) VALUES (?, 'Specials')`, [BIZ_A]);
+    const [cRegular] = await db.execute(`INSERT INTO categories (business_id, name) VALUES (?, 'Regular')`, [BIZ_A]);
     const catSpecialId = cSpecial.insertId;
     const catRegularId = cRegular.insertId;
+    await db.execute(
+      `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order)
+       VALUES (?, ?, ?, 'Active', 0), (?, ?, ?, 'Active', 0)`,
+      [BIZ_A, catSpecialId, defLocA.id, BIZ_A, catRegularId, defLocA.id]
+    );
 
     const insProd = async (name, price, catId) => {
       const [r] = await db.execute(
-        `INSERT INTO products (business_id, category_id, name, price, status, stock_status) VALUES (?, ?, ?, ?, 'Active', 'InStock')`,
-        [BIZ_A, catId, name, price]
+        `INSERT INTO products (business_id, category_id, name) VALUES (?, ?, ?)`,
+        [BIZ_A, catId, name]
+      );
+      await db.execute(
+        `INSERT INTO product_locations (business_id, product_id, location_id, price, status, stock_status)
+         VALUES (?, ?, ?, ?, 'Active', 'InStock')`,
+        [BIZ_A, r.insertId, defLocA.id, price]
       );
       return r.insertId;
     };

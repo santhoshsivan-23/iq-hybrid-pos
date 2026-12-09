@@ -98,10 +98,14 @@ async function getDefaultLocationForBusiness(businessId, runner = db) {
   );
   if (bizRows.length === 0) {
     [bizRows] = await runner.execute(
-      `SELECT business_id, email, phone, NULL AS address, NULL AS addr_line1, NULL AS addr_line2, status
-         FROM users
-        WHERE business_id = ?
-        ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC
+      `SELECT u.business_id, u.email, u.phone, NULL AS address, NULL AS addr_line1, NULL AS addr_line2,
+              COALESCE(
+                (SELECT ul.status FROM user_locations ul WHERE ul.user_id = u.id ORDER BY ul.id ASC LIMIT 1),
+                'Active'
+              ) AS status
+         FROM users u
+        WHERE u.business_id = ?
+        ORDER BY CASE WHEN u.role = 'Admin' THEN 0 ELSE 1 END, u.id ASC
         LIMIT 1`,
       [bizId]
     );
@@ -738,6 +742,7 @@ const PRODUCT_OVERRIDE_COLS = [
   'stock',
   'track_stock',
   'stock_status',
+  'label_printer_enabled',
   'status',
   'serving_start_date',
   'serving_end_date',
@@ -748,33 +753,88 @@ const PRODUCT_OVERRIDE_COLS = [
 ];
 
 /**
- * Shared SELECT projection for products with location overrides when `singleLoc` is true.
+ * Build a LEFT JOIN selecting a single representative row from `junctionTable`
+ * for `parentAlias`: exact `req.locationId` when in single-location mode, or
+ * the business default / lowest authorized assigned `location_id` in `'all'` mode.
  */
-function buildEffectiveProductSelectSql(alias = 'p', ovAlias = 'pl_ov', { singleLoc = false } = {}) {
-  if (!singleLoc) {
-    return `${alias}.*`;
+function buildDefaultOverrideJoinSql(
+  junctionTable,
+  fkColumn,
+  parentAlias = 'p',
+  ovAlias = 'pl_ov',
+  req = {}
+) {
+  const singleLoc = Boolean(req && req.locationId);
+  if (singleLoc) {
+    return {
+      singleLoc: true,
+      joinSql: `LEFT JOIN \`${junctionTable}\` ${ovAlias} ON ${ovAlias}.\`${fkColumn}\` = ${parentAlias}.id AND ${ovAlias}.location_id = ?`,
+      params: [req.locationId],
+    };
   }
+
+  const allowedIds = Array.isArray(req?.allowedLocationIds)
+    ? req.allowedLocationIds.map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0)
+    : [];
+  const defaultLoc = Array.isArray(req?.authorizedLocations)
+    ? req.authorizedLocations.find((l) => Boolean(l.is_default))
+    : null;
+  const preferredLocId = defaultLoc ? Number(defaultLoc.id) : null;
+
+  let scopeWhere = '';
+  const params = [];
+  if (allowedIds.length > 0) {
+    scopeWhere = ` AND j_pick.location_id IN (${allowedIds.map(() => '?').join(', ')})`;
+    params.push(...allowedIds);
+  }
+
+  const orderExpr = preferredLocId
+    ? `CASE WHEN j_pick.location_id = ? THEN 0 ELSE 1 END, j_pick.location_id ASC`
+    : `j_pick.location_id ASC`;
+  if (preferredLocId) {
+    params.push(preferredLocId);
+  }
+
+  const joinSql = `LEFT JOIN \`${junctionTable}\` ${ovAlias}
+    ON ${ovAlias}.\`${fkColumn}\` = ${parentAlias}.id
+   AND ${ovAlias}.location_id = (
+     SELECT j_pick.location_id
+       FROM \`${junctionTable}\` j_pick
+      WHERE j_pick.\`${fkColumn}\` = ${parentAlias}.id${scopeWhere}
+      ORDER BY ${orderExpr}
+      LIMIT 1
+   )`;
+
+  return { singleLoc: false, joinSql, params };
+}
+
+/**
+ * Shared SELECT projection for products using `product_locations` (`ovAlias`)
+ * for all location-scoped fields and `products` (`alias`) for master fields.
+ */
+function buildEffectiveProductSelectSql(alias = 'p', ovAlias = 'pl_ov') {
   return `${alias}.id, ${alias}.business_id, ${alias}.name, ${alias}.subtitle, ${alias}.category_id,
           ${alias}.sku, ${alias}.barcode, ${alias}.brand,
-          COALESCE(${ovAlias}.price, ${alias}.price) AS price,
-          COALESCE(${ovAlias}.stock, ${alias}.stock, 0) AS stock,
-          COALESCE(${ovAlias}.track_stock, ${alias}.track_stock) AS track_stock,
-          ${alias}.label_printer_enabled,
-          COALESCE(${ovAlias}.status, ${alias}.status) AS status,
-          COALESCE(${ovAlias}.stock_status, ${alias}.stock_status) AS stock_status,
+          COALESCE(${ovAlias}.price, 0.00) AS price,
+          COALESCE(${ovAlias}.stock, 0) AS stock,
+          COALESCE(${ovAlias}.track_stock, 0) AS track_stock,
+          COALESCE(${ovAlias}.label_printer_enabled, 0) AS label_printer_enabled,
+          COALESCE(${ovAlias}.status, 'Active') AS status,
+          COALESCE(${ovAlias}.stock_status, 'InStock') AS stock_status,
           ${alias}.image_url, ${alias}.product_type, ${alias}.created_at,
           GREATEST(${alias}.updated_at, COALESCE(${ovAlias}.updated_at, ${alias}.updated_at)) AS updated_at,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_start_date ELSE ${alias}.serving_start_date END AS serving_start_date,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_end_date ELSE ${alias}.serving_end_date END AS serving_end_date,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_start_time ELSE ${alias}.serving_start_time END AS serving_start_time,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_end_time ELSE ${alias}.serving_end_time END AS serving_end_time,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_days ELSE ${alias}.serving_days END AS serving_days,
-          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_sequence ELSE ${alias}.serving_sequence END AS serving_sequence`;
+          ${ovAlias}.serving_start_date AS serving_start_date,
+          ${ovAlias}.serving_end_date AS serving_end_date,
+          ${ovAlias}.serving_start_time AS serving_start_time,
+          ${ovAlias}.serving_end_time AS serving_end_time,
+          ${ovAlias}.serving_days AS serving_days,
+          ${ovAlias}.serving_sequence AS serving_sequence`;
 }
 
 module.exports = {
   LOCATION_SELECT_FIELDS,
   PRODUCT_OVERRIDE_COLS,
+  buildDefaultOverrideJoinSql,
   buildEffectiveProductSelectSql,
   extractRawLocationId,
   isAllLocationsToken,

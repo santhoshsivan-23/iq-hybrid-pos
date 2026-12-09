@@ -3,6 +3,7 @@ const { formatProductServingSchedule } = require('../utils/servingScheduleHelper
 const { attachModifierSetsToFormattedProducts } = require('../utils/modifierHelper');
 const {
   PRODUCT_OVERRIDE_COLS,
+  buildDefaultOverrideJoinSql,
   buildEffectiveProductSelectSql,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
@@ -14,18 +15,19 @@ const {
 // ─────────────────────────────────────────
 async function getComboItemsForProduct(comboId, locationId = null) {
   try {
-    const singleLoc = Boolean(locationId);
-    let sql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
+    const ovJoin = locationId
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [locationId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {});
+    const sql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
        FROM combo_items ci
        JOIN products p ON ci.item_product_id = p.id
-       LEFT JOIN categories c ON p.category_id = c.id`;
-    const params = [];
-    if (singleLoc) {
-      sql += ' LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?';
-      params.push(locationId);
-    }
-    sql += ' WHERE ci.combo_id = ? ORDER BY p.id ASC';
-    params.push(comboId);
+       ${ovJoin.joinSql}
+       LEFT JOIN categories c ON p.category_id = c.id
+      WHERE ci.combo_id = ? ORDER BY p.id ASC`;
+    const params = [...ovJoin.params, comboId];
     const [rows] = await db.execute(sql, params);
 
     const formattedItems = [];
@@ -144,18 +146,20 @@ async function getProductsByCategory(req, res) {
       targetCategoryId = parsedId;
 
       // Verify category existence & location access
-      const catSelectSql = singleLoc
-        ? `SELECT c.id, c.business_id, c.name, c.description,
-                  COALESCE(cl_ov.status, c.status) AS status,
-                  COALESCE(cl_ov.display_order, c.display_order, 0) AS display_order,
-                  c.created_at, c.updated_at
-             FROM categories c
-             LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?
-            WHERE c.id = ? AND c.business_id = ? AND ${catLocFilter.clause}`
-        : `SELECT c.* FROM categories c WHERE c.id = ? AND c.business_id = ? AND ${catLocFilter.clause}`;
-      const catSelectParams = singleLoc
-        ? [readLocId, targetCategoryId, businessId, ...catLocFilter.params]
-        : [targetCategoryId, businessId, ...catLocFilter.params];
+      const catOvJoin = singleLoc
+        ? {
+            joinSql: 'LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?',
+            params: [readLocId],
+          }
+        : buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'cl_ov', req);
+      const catSelectSql = `SELECT c.id, c.business_id, c.name, c.description,
+                COALESCE(cl_ov.status, 'Active') AS status,
+                COALESCE(cl_ov.display_order, 0) AS display_order,
+                c.created_at, COALESCE(cl_ov.updated_at, c.updated_at) AS updated_at
+           FROM categories c
+           ${catOvJoin.joinSql}
+          WHERE c.id = ? AND c.business_id = ? AND ${catLocFilter.clause}`;
+      const catSelectParams = [...catOvJoin.params, targetCategoryId, businessId, ...catLocFilter.params];
       const [catRows] = await db.execute(catSelectSql, catSelectParams);
       if (catRows.length === 0) {
         return res.status(404).json({
@@ -170,19 +174,24 @@ async function getProductsByCategory(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
     const offset = (pageNum - 1) * limitNum;
 
-    const plOvJoin = singleLoc
-      ? ' LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-      : '';
+    const prodOvJoin = singleLoc
+      ? {
+          joinSql: ' LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     let countSql = `SELECT COUNT(*) as total
                     FROM products p
-                    LEFT JOIN categories c ON p.category_id = c.id${plOvJoin}`;
+                    LEFT JOIN categories c ON p.category_id = c.id
+                    ${prodOvJoin.joinSql}`;
 
-    let dataSql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
+    let dataSql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
                    FROM products p
-                   LEFT JOIN categories c ON p.category_id = c.id${plOvJoin}`;
+                   LEFT JOIN categories c ON p.category_id = c.id
+                   ${prodOvJoin.joinSql}`;
 
     const whereClauses = [`${prodLocFilter.clause}`];
-    const queryParams = singleLoc ? [readLocId, ...prodLocFilter.params] : [...prodLocFilter.params];
+    const queryParams = [...prodOvJoin.params, ...prodLocFilter.params];
 
     if (businessId && String(businessId).trim() !== '') {
       whereClauses.push('p.business_id = ?');
@@ -204,7 +213,7 @@ async function getProductsByCategory(req, res) {
     }
 
     if (status && (status === 'Active' || status === 'Inactive')) {
-      whereClauses.push(singleLoc ? 'COALESCE(pl_ov.status, p.status) = ?' : 'p.status = ?');
+      whereClauses.push("COALESCE(pl_ov.status, 'Active') = ?");
       queryParams.push(status);
     }
 
@@ -246,30 +255,26 @@ async function getProductsByCategory(req, res) {
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     // Fetch categories & product counts scoped to authorized location(s)
-    const [allCategoriesWithCounts] = singleLoc
-      ? await db.execute(
-        `SELECT c.id, c.business_id, c.name, c.description,
-                COALESCE(cl_ov.status, c.status) AS status,
-                COALESCE(cl_ov.display_order, c.display_order, 0) AS display_order,
-                c.created_at, c.updated_at,
-                COUNT(p.id) AS product_count
-           FROM categories c
-           LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?
-           LEFT JOIN products p ON c.id = p.category_id AND p.business_id = ? AND ${prodLocFilter.clause}
-          WHERE c.business_id = ? AND ${catLocFilter.clause}
-          GROUP BY c.id
-          ORDER BY COALESCE(cl_ov.display_order, c.display_order, 0) ASC, c.name ASC`,
-        [readLocId, businessId, ...prodLocFilter.params, businessId, ...catLocFilter.params]
-      )
-      : await db.execute(
-        `SELECT c.*, COUNT(p.id) AS product_count
-           FROM categories c
-           LEFT JOIN products p ON c.id = p.category_id AND p.business_id = ? AND ${prodLocFilter.clause}
-          WHERE c.business_id = ? AND ${catLocFilter.clause}
-          GROUP BY c.id
-          ORDER BY COALESCE(c.display_order, 0) ASC, c.name ASC`,
-        [businessId, ...prodLocFilter.params, businessId, ...catLocFilter.params]
-      );
+    const catsCountOvJoin = singleLoc
+      ? {
+          joinSql: 'LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'cl_ov', req);
+    const [allCategoriesWithCounts] = await db.execute(
+      `SELECT c.id, c.business_id, c.name, c.description,
+              COALESCE(cl_ov.status, 'Active') AS status,
+              COALESCE(cl_ov.display_order, 0) AS display_order,
+              c.created_at, COALESCE(cl_ov.updated_at, c.updated_at) AS updated_at,
+              COUNT(p.id) AS product_count
+         FROM categories c
+         ${catsCountOvJoin.joinSql}
+         LEFT JOIN products p ON c.id = p.category_id AND p.business_id = ? AND ${prodLocFilter.clause}
+        WHERE c.business_id = ? AND ${catLocFilter.clause}
+        GROUP BY c.id
+        ORDER BY COALESCE(cl_ov.display_order, 0) ASC, c.name ASC`,
+      [...catsCountOvJoin.params, businessId, ...prodLocFilter.params, businessId, ...catLocFilter.params]
+    );
 
     const [statTotalProds] = await db.execute(
       `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND ${prodLocFilter.clause}`,
@@ -279,18 +284,13 @@ async function getProductsByCategory(req, res) {
       `SELECT COUNT(*) as cnt FROM categories c WHERE c.business_id = ? AND ${catLocFilter.clause}`,
       [businessId, ...catLocFilter.params]
     );
-    const [statActiveItems] = singleLoc
-      ? await db.execute(
-        `SELECT COUNT(*) as cnt
-           FROM products p
-           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-          WHERE p.business_id = ? AND COALESCE(pl_ov.status, p.status) = 'Active' AND ${prodLocFilter.clause}`,
-        [readLocId, businessId, ...prodLocFilter.params]
-      )
-      : await db.execute(
-        `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.status = 'Active' AND ${prodLocFilter.clause}`,
-        [businessId, ...prodLocFilter.params]
-      );
+    const [statActiveItems] = await db.execute(
+      `SELECT COUNT(*) as cnt
+         FROM products p
+         ${prodOvJoin.joinSql}
+        WHERE p.business_id = ? AND COALESCE(pl_ov.status, 'Active') = 'Active' AND ${prodLocFilter.clause}`,
+      [...prodOvJoin.params, businessId, ...prodLocFilter.params]
+    );
 
     return res.status(200).json({
       success: true,

@@ -113,20 +113,21 @@ async function loadPrinterGroupMap(businessId) {
   const map = new Map();
   if (!businessId) return map;
   const [rows] = await db.execute(
-    `SELECT pg.id, pg.business_id, pg.name, pg.assignment_type,
-            pg.category_ids, pg.product_ids, pg.description
+    `SELECT pg.id, pg.business_id, pg.name, pg.description
      FROM printer_groups pg
      WHERE pg.business_id = ?`,
     [businessId]
   );
   const locIdsByGroup = new Map();
   const overridesByGroup = new Map();
+  const firstOverrideByGroup = new Map();
   if (rows.length > 0) {
     const ph = rows.map(() => '?').join(',');
     const [pglRows] = await db.execute(
       `SELECT printer_group_id, location_id, assignment_type, category_ids, product_ids
          FROM printer_group_locations
-        WHERE business_id = ? AND printer_group_id IN (${ph})`,
+        WHERE business_id = ? AND printer_group_id IN (${ph})
+        ORDER BY location_id ASC`,
       [businessId, ...rows.map((r) => r.id)]
     );
     for (const m of pglRows) {
@@ -136,10 +137,12 @@ async function loadPrinterGroupMap(businessId) {
       locIdsByGroup.get(gid).push(lid);
       if (!overridesByGroup.has(gid)) overridesByGroup.set(gid, new Map());
       overridesByGroup.get(gid).set(lid, m);
+      if (!firstOverrideByGroup.has(gid)) firstOverrideByGroup.set(gid, m);
     }
   }
   for (const r of rows) {
-    const type = r.assignment_type === 'Product' ? 'Product' : 'Category';
+    const firstOv = firstOverrideByGroup.get(Number(r.id));
+    const type = (firstOv && firstOv.assignment_type) === 'Product' ? 'Product' : 'Category';
     const mappedLocs = locIdsByGroup.get(Number(r.id)) || [];
     map.set(r.id, {
       id: r.id,
@@ -148,8 +151,8 @@ async function loadPrinterGroupMap(businessId) {
       overrides_by_location: overridesByGroup.get(Number(r.id)) || new Map(),
       name: r.name,
       assignment_type: type,
-      category_ids: type === 'Category' ? parseIdArray(r.category_ids) : [],
-      product_ids: type === 'Product' ? parseIdArray(r.product_ids) : [],
+      category_ids: type === 'Category' && firstOv ? parseIdArray(firstOv.category_ids) : [],
+      product_ids: type === 'Product' && firstOv ? parseIdArray(firstOv.product_ids) : [],
       description: r.description || null,
     });
   }
@@ -298,10 +301,7 @@ async function getPrinters(req, res) {
     let query = `SELECT p.*,
                         l.name AS location_name,
                         l.location_code AS location_code,
-                        pg.name AS printer_group_name,
-                        pg.assignment_type,
-                        pg.category_ids,
-                        pg.product_ids
+                        pg.name AS printer_group_name
                  FROM printers p
                  LEFT JOIN locations l ON l.id = p.location_id
                  LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
@@ -351,10 +351,7 @@ async function getPrinterById(req, res) {
         `SELECT p.*,
                 l.name AS location_name,
                 l.location_code AS location_code,
-                pg.name AS printer_group_name,
-                pg.assignment_type,
-                pg.category_ids,
-                pg.product_ids
+                pg.name AS printer_group_name
          FROM printers p
          LEFT JOIN locations l ON l.id = p.location_id
          LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
@@ -529,10 +526,7 @@ async function addPrinter(req, res) {
         `SELECT p.*,
                 l.name AS location_name,
                 l.location_code AS location_code,
-                pg.name AS printer_group_name,
-                pg.assignment_type,
-                pg.category_ids,
-                pg.product_ids
+                pg.name AS printer_group_name
          FROM printers p
          LEFT JOIN locations l ON l.id = p.location_id
          LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
@@ -718,10 +712,7 @@ async function updatePrinter(req, res) {
         `SELECT p.*,
                 l.name AS location_name,
                 l.location_code AS location_code,
-                pg.name AS printer_group_name,
-                pg.assignment_type,
-                pg.category_ids,
-                pg.product_ids
+                pg.name AS printer_group_name
          FROM printers p
          LEFT JOIN locations l ON l.id = p.location_id
          LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id
@@ -916,10 +907,7 @@ async function syncPrinters(req, res) {
       `SELECT p.*,
               l.name AS location_name,
               l.location_code AS location_code,
-              pg.name AS printer_group_name,
-              pg.assignment_type,
-              pg.category_ids,
-              pg.product_ids
+              pg.name AS printer_group_name
        FROM printers p
        LEFT JOIN locations l ON l.id = p.location_id
        LEFT JOIN printer_groups pg ON p.printer_group_id = pg.id

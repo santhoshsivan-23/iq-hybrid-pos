@@ -175,7 +175,11 @@ async function runTests() {
     // ── Test 9: Dine-In Table Order Placement with business_id ──
     // Get an active product for business 988
     const [prodRows] = await db.execute(
-      "SELECT id, name, price FROM products WHERE business_id = '988' AND status = 'Active' LIMIT 1"
+      `SELECT p.id, p.name, COALESCE(pl.price, 0) AS price
+       FROM products p
+       INNER JOIN product_locations pl ON pl.product_id = p.id
+       WHERE p.business_id = '988' AND COALESCE(pl.status, 'Active') = 'Active'
+       LIMIT 1`
     );
     const testProd = prodRows.length > 0 ? prodRows[0] : { id: 1, name: 'Sample Item', price: '10.00' };
 

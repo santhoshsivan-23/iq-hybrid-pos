@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { buildDefaultOverrideJoinSql } = require('./locationValidator');
 
 const VALID_COUPON_TYPES = ['Discount', 'Promo Code', 'Voucher'];
 const VALID_DISCOUNT_TYPES = ['fixed', 'percentage'];
@@ -17,20 +18,19 @@ const COUPON_OVERRIDE_COLS = [
   'status',
 ];
 
-function buildEffectiveCouponSelectSql(alias = 'c', ovAlias = 'cpl_ov', { singleLoc = false } = {}) {
-  if (!singleLoc) return `${alias}.*`;
+function buildEffectiveCouponSelectSql(alias = 'c', ovAlias = 'cpl_ov') {
   return `${alias}.id, ${alias}.business_id, ${alias}.coupon_name, ${alias}.coupon_code, ${alias}.coupon_type,
-          COALESCE(${ovAlias}.discount_type, ${alias}.discount_type) AS discount_type,
-          COALESCE(${ovAlias}.discount_value, ${alias}.discount_value) AS discount_value,
-          COALESCE(${ovAlias}.min_purchase_amount, ${alias}.min_purchase_amount) AS min_purchase_amount,
-          COALESCE(${ovAlias}.min_quantity, ${alias}.min_quantity) AS min_quantity,
-          COALESCE(${ovAlias}.total_quantity, ${alias}.total_quantity) AS total_quantity,
-          COALESCE(${ovAlias}.redeemed_quantity, ${alias}.redeemed_quantity, 0) AS redeemed_quantity,
-          COALESCE(${ovAlias}.start_date, ${alias}.start_date) AS start_date,
-          COALESCE(${ovAlias}.end_date, ${alias}.end_date) AS end_date,
-          COALESCE(${ovAlias}.start_time, ${alias}.start_time) AS start_time,
-          COALESCE(${ovAlias}.end_time, ${alias}.end_time) AS end_time,
-          COALESCE(${ovAlias}.status, ${alias}.status) AS status,
+          ${ovAlias}.discount_type AS discount_type,
+          ${ovAlias}.discount_value AS discount_value,
+          ${ovAlias}.min_purchase_amount AS min_purchase_amount,
+          ${ovAlias}.min_quantity AS min_quantity,
+          ${ovAlias}.total_quantity AS total_quantity,
+          COALESCE(${ovAlias}.redeemed_quantity, 0) AS redeemed_quantity,
+          ${ovAlias}.start_date AS start_date,
+          ${ovAlias}.end_date AS end_date,
+          ${ovAlias}.start_time AS start_time,
+          ${ovAlias}.end_time AS end_time,
+          COALESCE(${ovAlias}.status, 'Active') AS status,
           ${alias}.created_at,
           GREATEST(${alias}.updated_at, COALESCE(${ovAlias}.updated_at, ${alias}.updated_at)) AS updated_at`;
 }
@@ -713,21 +713,24 @@ async function validateCouponForCart({
       ? Number(locationId)
       : null;
   const lockSql = lockForUpdate ? ' FOR UPDATE' : '';
-  const selectFields = buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: Boolean(parsedLocId) });
-  const joinSql = parsedLocId
-    ? ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?'
-    : '';
+  const selectFields = buildEffectiveCouponSelectSql('c', 'cpl_ov');
+  const ovJoin = parsedLocId
+    ? {
+        joinSql: ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?',
+        params: [parsedLocId],
+      }
+    : buildDefaultOverrideJoinSql('coupon_locations', 'coupon_id', 'c', 'cpl_ov', {});
   let rows;
   if (parsedId && !isNaN(parsedId)) {
-    const params = parsedLocId ? [parsedLocId, parsedId, bId] : [parsedId, bId];
+    const params = [...ovJoin.params, parsedId, bId];
     [rows] = await runner.execute(
-      `SELECT ${selectFields} FROM coupons c${joinSql} WHERE c.id = ? AND c.business_id = ? LIMIT 1${lockSql}`,
+      `SELECT ${selectFields} FROM coupons c ${ovJoin.joinSql} WHERE c.id = ? AND c.business_id = ? LIMIT 1${lockSql}`,
       params
     );
   } else {
-    const params = parsedLocId ? [parsedLocId, bId, cleanCode] : [bId, cleanCode];
+    const params = [...ovJoin.params, bId, cleanCode];
     [rows] = await runner.execute(
-      `SELECT ${selectFields} FROM coupons c${joinSql} WHERE c.business_id = ? AND UPPER(TRIM(c.coupon_code)) = ? LIMIT 1${lockSql}`,
+      `SELECT ${selectFields} FROM coupons c ${ovJoin.joinSql} WHERE c.business_id = ? AND UPPER(TRIM(c.coupon_code)) = ? LIMIT 1${lockSql}`,
       params
     );
   }

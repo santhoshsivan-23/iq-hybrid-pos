@@ -250,11 +250,6 @@ async function ensureTerminalPortalSchema() {
 
     await ensureColumn(
       'users',
-      'status',
-      "ENUM('Active','Inactive') NOT NULL DEFAULT 'Active'"
-    );
-    await ensureColumn(
-      'users',
       'updated_at',
       'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
     );
@@ -278,17 +273,6 @@ async function ensureTerminalPortalSchema() {
     await db.execute(
       `UPDATE orders SET order_source = 'Smart Ordering'
        WHERE terminal_name = 'Smart Ordering' OR terminal_type = 'SmartOrdering'`
-    );
-
-    // Availability, kept separate from the `stock` quantity on purpose. A
-    // kitchen marks a dish unavailable when it runs out mid-service without
-    // counting anything, and the dashboard's low-stock figure reads `stock` —
-    // folding the two together would make "sold out" and "quantity zero" the
-    // same fact, and toggling back would have no quantity to restore.
-    await ensureColumn(
-      'products',
-      'stock_status',
-      "ENUM('InStock','OutOfStock') NOT NULL DEFAULT 'InStock'"
     );
 
     // Whether the Primary terminal should auto-print customer receipts for
@@ -720,109 +704,39 @@ async function ensurePaymentMethodsSchema() {
       await db.query(`
         CREATE TABLE payment_methods (
           id            INT AUTO_INCREMENT PRIMARY KEY,
-          name          VARCHAR(100) NOT NULL UNIQUE,
-          code          VARCHAR(50)  NOT NULL UNIQUE,
-          is_enabled    TINYINT(1)   NOT NULL DEFAULT 1,
-          display_order INT          NOT NULL DEFAULT 0,
-          available_in  VARCHAR(30)  NOT NULL DEFAULT 'Both',
+          business_id   VARCHAR(50)  NULL,
+          name          VARCHAR(100) NOT NULL,
+          code          VARCHAR(50)  NOT NULL,
           is_permanent  TINYINT(1)   NOT NULL DEFAULT 0,
           created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          KEY idx_payment_methods_enabled (is_enabled),
-          KEY idx_payment_methods_order (display_order),
-          KEY idx_payment_methods_available (available_in)
+          UNIQUE KEY uq_pm_biz_name (business_id, name),
+          UNIQUE KEY uq_pm_biz_code (business_id, code),
+          KEY idx_payment_methods_biz (business_id)
         )
       `);
       console.log('🛠️  Created table payment_methods');
-
-      // Seed standard payment methods
-      const defaultMethods = [
-        ['Cash', 'cash', 1, 1, 'Both', 1],
-        ['UPI / QR Pay', 'upi', 1, 2, 'Both', 0],
-        ['Credit / Debit Card', 'card', 1, 3, 'Both', 0],
-        ['Online Wallet', 'wallet', 1, 4, 'Both', 0],
-        ['Pay at Counter', 'counter', 1, 5, 'Smart Ordering', 0],
-      ];
-
-      for (const [name, code, enabled, order, availableIn, isPermanent] of defaultMethods) {
-        await db.execute(
-          `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE name = name`,
-          [name, code, enabled, order, availableIn, isPermanent]
-        );
-      }
-      console.log('🛠️  Seeded default payment methods');
     } else {
       await ensureColumn('payment_methods', 'name', 'VARCHAR(100) NOT NULL');
       await ensureColumn('payment_methods', 'code', 'VARCHAR(50) NOT NULL');
-      await ensureColumn('payment_methods', 'is_enabled', 'TINYINT(1) NOT NULL DEFAULT 1');
-      await ensureColumn('payment_methods', 'display_order', 'INT NOT NULL DEFAULT 0');
-      await ensureColumn('payment_methods', 'available_in', "VARCHAR(30) NOT NULL DEFAULT 'Both'");
       await ensureColumn('payment_methods', 'is_permanent', 'TINYINT(1) NOT NULL DEFAULT 0');
-      await ensureIndex('payment_methods', 'idx_payment_methods_available', 'available_in');
     }
 
-    // Backfill null/empty/unknown channel visibility to 'Both'
+    // Backfill null/empty/unknown channel visibility on payment_method_locations to 'Both'
+    if (await tableExists('payment_method_locations') && await columnExists('payment_method_locations', 'available_in')) {
+      await db.execute(
+        `UPDATE payment_method_locations
+            SET available_in = 'Both'
+          WHERE available_in IS NULL
+             OR TRIM(available_in) = ''
+             OR available_in NOT IN ('POS', 'Smart Ordering', 'Both')`
+      );
+    }
+
+    // Ensure any Cash method row stays marked permanent (per-business seeding is in ensureDefaultPaymentMethodsForLocation)
     await db.execute(
-      `UPDATE payment_methods
-          SET available_in = 'Both'
-        WHERE available_in IS NULL
-           OR TRIM(available_in) = ''
-           OR available_in NOT IN ('POS', 'Smart Ordering', 'Both')`
+      "UPDATE payment_methods SET is_permanent = 1 WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash'"
     );
-
-    // Ensure Cash method permanently exists and is marked non-deletable
-    const [cashRows] = await db.execute(
-      "SELECT id FROM payment_methods WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash' LIMIT 1"
-    );
-    if (cashRows.length === 0) {
-      await db.execute(
-        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
-         VALUES ('Cash', 'cash', 1, 1, 'Both', 1)`
-      );
-      console.log('🛠️  Inserted permanent Cash payment method');
-    } else {
-      await db.execute(
-        "UPDATE payment_methods SET is_permanent = 1 WHERE LOWER(code) = 'cash' OR LOWER(TRIM(name)) = 'cash'"
-      );
-    }
-
-    // Ensure Card method exists and is enabled for Both (POS & Smart Ordering)
-    const [cardRows] = await db.execute(
-      "SELECT id FROM payment_methods WHERE LOWER(code) = 'card' OR LOWER(TRIM(name)) = 'card' OR LOWER(TRIM(name)) LIKE '%card%' LIMIT 1"
-    );
-    if (cardRows.length === 0) {
-      await db.execute(
-        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
-         VALUES ('Card', 'card', 1, 2, 'Both', 0)`
-      );
-      console.log('🛠️  Inserted default Card payment method');
-    }
-
-    // Ensure Credits method exists for POS
-    const [creditRows] = await db.execute(
-      "SELECT id FROM payment_methods WHERE LOWER(code) = 'credits' OR LOWER(TRIM(name)) = 'credits' LIMIT 1"
-    );
-    if (creditRows.length === 0) {
-      await db.execute(
-        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
-         VALUES ('Credits', 'credits', 1, 6, 'POS', 0)`
-      );
-      console.log('🛠️  Inserted default Credits payment method');
-    }
-
-    // Ensure Points method exists for POS alongside Credits
-    const [pointsRows] = await db.execute(
-      "SELECT id FROM payment_methods WHERE LOWER(code) = 'points' OR LOWER(TRIM(name)) = 'points' LIMIT 1"
-    );
-    if (pointsRows.length === 0) {
-      await db.execute(
-        `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent)
-         VALUES ('Points', 'points', 1, 7, 'POS', 0)`
-      );
-      console.log('🛠️  Inserted default Points payment method');
-    }
   } catch (error) {
     console.error('⚠️  ensurePaymentMethodsSchema failed:', error.message);
   }
@@ -1374,21 +1288,9 @@ async function ensureCouponSchema() {
           coupon_name         VARCHAR(150) NOT NULL,
           coupon_code         VARCHAR(64)  NOT NULL,
           coupon_type         ENUM('Discount', 'Promo Code', 'Voucher') NOT NULL,
-          discount_type       ENUM('fixed', 'percentage') NOT NULL,
-          discount_value      DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-          min_purchase_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-          min_quantity        INT NOT NULL DEFAULT 1,
-          total_quantity      INT NOT NULL DEFAULT 1,
-          redeemed_quantity   INT NOT NULL DEFAULT 0,
-          start_date          DATE NOT NULL,
-          end_date            DATE NOT NULL,
-          start_time          TIME NOT NULL,
-          end_time            TIME NOT NULL,
-          status              ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
           created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          UNIQUE KEY uq_business_coupon_code (business_id, coupon_code),
-          KEY idx_coupons_biz_status_dates (business_id, status, start_date, end_date)
+          UNIQUE KEY uq_business_coupon_code (business_id, coupon_code)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
       console.log('🛠️  Created table coupons');
@@ -1531,19 +1433,7 @@ async function ensureStockManagementSchema() {
         console.log('🛠️  Added column products.business_id');
       }
       await ensureIndex('products', 'idx_products_business_id', 'business_id');
-
-      await ensureColumn(
-        'products',
-        'track_stock',
-        'TINYINT(1) NOT NULL DEFAULT 0 AFTER stock'
-      );
-      await ensureColumn(
-        'products',
-        'label_printer_enabled',
-        'TINYINT(1) NOT NULL DEFAULT 0 AFTER track_stock'
-      );
       await ensureProductServingScheduleSchema();
-      await ensureIndex('products', 'idx_products_stock_track', 'status, track_stock, stock');
       await ensureIndex('products', 'idx_products_updated_at', 'updated_at');
     }
 
@@ -1575,17 +1465,17 @@ async function ensureStockManagementSchema() {
 }
 
 /**
- * Ensures the six nullable Serving Schedule columns exist on the products table.
+ * Ensures the six nullable Serving Schedule columns exist on `product_locations`.
  */
 async function ensureProductServingScheduleSchema() {
   try {
-    if (!(await tableExists('products'))) return;
-    await ensureColumn('products', 'serving_start_date', 'DATE NULL DEFAULT NULL');
-    await ensureColumn('products', 'serving_end_date', 'DATE NULL DEFAULT NULL');
-    await ensureColumn('products', 'serving_start_time', 'TIME NULL DEFAULT NULL');
-    await ensureColumn('products', 'serving_end_time', 'TIME NULL DEFAULT NULL');
-    await ensureColumn('products', 'serving_days', 'VARCHAR(64) NULL DEFAULT NULL');
-    await ensureColumn('products', 'serving_sequence', 'INT NULL DEFAULT NULL');
+    if (!(await tableExists('product_locations'))) return;
+    await ensureColumn('product_locations', 'serving_start_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('product_locations', 'serving_end_date', 'DATE NULL DEFAULT NULL');
+    await ensureColumn('product_locations', 'serving_start_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('product_locations', 'serving_end_time', 'TIME NULL DEFAULT NULL');
+    await ensureColumn('product_locations', 'serving_days', 'VARCHAR(64) NULL DEFAULT NULL');
+    await ensureColumn('product_locations', 'serving_sequence', 'INT NULL DEFAULT NULL');
   } catch (error) {
     console.error('⚠️  ensureProductServingScheduleSchema failed:', error.message);
   }
@@ -1717,9 +1607,6 @@ async function ensurePrinterGroupsSchema() {
           id              INT AUTO_INCREMENT PRIMARY KEY,
           business_id     VARCHAR(50) NOT NULL DEFAULT '100',
           name            VARCHAR(150) NOT NULL,
-          assignment_type ENUM('Category', 'Product') NOT NULL DEFAULT 'Category',
-          category_ids    JSON NULL,
-          product_ids     JSON NULL,
           description     VARCHAR(255) NULL,
           created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -1730,9 +1617,6 @@ async function ensurePrinterGroupsSchema() {
     } else {
       await ensureColumn('printer_groups', 'business_id', "VARCHAR(50) NOT NULL DEFAULT '100'");
       await ensureColumn('printer_groups', 'name', 'VARCHAR(150) NOT NULL');
-      await ensureColumn('printer_groups', 'assignment_type', "ENUM('Category', 'Product') NOT NULL DEFAULT 'Category'");
-      await ensureColumn('printer_groups', 'category_ids', 'JSON NULL');
-      await ensureColumn('printer_groups', 'product_ids', 'JSON NULL');
       await ensureColumn('printer_groups', 'description', 'VARCHAR(255) NULL');
     }
   } catch (error) {
@@ -1935,14 +1819,9 @@ async function ensureSmartOrderAssetsSchema() {
           business_id VARCHAR(50) NULL,
           image_type ENUM('landing', 'banner', 'logo') NOT NULL,
           image_url VARCHAR(500) NOT NULL,
-          title VARCHAR(255) NULL,
-          is_active BOOLEAN DEFAULT TRUE,
-          display_order INT DEFAULT 0,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          KEY idx_soi_business (business_id),
-          KEY idx_soi_type_active (image_type, is_active),
-          KEY idx_soi_order (display_order)
+          KEY idx_soi_business (business_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
       console.log('🛠️  Created table smart_order_images');
@@ -1950,14 +1829,9 @@ async function ensureSmartOrderAssetsSchema() {
       await ensureColumn('smart_order_images', 'business_id', 'VARCHAR(50) NULL');
       await ensureColumn('smart_order_images', 'image_type', "ENUM('landing', 'banner', 'logo') NOT NULL");
       await ensureColumn('smart_order_images', 'image_url', 'VARCHAR(500) NOT NULL');
-      await ensureColumn('smart_order_images', 'title', 'VARCHAR(255) NULL');
-      await ensureColumn('smart_order_images', 'is_active', 'BOOLEAN DEFAULT TRUE');
-      await ensureColumn('smart_order_images', 'display_order', 'INT DEFAULT 0');
       await ensureColumn('smart_order_images', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP');
       await ensureColumn('smart_order_images', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
       await ensureIndex('smart_order_images', 'idx_soi_business', 'business_id');
-      await ensureIndex('smart_order_images', 'idx_soi_type_active', 'image_type, is_active');
-      await ensureIndex('smart_order_images', 'idx_soi_order', 'display_order');
     }
 
     // Default Smart Ordering Headline settings in `settings` table
@@ -2224,6 +2098,9 @@ async function ensureMandatoryBusinessIdSchema() {
     await ensureColumn('businesses', 'module_sales_commission', 'TINYINT(1) NOT NULL DEFAULT 0');
 
     // 8. Safely migrate existing business data from users table into businesses base table
+    const hasUserStatusCol = await columnExists('users', 'status');
+    const userStatusSelect = hasUserStatusCol ? "COALESCE(u.status, 'Active')" : "'Active'";
+    const userStatusUpdate = hasUserStatusCol ? 'status = VALUES(status),\n        ' : '';
     await db.query(`
       INSERT INTO businesses (
         business_id, company_name, owner_name, email, phone, industry,
@@ -2241,7 +2118,7 @@ async function ensureMandatoryBusinessIdSchema() {
         u.phone,
         COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS industry,
         u.address, u.addr_line1, u.addr_line2, u.logo_path,
-        COALESCE(u.status, 'Active') AS status,
+        ${userStatusSelect} AS status,
         u.customer_id,
         u.expiration_date, u.renewal_date, COALESCE(u.renewal_status, 'None') AS renewal_status,
         COALESCE(u.module_dine_in, 0),
@@ -2268,8 +2145,7 @@ async function ensureMandatoryBusinessIdSchema() {
         addr_line1 = VALUES(addr_line1),
         addr_line2 = VALUES(addr_line2),
         logo_path = VALUES(logo_path),
-        status = VALUES(status),
-        customer_id = VALUES(customer_id),
+        ${userStatusUpdate}customer_id = VALUES(customer_id),
         expiration_date = VALUES(expiration_date),
         renewal_date = VALUES(renewal_date),
         renewal_status = VALUES(renewal_status),
@@ -2351,11 +2227,9 @@ async function ensureMultiTaxSchema() {
         id INT AUTO_INCREMENT PRIMARY KEY,
         business_id VARCHAR(50) NOT NULL,
         name VARCHAR(100) NOT NULL,
-        percentage DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
-        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX idx_taxes_biz (business_id, status)
+        INDEX idx_taxes_biz_id (business_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
@@ -2365,10 +2239,9 @@ async function ensureMultiTaxSchema() {
         business_id VARCHAR(50) NOT NULL,
         name VARCHAR(120) NOT NULL,
         description VARCHAR(255) NULL DEFAULT NULL,
-        status ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        INDEX idx_tax_groups_biz (business_id, status)
+        INDEX idx_tax_groups_biz_id (business_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
@@ -2529,11 +2402,22 @@ async function ensureCustomerPointsSchema() {
           [bizId]
         );
         if (ptsPmRows.length === 0) {
-          await db.query(
-            `INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent, business_id)
-             VALUES ('Points', 'points', 1, 7, 'POS', 0, ?)`,
+          const [insPts] = await db.query(
+            `INSERT INTO payment_methods (name, code, is_permanent, business_id)
+             VALUES ('Points', 'points', 0, ?)`,
             [bizId]
           );
+          if (insPts?.insertId && await tableExists('payment_method_locations') && await tableExists('locations')) {
+            const [locRows] = await db.query('SELECT id FROM locations WHERE business_id = ?', [bizId]);
+            for (const lr of locRows) {
+              await db.query(
+                `INSERT IGNORE INTO payment_method_locations
+                   (business_id, payment_method_id, location_id, is_enabled, display_order, available_in)
+                 VALUES (?, ?, ?, 1, 7, 'POS')`,
+                [bizId, insPts.insertId, lr.id]
+              );
+            }
+          }
         }
       }
     }
@@ -2719,12 +2603,10 @@ async function ensureModifierSetsSchema() {
           id          INT AUTO_INCREMENT PRIMARY KEY,
           business_id VARCHAR(50) NOT NULL,
           name        VARCHAR(150) NOT NULL,
-          price       DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-          status      ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
           is_deleted  TINYINT(1) NOT NULL DEFAULT 0,
           created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          KEY idx_modifiers_biz_status (business_id, is_deleted, status),
+          KEY idx_modifiers_biz_del (business_id, is_deleted),
           KEY idx_modifiers_biz_name (business_id, name)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
@@ -2732,10 +2614,8 @@ async function ensureModifierSetsSchema() {
     } else {
       await ensureColumn('modifiers', 'business_id', 'VARCHAR(50) NOT NULL');
       await ensureColumn('modifiers', 'name', 'VARCHAR(150) NOT NULL');
-      await ensureColumn('modifiers', 'price', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
-      await ensureColumn('modifiers', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
       await ensureColumn('modifiers', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
-      await ensureIndex('modifiers', 'idx_modifiers_biz_status', 'business_id, is_deleted, status');
+      await ensureIndex('modifiers', 'idx_modifiers_biz_del', 'business_id, is_deleted');
       await ensureIndex('modifiers', 'idx_modifiers_biz_name', 'business_id, name');
     }
 
@@ -2745,24 +2625,18 @@ async function ensureModifierSetsSchema() {
           id            INT AUTO_INCREMENT PRIMARY KEY,
           business_id   VARCHAR(50) NOT NULL,
           name          VARCHAR(150) NOT NULL,
-          min_selection INT NOT NULL DEFAULT 0,
-          max_selection INT NOT NULL DEFAULT 1,
-          status        ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
           is_deleted    TINYINT(1) NOT NULL DEFAULT 0,
           created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          KEY idx_mod_sets_biz_status (business_id, is_deleted, status)
+          KEY idx_mod_sets_biz_del (business_id, is_deleted)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
       console.log('🛠️  Created table modifier_sets');
     } else {
       await ensureColumn('modifier_sets', 'business_id', 'VARCHAR(50) NOT NULL');
       await ensureColumn('modifier_sets', 'name', 'VARCHAR(150) NOT NULL');
-      await ensureColumn('modifier_sets', 'min_selection', 'INT NOT NULL DEFAULT 0');
-      await ensureColumn('modifier_sets', 'max_selection', 'INT NOT NULL DEFAULT 1');
-      await ensureColumn('modifier_sets', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
       await ensureColumn('modifier_sets', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
-      await ensureIndex('modifier_sets', 'idx_mod_sets_biz_status', 'business_id, is_deleted, status');
+      await ensureIndex('modifier_sets', 'idx_mod_sets_biz_del', 'business_id, is_deleted');
     }
 
     if (!(await tableExists('modifier_set_products'))) {
@@ -3040,29 +2914,6 @@ async function ensureReportGenerationJobsSchema() {
  */
 async function ensureSalesCommissionSchema() {
   try {
-    if (await tableExists('users')) {
-      await ensureColumn(
-        'users',
-        'sales_commission_percentage',
-        'DECIMAL(5,2) NULL DEFAULT NULL'
-      );
-      const addedCommissionMode = await ensureColumn(
-        'users',
-        'commission_mode',
-        "ENUM('none', 'user', 'business', 'both') NOT NULL DEFAULT 'none' AFTER sales_commission_percentage"
-      );
-      if (addedCommissionMode) {
-        await db.execute(
-          `UPDATE users
-              SET commission_mode = CASE
-                WHEN sales_commission_percentage IS NOT NULL THEN 'user'
-                WHEN role = 'Staff' THEN 'business'
-                ELSE 'none'
-              END`
-        );
-      }
-    }
-
     for (const ordTable of ['orders', 'transactions']) {
       if (!(await tableExists(ordTable))) continue;
       await ensureColumn(ordTable, 'commission_type', 'VARCHAR(32) NULL DEFAULT NULL');
@@ -3114,7 +2965,7 @@ async function ensureSalesCommissionSchema() {
               SET is_commission_enabled = 1
             WHERE commission_type <> 'None' AND status = 'Active'`
         );
-        if (await tableExists('commission_groups')) {
+        if (await tableExists('commission_groups') && await columnExists('commission_groups', 'status')) {
           await db.execute(
             `INSERT IGNORE INTO sales_commission_configs
                (business_id, is_commission_enabled, commission_type, status)
@@ -3123,7 +2974,7 @@ async function ensureSalesCommissionSchema() {
               WHERE is_deleted = 0 AND status = 'Active'`
           );
         }
-        if (await tableExists('users')) {
+        if (await tableExists('users') && await columnExists('users', 'sales_commission_percentage')) {
           await db.execute(
             `INSERT IGNORE INTO sales_commission_configs
                (business_id, is_commission_enabled, commission_type, status)
@@ -3142,15 +2993,10 @@ async function ensureSalesCommissionSchema() {
           business_id          VARCHAR(50) NOT NULL,
           name                 VARCHAR(150) NOT NULL,
           target_type          ENUM('Product', 'Category') NOT NULL,
-          commission_type      ENUM('Fixed', 'Percentage') NOT NULL,
-          minimum_units        INT NOT NULL DEFAULT 0,
-          minimum_order_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-          commission_value     DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-          status               ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active',
           is_deleted           TINYINT(1) NOT NULL DEFAULT 0,
           created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-          KEY idx_cg_biz_status (business_id, is_deleted, status, target_type),
+          KEY idx_cg_biz_del (business_id, is_deleted, target_type),
           KEY idx_cg_biz_name (business_id, name)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
       `);
@@ -3159,13 +3005,8 @@ async function ensureSalesCommissionSchema() {
       await ensureColumn('commission_groups', 'business_id', 'VARCHAR(50) NOT NULL');
       await ensureColumn('commission_groups', 'name', 'VARCHAR(150) NOT NULL');
       await ensureColumn('commission_groups', 'target_type', "ENUM('Product', 'Category') NOT NULL");
-      await ensureColumn('commission_groups', 'commission_type', "ENUM('Fixed', 'Percentage') NOT NULL");
-      await ensureColumn('commission_groups', 'minimum_units', 'INT NOT NULL DEFAULT 0 AFTER commission_type');
-      await ensureColumn('commission_groups', 'minimum_order_amount', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
-      await ensureColumn('commission_groups', 'commission_value', 'DECIMAL(10,2) NOT NULL DEFAULT 0.00');
-      await ensureColumn('commission_groups', 'status', "ENUM('Active', 'Inactive') NOT NULL DEFAULT 'Active'");
       await ensureColumn('commission_groups', 'is_deleted', 'TINYINT(1) NOT NULL DEFAULT 0');
-      await ensureIndex('commission_groups', 'idx_cg_biz_status', 'business_id, is_deleted, status, target_type');
+      await ensureIndex('commission_groups', 'idx_cg_biz_del', 'business_id, is_deleted, target_type');
       await ensureIndex('commission_groups', 'idx_cg_biz_name', 'business_id, name');
     }
 
@@ -3314,19 +3155,18 @@ async function ensureSalesCommissionSchema() {
  * values (price, stock, availability, tax rates, payment settings, printer maps, etc.).
  */
 async function ensureJunctionOverrideColumns() {
-  if (await tableExists('categories')) {
-    await ensureColumn('categories', 'display_order', 'INT NOT NULL DEFAULT 0');
-  }
-
   const specs = [
     {
       table: 'product_locations',
+      parent: 'products',
+      parentMarkerCol: 'price',
       markerCol: 'price',
       cols: [
         ['price', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
         ['stock', 'INT NOT NULL DEFAULT 0'],
         ['track_stock', 'TINYINT(1) NULL DEFAULT NULL'],
         ['stock_status', "ENUM('InStock', 'OutOfStock') NULL DEFAULT NULL"],
+        ['label_printer_enabled', 'TINYINT(1) NULL DEFAULT 0'],
         ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
         ['serving_start_date', 'DATE NULL DEFAULT NULL'],
         ['serving_end_date', 'DATE NULL DEFAULT NULL'],
@@ -3343,6 +3183,7 @@ async function ensureJunctionOverrideColumns() {
                pl.stock = COALESCE(p.stock, 0),
                pl.track_stock = p.track_stock,
                pl.stock_status = p.stock_status,
+               pl.label_printer_enabled = COALESCE(p.label_printer_enabled, 0),
                pl.status = p.status,
                pl.serving_start_date = p.serving_start_date,
                pl.serving_end_date = p.serving_end_date,
@@ -3354,6 +3195,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'category_locations',
+      parent: 'categories',
+      parentMarkerCol: 'status',
       markerCol: 'status',
       cols: [
         ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
@@ -3369,6 +3212,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'modifier_locations',
+      parent: 'modifiers',
+      parentMarkerCol: 'price',
       markerCol: 'price',
       cols: [
         ['price', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
@@ -3384,6 +3229,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'modifier_set_locations',
+      parent: 'modifier_sets',
+      parentMarkerCol: 'min_selection',
       markerCol: 'min_selection',
       cols: [
         ['min_selection', 'INT NULL DEFAULT NULL'],
@@ -3401,6 +3248,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'payment_method_locations',
+      parent: 'payment_methods',
+      parentMarkerCol: 'is_enabled',
       markerCol: 'is_enabled',
       cols: [
         ['is_enabled', 'TINYINT(1) NULL DEFAULT NULL'],
@@ -3417,7 +3266,26 @@ async function ensureJunctionOverrideColumns() {
       `,
     },
     {
+      table: 'tax_locations',
+      parent: 'taxes',
+      parentMarkerCol: 'percentage',
+      markerCol: 'percentage',
+      cols: [
+        ['percentage', 'DECIMAL(8, 4) NULL DEFAULT NULL'],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE tax_locations tl
+        INNER JOIN taxes t ON t.id = tl.tax_id
+           SET tl.percentage = t.percentage,
+               tl.status = t.status
+      `,
+    },
+    {
       table: 'tax_group_locations',
+      parent: 'tax_groups',
+      parentMarkerCol: 'status',
       markerCol: 'status',
       cols: [
         ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
@@ -3432,6 +3300,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'coupon_locations',
+      parent: 'coupons',
+      parentMarkerCol: 'discount_value',
       markerCol: 'discount_value',
       cols: [
         ['discount_type', "ENUM('fixed', 'percentage') NULL DEFAULT NULL"],
@@ -3465,6 +3335,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'commission_group_locations',
+      parent: 'commission_groups',
+      parentMarkerCol: 'commission_value',
       markerCol: 'commission_value',
       cols: [
         ['commission_type', "ENUM('Fixed', 'Percentage') NULL DEFAULT NULL"],
@@ -3486,6 +3358,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'printer_group_locations',
+      parent: 'printer_groups',
+      parentMarkerCol: 'category_ids',
       markerCol: 'category_ids',
       cols: [
         ['assignment_type', "ENUM('Category', 'Product') NULL DEFAULT NULL"],
@@ -3503,6 +3377,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'user_locations',
+      parent: 'users',
+      parentMarkerCol: 'status',
       markerCol: 'status',
       cols: [
         ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
@@ -3521,6 +3397,8 @@ async function ensureJunctionOverrideColumns() {
     },
     {
       table: 'smart_order_image_locations',
+      parent: 'smart_order_images',
+      parentMarkerCol: 'is_active',
       markerCol: 'is_active',
       cols: [
         ['title', 'VARCHAR(255) NULL DEFAULT NULL'],
@@ -3547,7 +3425,14 @@ async function ensureJunctionOverrideColumns() {
         markerAdded = true;
       }
     }
-    if (markerAdded && spec.backfillSql) {
+    if (
+      markerAdded &&
+      spec.backfillSql &&
+      spec.parent &&
+      spec.parentMarkerCol &&
+      (await tableExists(spec.parent)) &&
+      (await columnExists(spec.parent, spec.parentMarkerCol))
+    ) {
       await db.query(spec.backfillSql);
       console.log(`🛠️  Backfilled initial location overrides on ${spec.table}`);
     }
@@ -3658,8 +3543,9 @@ async function ensureLocationSchema() {
       businessSources.push(...bRows);
     }
     if (await tableExists('users')) {
+      const hasUserStatusInLoc = await columnExists('users', 'status');
       const [uRows] = await db.execute(
-        `SELECT DISTINCT business_id, email, phone, address, addr_line1, addr_line2, status
+        `SELECT DISTINCT business_id, email, phone, address, addr_line1, addr_line2, ${hasUserStatusInLoc ? 'status' : "'Active' AS status"}
            FROM users
           WHERE business_id IS NOT NULL AND TRIM(business_id) <> '' AND role = 'Admin'`
       );
@@ -4089,6 +3975,7 @@ async function ensureLocationSchema() {
       { table: 'coupon_locations', parent: 'coupons', fk: 'coupon_id', short: 'cpl' },
       { table: 'commission_group_locations', parent: 'commission_groups', fk: 'commission_group_id', short: 'cgl' },
       { table: 'payment_method_locations', parent: 'payment_methods', fk: 'payment_method_id', short: 'pml' },
+      { table: 'tax_locations', parent: 'taxes', fk: 'tax_id', short: 'txl' },
       { table: 'tax_group_locations', parent: 'tax_groups', fk: 'tax_group_id', short: 'txgl' },
       { table: 'printer_group_locations', parent: 'printer_groups', fk: 'printer_group_id', short: 'pgl' },
       { table: 'user_locations', parent: 'users', fk: 'user_id', short: 'ul' },
@@ -4152,6 +4039,7 @@ async function ensureLocationSchema() {
       ['modifiers', 'modifier_locations'],
       ['modifier_sets', 'modifier_set_locations'],
       ['payment_methods', 'payment_method_locations'],
+      ['taxes', 'tax_locations'],
       ['tax_groups', 'tax_group_locations'],
       ['coupons', 'coupon_locations'],
       ['commission_groups', 'commission_group_locations'],
@@ -4215,6 +4103,192 @@ async function ensureLocationSchema() {
         await dropIndex(tbl, r.INDEX_NAME);
       }
       await dropColumn(tbl, 'location_id');
+    }
+
+    // 7b. Migrate any remaining NULL overrides from parent columns, drop duplicate location-scoped columns
+    //     and parent indexes, and ensure normalized replacement indexes.
+    if (await tableExists('products') && await tableExists('product_locations')) {
+      if (await columnExists('products', 'label_printer_enabled')) {
+        await db.query(`
+          UPDATE product_locations pl
+          INNER JOIN products p ON p.id = pl.product_id
+             SET pl.label_printer_enabled = COALESCE(pl.label_printer_enabled, p.label_printer_enabled, 0)
+        `);
+      }
+      if (await columnExists('products', 'price')) {
+        await db.query(`
+          UPDATE product_locations pl
+          INNER JOIN products p ON p.id = pl.product_id
+             SET pl.price = COALESCE(pl.price, p.price, 0.00),
+                 pl.track_stock = COALESCE(pl.track_stock, p.track_stock, 0),
+                 pl.stock_status = COALESCE(pl.stock_status, p.stock_status, 'InStock'),
+                 pl.status = COALESCE(pl.status, p.status, 'Active')
+        `);
+      }
+      await db.query(`UPDATE product_locations SET label_printer_enabled = COALESCE(label_printer_enabled, 0) WHERE label_printer_enabled IS NULL`);
+    }
+
+    if (await tableExists('taxes') && await tableExists('tax_locations')) {
+      if (await columnExists('taxes', 'percentage')) {
+        // Ensure every tax belongs to all its business locations in tax_locations before dropping parent percentage/status
+        await db.query(`
+          INSERT IGNORE INTO tax_locations (business_id, tax_id, location_id, percentage, status)
+          SELECT t.business_id, t.id, l.id, t.percentage, t.status
+            FROM taxes t
+            INNER JOIN locations l ON l.business_id = t.business_id
+           WHERE NOT EXISTS (
+             SELECT 1 FROM tax_locations tl WHERE tl.tax_id = t.id
+           )
+        `);
+        await db.query(`
+          UPDATE tax_locations tl
+          INNER JOIN taxes t ON t.id = tl.tax_id
+             SET tl.percentage = COALESCE(tl.percentage, t.percentage, 0.0000),
+                 tl.status = COALESCE(tl.status, t.status, 'Active')
+        `);
+      }
+    }
+
+    if (await tableExists('users') && await tableExists('user_locations')) {
+      if (await columnExists('users', 'status')) {
+        const hasCommMode = await columnExists('users', 'commission_mode');
+        const hasCommPct = await columnExists('users', 'sales_commission_percentage');
+        for (const [bizId, defId] of defaultLocByBiz.entries()) {
+          await db.execute(
+            `INSERT IGNORE INTO user_locations
+               (business_id, user_id, location_id, status${hasCommMode ? ', commission_mode' : ''}${hasCommPct ? ', sales_commission_percentage' : ''})
+             SELECT u.business_id, u.id, ?, COALESCE(u.status, 'Active')${hasCommMode ? ", COALESCE(u.commission_mode, 'none')" : ''}${hasCommPct ? ', u.sales_commission_percentage' : ''}
+               FROM users u
+              WHERE u.business_id = ?
+                AND NOT EXISTS (SELECT 1 FROM user_locations ul WHERE ul.user_id = u.id)`,
+            [defId, bizId]
+          );
+        }
+        await db.query(`
+          UPDATE user_locations ul
+          INNER JOIN users u ON u.id = ul.user_id
+             SET ul.status = COALESCE(ul.status, u.status, 'Active')${hasCommMode ? ",\n                 ul.commission_mode = COALESCE(ul.commission_mode, u.commission_mode, 'none')" : ''}${hasCommPct ? ',\n                 ul.sales_commission_percentage = COALESCE(ul.sales_commission_percentage, u.sales_commission_percentage)' : ''}
+        `);
+      }
+    }
+
+    const parentNormalizationSpecs = [
+      {
+        table: 'products',
+        dropIndexes: ['idx_products_stock_track'],
+        dropCols: [
+          'price', 'stock', 'track_stock', 'stock_status', 'status', 'label_printer_enabled',
+          'serving_start_date', 'serving_end_date', 'serving_start_time', 'serving_end_time',
+          'serving_days', 'serving_sequence',
+        ],
+        junctionTable: 'product_locations',
+        junctionIndexes: [
+          ['idx_pl_stock_track', 'status, track_stock, stock'],
+          ['idx_pl_biz_loc_status', 'business_id, location_id, status'],
+        ],
+      },
+      {
+        table: 'categories',
+        dropIndexes: [],
+        dropCols: ['status', 'display_order'],
+        junctionTable: 'category_locations',
+        junctionIndexes: [['idx_cl_biz_loc_status', 'business_id, location_id, status, display_order']],
+      },
+      {
+        table: 'modifiers',
+        dropIndexes: ['idx_modifiers_biz_status'],
+        dropCols: ['price', 'status'],
+        createIndexes: [['idx_modifiers_biz_del', 'business_id, is_deleted']],
+        junctionTable: 'modifier_locations',
+        junctionIndexes: [['idx_ml_biz_loc_status', 'business_id, location_id, status']],
+      },
+      {
+        table: 'modifier_sets',
+        dropIndexes: ['idx_mod_sets_biz_status'],
+        dropCols: ['min_selection', 'max_selection', 'status'],
+        createIndexes: [['idx_mod_sets_biz_del', 'business_id, is_deleted']],
+        junctionTable: 'modifier_set_locations',
+        junctionIndexes: [['idx_msl_biz_loc_status', 'business_id, location_id, status']],
+      },
+      {
+        table: 'payment_methods',
+        dropIndexes: ['idx_payment_methods_available', 'idx_payment_methods_enabled', 'idx_payment_methods_order'],
+        dropCols: ['is_enabled', 'display_order', 'available_in'],
+        junctionTable: 'payment_method_locations',
+        junctionIndexes: [['idx_pml_biz_loc_enabled', 'business_id, location_id, is_enabled, available_in, display_order']],
+      },
+      {
+        table: 'taxes',
+        dropIndexes: ['idx_taxes_biz'],
+        dropCols: ['percentage', 'status'],
+        createIndexes: [['idx_taxes_biz_id', 'business_id']],
+        junctionTable: 'tax_locations',
+        junctionIndexes: [['idx_txl_biz_loc_status', 'business_id, location_id, status']],
+      },
+      {
+        table: 'tax_groups',
+        dropIndexes: ['idx_tax_groups_biz'],
+        dropCols: ['status'],
+        createIndexes: [['idx_tax_groups_biz_id', 'business_id']],
+        junctionTable: 'tax_group_locations',
+        junctionIndexes: [['idx_txgl_biz_loc_status', 'business_id, location_id, status']],
+      },
+      {
+        table: 'coupons',
+        dropIndexes: ['idx_coupons_biz_status_dates'],
+        dropCols: [
+          'discount_type', 'discount_value', 'min_purchase_amount', 'min_quantity',
+          'total_quantity', 'redeemed_quantity', 'start_date', 'end_date',
+          'start_time', 'end_time', 'status',
+        ],
+        junctionTable: 'coupon_locations',
+        junctionIndexes: [['idx_cpl_biz_loc_status_dates', 'business_id, location_id, status, start_date, end_date']],
+      },
+      {
+        table: 'commission_groups',
+        dropIndexes: ['idx_cg_biz_status'],
+        dropCols: ['commission_type', 'minimum_units', 'minimum_order_amount', 'commission_value', 'status'],
+        createIndexes: [['idx_cg_biz_del', 'business_id, is_deleted, target_type']],
+        junctionTable: 'commission_group_locations',
+        junctionIndexes: [['idx_cgl_biz_loc_status', 'business_id, location_id, status']],
+      },
+      {
+        table: 'printer_groups',
+        dropIndexes: [],
+        dropCols: ['assignment_type', 'category_ids', 'product_ids'],
+      },
+      {
+        table: 'smart_order_images',
+        dropIndexes: ['idx_soi_order', 'idx_soi_type_active'],
+        dropCols: ['title', 'is_active', 'display_order'],
+        junctionTable: 'smart_order_image_locations',
+        junctionIndexes: [['idx_soil_biz_loc_active', 'business_id, location_id, is_active, display_order']],
+      },
+      {
+        table: 'users',
+        dropIndexes: [],
+        dropCols: ['status', 'sales_commission_percentage', 'commission_mode'],
+        junctionTable: 'user_locations',
+        junctionIndexes: [['idx_ul_biz_loc_status', 'business_id, location_id, status']],
+      },
+    ];
+
+    for (const normSpec of parentNormalizationSpecs) {
+      if (!(await tableExists(normSpec.table))) continue;
+      for (const idxName of normSpec.dropIndexes || []) {
+        await dropIndex(normSpec.table, idxName);
+      }
+      for (const colName of normSpec.dropCols || []) {
+        await dropColumn(normSpec.table, colName);
+      }
+      for (const [idxName, cols] of normSpec.createIndexes || []) {
+        await ensureIndex(normSpec.table, idxName, cols);
+      }
+      if (normSpec.junctionTable && (await tableExists(normSpec.junctionTable))) {
+        for (const [idxName, cols] of normSpec.junctionIndexes || []) {
+          await ensureIndex(normSpec.junctionTable, idxName, cols);
+        }
+      }
     }
 
     // 8. Composite performance indexes for location-isolated queries & reports
@@ -4360,33 +4434,39 @@ async function ensureDefaultPaymentMethodsForLocation(businessId, locationId, ru
       [bizId]
     );
 
+    const defaultsByCode = new Map([
+      ['cash', { name: 'Cash', is_enabled: 1, display_order: 1, available_in: 'Both', is_permanent: 1 }],
+      ['card', { name: 'Card', is_enabled: 1, display_order: 2, available_in: 'Both', is_permanent: 0 }],
+      ['credits', { name: 'Credits', is_enabled: 1, display_order: 3, available_in: 'POS', is_permanent: 0 }],
+      ['points', { name: 'Points', is_enabled: 1, display_order: 4, available_in: 'POS', is_permanent: 0 }],
+    ]);
+
     const hasPml = await tableExists('payment_method_locations');
     if (existingMethods.length === 0) {
-      const defaults = [
-        ['Cash', 'cash', 1, 1, 'Both', 1],
-        ['Card', 'card', 1, 2, 'Both', 0],
-        ['Credits', 'credits', 1, 3, 'POS', 0],
-        ['Points', 'points', 1, 4, 'POS', 0],
-      ];
       const targetLoc = Number.isFinite(locId) && locId > 0 ? locId : null;
-      for (const [name, code, enabled, ord, avail, perm] of defaults) {
+      for (const [code, d] of defaultsByCode.entries()) {
         await runner.execute(
-          `INSERT IGNORE INTO payment_methods
-             (business_id, name, code, is_enabled, display_order, available_in, is_permanent)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [bizId, name, code, enabled, ord, avail, perm]
+          `INSERT IGNORE INTO payment_methods (business_id, name, code, is_permanent)
+           VALUES (?, ?, ?, ?)`,
+          [bizId, d.name, code, d.is_permanent]
         );
       }
       if (hasPml && targetLoc) {
         const [seeded] = await runner.execute(
-          'SELECT id FROM payment_methods WHERE business_id = ?',
+          'SELECT id, LOWER(code) AS code FROM payment_methods WHERE business_id = ?',
           [bizId]
         );
         for (const m of seeded) {
+          const def = defaultsByCode.get(String(m.code || '').toLowerCase()) || {
+            is_enabled: 1,
+            display_order: 0,
+            available_in: 'Both',
+          };
           await runner.execute(
-            `INSERT IGNORE INTO payment_method_locations (business_id, payment_method_id, location_id)
-             VALUES (?, ?, ?)`,
-            [bizId, m.id, targetLoc]
+            `INSERT IGNORE INTO payment_method_locations
+               (business_id, payment_method_id, location_id, is_enabled, display_order, available_in)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [bizId, m.id, targetLoc, def.is_enabled, def.display_order, def.available_in]
           );
         }
       }
@@ -4396,11 +4476,18 @@ async function ensureDefaultPaymentMethodsForLocation(businessId, locationId, ru
     if (hasPml && Number.isFinite(locId) && locId > 0) {
       const baselineCodes = new Set(['cash', 'card', 'credits', 'points']);
       for (const m of existingMethods) {
+        const cKey = String(m.code || m.name || '').toLowerCase();
         if (m.is_permanent === 1 || baselineCodes.has(m.code) || baselineCodes.has(m.name)) {
+          const def = defaultsByCode.get(cKey) || {
+            is_enabled: 1,
+            display_order: 0,
+            available_in: 'Both',
+          };
           await runner.execute(
-            `INSERT IGNORE INTO payment_method_locations (business_id, payment_method_id, location_id)
-             VALUES (?, ?, ?)`,
-            [bizId, m.id, locId]
+            `INSERT IGNORE INTO payment_method_locations
+               (business_id, payment_method_id, location_id, is_enabled, display_order, available_in)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [bizId, m.id, locId, def.is_enabled, def.display_order, def.available_in]
           );
         }
       }

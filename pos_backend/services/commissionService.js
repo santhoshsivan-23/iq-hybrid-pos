@@ -25,6 +25,8 @@
  * onto `orders`. Changing settings or processing refunds never alters past entries.
  */
 
+const { buildDefaultOverrideJoinSql } = require('../utils/locationValidator');
+
 const round2 = (n) =>
   Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
 
@@ -237,27 +239,22 @@ async function loadUserAssignedGroupIds(runner, businessId, userId, locationId =
         }
         const ph = rawIds.map(() => '?').join(', ');
         const hasCgl = await tableExists(runner, 'commission_group_locations');
-        const [activeRows] = hasCgl
-          ? await runner.execute(
-            `SELECT cg.id
-               FROM commission_groups cg
-               LEFT JOIN commission_group_locations cgl
-                 ON cgl.commission_group_id = cg.id AND cgl.location_id = ?
-              WHERE cg.business_id = ?
-                AND cg.id IN (${ph})
-                AND COALESCE(cgl.status, cg.status) = 'Active'
-                AND cg.is_deleted = 0`,
-            [locNum, businessId, ...rawIds]
-          )
-          : await runner.execute(
-            `SELECT cg.id
-               FROM commission_groups cg
-              WHERE cg.business_id = ?
-                AND cg.id IN (${ph})
-                AND cg.status = 'Active'
-                AND cg.is_deleted = 0`,
-            [businessId, ...rawIds]
-          );
+        const cglJoin = hasCgl
+          ? {
+              joinSql: `LEFT JOIN commission_group_locations cgl ON cgl.commission_group_id = cg.id AND cgl.location_id = ?`,
+              params: [locNum],
+            }
+          : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl', {});
+        const [activeRows] = await runner.execute(
+          `SELECT cg.id
+             FROM commission_groups cg
+             ${cglJoin.joinSql}
+            WHERE cg.business_id = ?
+              AND cg.id IN (${ph})
+              AND COALESCE(cgl.status, 'Active') = 'Active'
+              AND cg.is_deleted = 0`,
+          [...cglJoin.params, businessId, ...rawIds]
+        );
         for (const r of activeRows) ids.add(Number(r.id));
         return ids;
       }
@@ -270,31 +267,24 @@ async function loadUserAssignedGroupIds(runner, businessId, userId, locationId =
     return ids;
   }
   const hasCgl = hasLoc && (await tableExists(runner, 'commission_group_locations'));
-  const [rows] = hasCgl
-    ? await runner.execute(
-      `SELECT ucg.commission_group_id
-         FROM user_commission_groups ucg
-         INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
-         LEFT JOIN commission_group_locations cgl
-           ON cgl.commission_group_id = cg.id AND cgl.location_id = ?
-        WHERE ucg.business_id = ?
-          AND ucg.user_id = ?
-          AND cg.business_id = ?
-          AND COALESCE(cgl.status, cg.status) = 'Active'
-          AND cg.is_deleted = 0`,
-      [locNum, businessId, userId, businessId]
-    )
-    : await runner.execute(
-      `SELECT ucg.commission_group_id
-         FROM user_commission_groups ucg
-         INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
-        WHERE ucg.business_id = ?
-          AND ucg.user_id = ?
-          AND cg.business_id = ?
-          AND cg.status = 'Active'
-          AND cg.is_deleted = 0`,
-      [businessId, userId, businessId]
-    );
+  const cglJoin = hasCgl
+    ? {
+        joinSql: 'LEFT JOIN commission_group_locations cgl ON cgl.commission_group_id = cg.id AND cgl.location_id = ?',
+        params: [locNum],
+      }
+    : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl', {});
+  const [rows] = await runner.execute(
+    `SELECT ucg.commission_group_id
+       FROM user_commission_groups ucg
+       INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+       ${cglJoin.joinSql}
+      WHERE ucg.business_id = ?
+        AND ucg.user_id = ?
+        AND cg.business_id = ?
+        AND COALESCE(cgl.status, 'Active') = 'Active'
+        AND cg.is_deleted = 0`,
+    [...cglJoin.params, businessId, userId, businessId]
+  );
   for (const r of rows) {
     const gid = Number(r.commission_group_id);
     if (Number.isFinite(gid) && gid > 0) ids.add(gid);
@@ -368,15 +358,19 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
     }
 
     const hasCgl = hasLoc && (await tableExists(runner, 'commission_group_locations'));
-    const cglJoinSql = hasCgl
-      ? ' INNER JOIN commission_group_locations cgl ON cgl.commission_group_id = cg.id AND cgl.location_id = ?'
-      : '';
-    const cglJoinParams = hasCgl ? [locNum] : [];
-    const statusCond = hasCgl ? "COALESCE(cgl.status, cg.status) = 'Active'" : "cg.status = 'Active'";
-    const commTypeExpr = hasCgl ? 'COALESCE(cgl.commission_type, cg.commission_type)' : 'cg.commission_type';
-    const minUnitsExpr = hasCgl ? 'COALESCE(cgl.minimum_units, cg.minimum_units)' : 'cg.minimum_units';
-    const minAmtExpr = hasCgl ? 'COALESCE(cgl.minimum_order_amount, cg.minimum_order_amount)' : 'cg.minimum_order_amount';
-    const commValExpr = hasCgl ? 'COALESCE(cgl.commission_value, cg.commission_value)' : 'cg.commission_value';
+    const cglJoin = hasCgl
+      ? {
+          joinSql: ' INNER JOIN commission_group_locations cgl ON cgl.commission_group_id = cg.id AND cgl.location_id = ?',
+          params: [locNum],
+        }
+      : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl', {});
+    const cglJoinSql = ` ${cglJoin.joinSql}`;
+    const cglJoinParams = cglJoin.params;
+    const statusCond = "COALESCE(cgl.status, 'Active') = 'Active'";
+    const commTypeExpr = "COALESCE(cgl.commission_type, 'Fixed')";
+    const minUnitsExpr = 'COALESCE(cgl.minimum_units, 0)';
+    const minAmtExpr = 'COALESCE(cgl.minimum_order_amount, 0.00)';
+    const commValExpr = 'COALESCE(cgl.commission_value, 0.00)';
 
     if (await tableExists(runner, 'commission_group_products')) {
       const [prodRows] = await runner.execute(
@@ -530,23 +524,22 @@ async function calculateAndPersistOrderCommission(
   let commissionMode = 'none';
 
   if (resolvedUserId != null && Number.isFinite(resolvedUserId)) {
-    const hasUl = resolvedLocationId != null && Number.isFinite(Number(resolvedLocationId)) && (await tableExists(conn, 'user_locations'));
-    const [uRows] = hasUl
-      ? await conn.execute(
-        `SELECT u.id, u.username,
-                COALESCE(ul.sales_commission_percentage, u.sales_commission_percentage) AS sales_commission_percentage,
-                COALESCE(ul.commission_mode, u.commission_mode) AS commission_mode
-           FROM users u
-           LEFT JOIN user_locations ul ON ul.user_id = u.id AND ul.location_id = ?
-          WHERE u.id = ? AND u.business_id = ? LIMIT 1`,
-        [Number(resolvedLocationId), resolvedUserId, cleanBiz]
-      )
-      : await conn.execute(
-        `SELECT id, username, sales_commission_percentage, commission_mode
-           FROM users
-          WHERE id = ? AND business_id = ? LIMIT 1`,
-        [resolvedUserId, cleanBiz]
-      );
+    const hasUlLoc = resolvedLocationId != null && Number.isFinite(Number(resolvedLocationId)) && (await tableExists(conn, 'user_locations'));
+    const ulOvJoin = hasUlLoc
+      ? {
+          joinSql: 'LEFT JOIN user_locations ul ON ul.user_id = u.id AND ul.location_id = ?',
+          params: [Number(resolvedLocationId)],
+        }
+      : buildDefaultOverrideJoinSql('user_locations', 'user_id', 'u', 'ul', {});
+    const [uRows] = await conn.execute(
+      `SELECT u.id, u.username,
+              ul.sales_commission_percentage AS sales_commission_percentage,
+              COALESCE(ul.commission_mode, 'none') AS commission_mode
+         FROM users u
+         ${ulOvJoin.joinSql}
+        WHERE u.id = ? AND u.business_id = ? LIMIT 1`,
+      [...ulOvJoin.params, resolvedUserId, cleanBiz]
+    );
     if (uRows.length > 0) {
       resolvedUsername = uRows[0].username || resolvedUsername;
       if (uRows[0].sales_commission_percentage !== null && uRows[0].sales_commission_percentage !== undefined) {

@@ -184,7 +184,10 @@ async function runTests() {
     createdImageIds.push(idL2);
 
     // Verify L1 is now deactivated and L2 is active
-    const [lRows] = await db.query('SELECT id, is_active FROM smart_order_images WHERE id IN (?, ?)', [idL1, idL2]);
+    const [lRows] = await db.query(
+      'SELECT image_id AS id, MAX(is_active) AS is_active FROM smart_order_image_locations WHERE image_id IN (?, ?) GROUP BY image_id',
+      [idL1, idL2]
+    );
     const l1State = lRows.find(r => r.id === idL1);
     const l2State = lRows.find(r => r.id === idL2);
     console.log('Landing states:', { l1Active: Boolean(l1State.is_active), l2Active: Boolean(l2State.is_active) });
@@ -224,7 +227,10 @@ async function runTests() {
     const idLogo2 = upLogo2.data.image.id;
     createdImageIds.push(idLogo2);
 
-    const [logoRows] = await db.query('SELECT id, is_active FROM smart_order_images WHERE id IN (?, ?)', [idLogo1, idLogo2]);
+    const [logoRows] = await db.query(
+      'SELECT image_id AS id, MAX(is_active) AS is_active FROM smart_order_image_locations WHERE image_id IN (?, ?) GROUP BY image_id',
+      [idLogo1, idLogo2]
+    );
     const logo1State = logoRows.find(r => r.id === idLogo1);
     const logo2State = logoRows.find(r => r.id === idLogo2);
     if (Boolean(logo1State.is_active) !== false || Boolean(logo2State.is_active) !== true) {
@@ -260,7 +266,10 @@ async function runTests() {
     const idB2 = upB2.data.image.id;
     createdImageIds.push(idB2);
 
-    const [bRows] = await db.query('SELECT id, is_active FROM smart_order_images WHERE id IN (?, ?)', [idB1, idB2]);
+    const [bRows] = await db.query(
+      'SELECT image_id AS id, MAX(is_active) AS is_active FROM smart_order_image_locations WHERE image_id IN (?, ?) GROUP BY image_id',
+      [idB1, idB2]
+    );
     const b1Active = Boolean(bRows.find(r => r.id === idB1).is_active);
     const b2Active = Boolean(bRows.find(r => r.id === idB2).is_active);
     console.log('Banner states:', { b1Active, b2Active });
@@ -297,7 +306,10 @@ async function runTests() {
       { is_active: true }
     );
     console.log('Toggle Landing 1 response:', toggleRes.data);
-    const [afterToggleRows] = await db.query('SELECT id, is_active FROM smart_order_images WHERE id IN (?, ?)', [idL1, idL2]);
+    const [afterToggleRows] = await db.query(
+      'SELECT image_id AS id, MAX(is_active) AS is_active FROM smart_order_image_locations WHERE image_id IN (?, ?) GROUP BY image_id',
+      [idL1, idL2]
+    );
     const l1After = Boolean(afterToggleRows.find(r => r.id === idL1).is_active);
     const l2After = Boolean(afterToggleRows.find(r => r.id === idL2).is_active);
     console.log('After toggle states:', { l1After, l2After });

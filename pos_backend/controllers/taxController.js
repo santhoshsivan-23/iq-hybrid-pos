@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const {
   ACTIVE_TAX_GROUP_KEY,
+  TAX_OVERRIDE_COLS,
   TAX_GROUP_OVERRIDE_COLS,
   roundPct,
   fetchTaxesForBusiness,
@@ -10,11 +11,14 @@ const {
 } = require('../utils/taxHelper');
 const {
   resolveWriteLocationIds,
+  syncEntityLocations,
   upsertEntityLocationOverrides,
   applyLocationScopedEdit,
   parseNewLocationAssignments,
   resolveTargetLocationIdFromReq,
   getDefaultLocationForBusiness,
+  getEntityLocationIds,
+  parseLocationIds,
 } = require('../utils/locationValidator');
 
 function getReadLocationFilter(req) {
@@ -132,16 +136,44 @@ async function createTax(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO taxes (business_id, name, percentage, status) VALUES (?, ?, ?, ?)',
-      [businessId, name, percentage, status]
+      'INSERT INTO taxes (business_id, name) VALUES (?, ?)',
+      [businessId, name]
     );
+    const createdTaxId = Number(result.insertId);
+
+    // Auto-assign business-level individual taxes to all locations in `tax_locations`
+    // (or specific location_ids if explicitly provided), so the Tax Group UI never
+    // needs manual location selection on individual taxes.
+    let targetLocIds = parseLocationIds(req.body?.location_ids ?? (req.body?.location_id ? [req.body.location_id] : []));
+    if (targetLocIds.length === 0) {
+      const [bizLocs] = await db.execute(
+        'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC',
+        [businessId]
+      );
+      targetLocIds = bizLocs.map((l) => Number(l.id));
+    }
+    if (targetLocIds.length === 0) {
+      const defLoc = await getDefaultLocationForBusiness(businessId, db);
+      if (defLoc) targetLocIds = [Number(defLoc.id)];
+    }
+    if (targetLocIds.length > 0) {
+      await upsertEntityLocationOverrides(
+        db,
+        'tax_locations',
+        'tax_id',
+        businessId,
+        createdTaxId,
+        targetLocIds.map((lid) => ({ location_id: lid, values: { percentage, status } })),
+        TAX_OVERRIDE_COLS
+      );
+    }
 
     const { locationId, allowedLocationIds } = getReadLocationFilter(req);
     const [taxes, taxGroups] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId, {}),
+      fetchTaxesForBusiness(db, businessId, { locationId, allowedLocationIds }),
       fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
     ]);
-    const created = taxes.find((t) => t.id === Number(result.insertId)) || null;
+    const created = taxes.find((t) => t.id === createdTaxId) || null;
 
     return res.status(201).json({
       success: true,
@@ -178,7 +210,8 @@ async function updateTax(req, res) {
     if (existingRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Tax not found.' });
     }
-    const existing = existingRows[0];
+    const existingList = await fetchTaxesForBusiness(db, businessId, {});
+    const existing = existingList.find((t) => t.id === taxId) || existingRows[0];
 
     const name = req.body?.name !== undefined ? String(req.body.name || '').trim() : String(existing.name || '').trim();
     const percentage =
@@ -209,14 +242,35 @@ async function updateTax(req, res) {
     }
 
     await db.execute(
-      'UPDATE taxes SET name = ?, percentage = ?, status = ? WHERE id = ? AND business_id = ?',
-      [name, percentage, status, taxId, businessId]
+      'UPDATE taxes SET name = ? WHERE id = ? AND business_id = ?',
+      [name, taxId, businessId]
     );
+
+    const taxScope = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitLoc = req.body?.location_id ? parseLocationIds([req.body.location_id])[0] || null : null;
+    let updateLocIds = [];
+    if (taxScope === 'location' && explicitLoc) {
+      updateLocIds = [explicitLoc];
+    } else {
+      const [bizLocs] = await db.execute('SELECT id FROM locations WHERE business_id = ?', [businessId]);
+      updateLocIds = bizLocs.map((l) => Number(l.id));
+    }
+    if (updateLocIds.length > 0) {
+      await upsertEntityLocationOverrides(
+        db,
+        'tax_locations',
+        'tax_id',
+        businessId,
+        taxId,
+        updateLocIds.map((lid) => ({ location_id: lid, values: { percentage, status } })),
+        TAX_OVERRIDE_COLS
+      );
+    }
 
     const { locationId, allowedLocationIds } = getReadLocationFilter(req);
     const settingLocId = await resolveSettingReadLocId(req, businessId);
     const [taxes, taxGroups, bizTaxCfg] = await Promise.all([
-      fetchTaxesForBusiness(db, businessId, {}),
+      fetchTaxesForBusiness(db, businessId, { locationId, allowedLocationIds }),
       fetchTaxGroupsForBusiness(db, businessId, { locationId, allowedLocationIds }),
       getBusinessTaxConfig(db, businessId, { locationId: settingLocId }),
     ]);
@@ -388,8 +442,8 @@ async function createTaxGroup(req, res) {
     await conn.beginTransaction();
 
     const [insertRes] = await conn.execute(
-      'INSERT INTO tax_groups (business_id, name, description, status) VALUES (?, ?, ?, ?)',
-      [businessId, name, description, status]
+      'INSERT INTO tax_groups (business_id, name, description) VALUES (?, ?, ?)',
+      [businessId, name, description]
     );
     const groupId = Number(insertRes.insertId);
     const wantDefault = req.body?.is_default === true || req.body?.is_default === 1 || req.body?.is_default === '1';
@@ -464,10 +518,14 @@ async function updateTaxGroup(req, res) {
   if (!(await authorizeTaxEntityAccess('tax_group_locations', 'tax_group_id', groupId, req))) {
     return res.status(403).json({ success: false, message: 'You do not have access to this tax group for the current location.' });
   }
-  const existing = existingRows[0];
+  const targetLocId = resolveTargetLocationIdFromReq(req);
+  const hydratedGroups = await fetchTaxGroupsForBusiness(db, businessId, {
+    ...(targetLocId ? { locationId: targetLocId } : {}),
+  });
+  const hydratedGroup = hydratedGroups.find((g) => g.id === groupId) || {};
+  const existing = { ...existingRows[0], ...hydratedGroup };
   const scope = String(req.body?.edit_scope || '').trim().toLowerCase();
   const newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
-  const targetLocId = resolveTargetLocationIdFromReq(req);
 
   if (scope === 'assign_locations') {
     if (newLocationAssignments.length === 0) {
@@ -698,11 +756,23 @@ async function updateTaxGroup(req, res) {
     await conn.beginTransaction();
 
     await conn.execute(
-      'UPDATE tax_groups SET name = ?, description = ?, status = ? WHERE id = ? AND business_id = ?',
-      [name, description, status, groupId, businessId]
+      'UPDATE tax_groups SET name = ?, description = ? WHERE id = ? AND business_id = ?',
+      [name, description, groupId, businessId]
     );
     if (nextLocationIds) {
       await syncEntityLocations(conn, 'tax_group_locations', 'tax_group_id', businessId, groupId, nextLocationIds);
+    }
+    const locsToUpsert = nextLocationIds || await getEntityLocationIds(conn, 'tax_group_locations', 'tax_group_id', groupId);
+    if (locsToUpsert.length > 0 && (nextLocationIds || req.body?.status !== undefined)) {
+      await upsertEntityLocationOverrides(
+        conn,
+        'tax_group_locations',
+        'tax_group_id',
+        businessId,
+        groupId,
+        locsToUpsert.map((lid) => ({ location_id: lid, values: { status } })),
+        TAX_GROUP_OVERRIDE_COLS
+      );
     }
 
     if (hasTaxIdsField) {

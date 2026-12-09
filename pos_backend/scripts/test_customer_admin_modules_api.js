@@ -71,8 +71,8 @@ async function runTests() {
     let biz1Id;
     if (existing1.length === 0) {
       const [ins1] = await db.execute(
-        `INSERT INTO users (business_id, company_name, username, email, phone, industry, role, status, password)
-         VALUES ("001", "Taste of Italy", "admin001", "admin001@example.com", "9876543210", "Italian", "Admin", "Active", "hash123")`
+        `INSERT INTO users (business_id, company_name, username, email, phone, industry, role, password)
+         VALUES ("001", "Taste of Italy", "admin001", "admin001@example.com", "9876543210", "Italian", "Admin", "hash123")`
       );
       biz1Id = ins1.insertId;
     } else {
@@ -83,8 +83,8 @@ async function runTests() {
     let biz2Id;
     if (existing2.length === 0) {
       const [ins2] = await db.execute(
-        `INSERT INTO users (business_id, company_name, username, email, phone, industry, role, status, password)
-         VALUES ("002", "Burger Barn", "admin002", "admin002@example.com", "9876543211", "Fast Food", "Admin", "Active", "hash123")`
+        `INSERT INTO users (business_id, company_name, username, email, phone, industry, role, password)
+         VALUES ("002", "Burger Barn", "admin002", "admin002@example.com", "9876543211", "Fast Food", "Admin", "hash123")`
       );
       biz2Id = ins2.insertId;
     } else {

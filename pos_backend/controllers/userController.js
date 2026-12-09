@@ -18,6 +18,7 @@ const {
   resolveWriteLocationIds,
   validateLocationIdsForBusiness,
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   hydrateLocationsMap,
   hydrateLocationOverridesMap,
   syncEntityLocations,
@@ -55,8 +56,7 @@ function parseJsonIdArray(raw) {
 }
 
 // Never selected with `SELECT *` — the password hash must not leave the server.
-const PUBLIC_COLUMNS = `id, business_id, username, email, role, status,
-                        sales_commission_percentage, commission_mode, created_at, updated_at`;
+const PUBLIC_COLUMNS = `id, business_id, username, email, role, created_at, updated_at`;
 
 /**
  * Validates an optional, nullable sales commission percentage (0–100).
@@ -156,17 +156,28 @@ async function hydrateUsersCommissionGroups(usersList, businessId, { readLocId =
   if (userIds.length > 0) {
     try {
       const ph = userIds.map(() => '?').join(', ');
+      const cglOvJoin = readLocId
+        ? {
+            joinSql: 'LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?',
+            params: [Number(readLocId)],
+          }
+        : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl_ov', {});
       const [rows] = await db.execute(
-        `SELECT ucg.user_id, cg.id, cg.name, cg.target_type, cg.commission_type,
-                cg.minimum_units, cg.minimum_order_amount, cg.commission_value, cg.status
+        `SELECT ucg.user_id, cg.id, cg.name, cg.target_type,
+                COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                COALESCE(cgl_ov.commission_value, 0.00) AS commission_value,
+                COALESCE(cgl_ov.status, 'Active') AS status
            FROM user_commission_groups ucg
            INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+           ${cglOvJoin.joinSql}
           WHERE ucg.business_id = ?
             AND cg.business_id = ?
             AND cg.is_deleted = 0
             AND ucg.user_id IN (${ph})
           ORDER BY cg.name ASC`,
-        [businessId, businessId, ...userIds]
+        [...cglOvJoin.params, businessId, businessId, ...userIds]
       );
       for (const r of rows) {
         const uid = Number(r.user_id);
@@ -186,11 +197,17 @@ async function hydrateUsersCommissionGroups(usersList, businessId, { readLocId =
       }
 
       const [allGroupsRows] = await db.execute(
-        `SELECT id, name, target_type, commission_type, minimum_units, minimum_order_amount, commission_value, status
-           FROM commission_groups
-          WHERE business_id = ? AND is_deleted = 0
-          ORDER BY name ASC`,
-        [businessId]
+        `SELECT cg.id, cg.name, cg.target_type,
+                COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                COALESCE(cgl_ov.commission_value, 0.00) AS commission_value,
+                COALESCE(cgl_ov.status, 'Active') AS status
+           FROM commission_groups cg
+           ${cglOvJoin.joinSql}
+          WHERE cg.business_id = ? AND cg.is_deleted = 0
+          ORDER BY cg.name ASC`,
+        [...cglOvJoin.params, businessId]
       );
       for (const r of allGroupsRows) {
         bizGroupById.set(Number(r.id), {
@@ -234,18 +251,19 @@ async function hydrateUsersCommissionGroups(usersList, businessId, { readLocId =
     const singleLocOv = readLocId
       ? overrides.find((ov) => Number(ov.location_id) === Number(readLocId))
       : null;
+    const repOv = singleLocOv || overrides[0] || null;
 
     const effStatus = u.role === 'Admin'
-      ? u.status
-      : (singleLocOv && singleLocOv.status ? singleLocOv.status : u.status);
+      ? 'Active'
+      : ((repOv && repOv.status) || 'Active');
     const effMode = u.role === 'Admin'
-      ? (u.commission_mode || 'none')
-      : ((singleLocOv && singleLocOv.commission_mode) || u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none'));
+      ? 'none'
+      : ((repOv && repOv.commission_mode) || 'none');
     const effPct = u.role === 'Admin'
-      ? u.sales_commission_percentage
-      : (singleLocOv && singleLocOv.sales_commission_percentage !== null && singleLocOv.sales_commission_percentage !== undefined
-        ? singleLocOv.sales_commission_percentage
-        : u.sales_commission_percentage);
+      ? null
+      : (repOv && repOv.sales_commission_percentage !== null && repOv.sales_commission_percentage !== undefined
+        ? repOv.sales_commission_percentage
+        : null);
     const effGroups = singleLocOv && u.role !== 'Admin' ? singleLocOv.commission_groups : baseGroups;
     const effGroupIds = singleLocOv && u.role !== 'Admin' ? singleLocOv.commission_group_ids : baseGroupIds;
 
@@ -362,25 +380,22 @@ async function getUsers(req, res) {
     const total = countResult[0].total;
 
     // Aggregate stats (across authorized scope, accounting for per-location status)
-    const [statsRows] = readLocId
-      ? await db.execute(
-        `SELECT
-           COUNT(*) AS total_all,
-           SUM(CASE WHEN u.role = 'Admin' THEN u.status = 'Active' ELSE COALESCE(ul_ov.status, u.status) = 'Active' END) AS active_count,
-           SUM(CASE WHEN u.role = 'Admin' THEN u.status = 'Inactive' ELSE COALESCE(ul_ov.status, u.status) = 'Inactive' END) AS inactive_count
-         FROM users u
-         LEFT JOIN user_locations ul_ov ON ul_ov.user_id = u.id AND ul_ov.location_id = ?
-         ${statsWhereStr}`,
-        [readLocId, ...statsParams]
-      )
-      : await db.execute(
-        `SELECT
-           COUNT(*) AS total_all,
-           SUM(u.status = 'Active') AS active_count,
-           SUM(u.status = 'Inactive') AS inactive_count
-         FROM users u ${statsWhereStr}`,
-        statsParams
-      );
+    const statsOvJoin = readLocId
+      ? {
+          joinSql: 'LEFT JOIN user_locations ul_ov ON ul_ov.user_id = u.id AND ul_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('user_locations', 'user_id', 'u', 'ul_ov', req);
+    const [statsRows] = await db.execute(
+      `SELECT
+         COUNT(*) AS total_all,
+         SUM(CASE WHEN u.role = 'Admin' THEN 1 ELSE COALESCE(ul_ov.status, 'Active') = 'Active' END) AS active_count,
+         SUM(CASE WHEN u.role = 'Admin' THEN 0 ELSE COALESCE(ul_ov.status, 'Active') = 'Inactive' END) AS inactive_count
+       FROM users u
+       ${statsOvJoin.joinSql}
+       ${statsWhereStr}`,
+      [...statsOvJoin.params, ...statsParams]
+    );
     const stats = statsRows[0] || { total_all: 0, active_count: 0, inactive_count: 0 };
 
     // Paginated data
@@ -522,16 +537,13 @@ async function addUser(req, res) {
     // role is never taken from the request, so this endpoint cannot be used to
     // mint a second Admin for the business.
     const [result] = await conn.execute(
-      `INSERT INTO users (business_id, username, email, password, role, status, sales_commission_percentage, commission_mode)
-       VALUES (?, ?, ?, ?, 'Staff', ?, ?, ?)`,
+      `INSERT INTO users (business_id, username, email, password, role)
+       VALUES (?, ?, ?, ?, 'Staff')`,
       [
         business_id,
         trimmedUsername,
         normalizedEmail,
         hashedPassword,
-        status || 'Active',
-        nextCommissionPct,
-        nextMode,
       ]
     );
 
@@ -949,29 +961,23 @@ async function updateUser(req, res) {
     if (wantsNewPassword) {
       const hashedPassword = await bcrypt.hash(password, 10);
       await conn.execute(
-        `UPDATE users SET username = ?, email = ?, password = ?, status = ?, sales_commission_percentage = ?, commission_mode = ?
+        `UPDATE users SET username = ?, email = ?, password = ?
           WHERE id = ? AND business_id = ?`,
         [
           trimmedUsername,
           normalizedEmail,
           hashedPassword,
-          status || existing.status,
-          nextCommissionPct,
-          nextMode,
           id,
           business_id,
         ]
       );
     } else {
       await conn.execute(
-        `UPDATE users SET username = ?, email = ?, status = ?, sales_commission_percentage = ?, commission_mode = ?
+        `UPDATE users SET username = ?, email = ?
           WHERE id = ? AND business_id = ?`,
         [
           trimmedUsername,
           normalizedEmail,
-          status || existing.status,
-          nextCommissionPct,
-          nextMode,
           id,
           business_id,
         ]
@@ -1101,11 +1107,6 @@ async function updateUserStatus(req, res) {
         USER_OVERRIDE_COLS
       );
     } else {
-      await db.execute('UPDATE users SET status = ? WHERE id = ? AND business_id = ?', [
-        status,
-        id,
-        business_id,
-      ]);
       await db.execute('UPDATE user_locations SET status = ? WHERE user_id = ? AND business_id = ?', [
         status,
         id,

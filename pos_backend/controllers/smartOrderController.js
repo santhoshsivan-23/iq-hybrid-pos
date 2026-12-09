@@ -24,10 +24,11 @@ const {
   buildJunctionLocationFilterSql,
   resolveWriteLocationIds,
   getDefaultLocationForBusiness,
+  buildDefaultOverrideJoinSql,
 } = require('../utils/locationValidator');
 
 function buildActiveCategoryForLocationSql(catAlias = 'c', prodAlias = 'p', catLocAlias = 'cl_ov') {
-  return ` AND (${prodAlias}.category_id IS NULL OR ${catAlias}.id IS NULL OR (COALESCE(${catLocAlias}.status, ${catAlias}.status) = 'Active' AND (${catLocAlias}.category_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM category_locations cl_any WHERE cl_any.category_id = ${catAlias}.id))))`;
+  return ` AND (${prodAlias}.category_id IS NULL OR ${catAlias}.id IS NULL OR (COALESCE(${catLocAlias}.status, 'Active') = 'Active' AND (${catLocAlias}.category_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM category_locations cl_any WHERE cl_any.category_id = ${catAlias}.id))))`;
 }
 
 async function resolveSmartOrderLocation(req, businessId) {
@@ -71,9 +72,12 @@ async function hydrateSmartOrderProducts(products, businessId, { normalizeTopSel
     prod.modifiers = [];
 
     if (prod.product_type === 'combo') {
+      const comboDefJoin = !singleLoc
+        ? buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {})
+        : null;
       const comboSql = singleLoc
         ? `SELECT ci.id AS combo_item_id, p.id, p.id AS item_product_id, p.business_id,
-                  p.name, COALESCE(pl_ov.price, p.price) AS price, p.category_id,
+                  p.name, COALESCE(pl_ov.price, 0) AS price, p.category_id,
                   c.name AS category_name, p.product_type
            FROM combo_items ci
            JOIN products p ON ci.item_product_id = p.id
@@ -82,9 +86,10 @@ async function hydrateSmartOrderProducts(products, businessId, { normalizeTopSel
            WHERE ci.combo_id = ?
            ORDER BY p.id ASC`
         : `SELECT ci.id AS combo_item_id, p.id, p.id AS item_product_id, p.business_id,
-                  p.name, p.price, p.category_id, c.name AS category_name, p.product_type
+                  p.name, COALESCE(pl_ov.price, 0) AS price, p.category_id, c.name AS category_name, p.product_type
            FROM combo_items ci
            JOIN products p ON ci.item_product_id = p.id
+           ${comboDefJoin.joinSql}
            LEFT JOIN categories c ON p.category_id = c.id
            WHERE ci.combo_id = ?
            ORDER BY p.id ASC`;
@@ -153,24 +158,28 @@ async function getSmartOrderProducts(req, res) {
     const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, effectiveBiz);
 
     const singleLoc = Boolean(locationId);
+    const defProdJoin = !singleLoc
+      ? buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {})
+      : null;
     const plJoin = singleLoc
       ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
-      : '';
+      : ` ${defProdJoin.joinSql}`;
     const catLocCond = singleLoc ? buildActiveCategoryForLocationSql('c', 'p', 'cl_ov') : '';
+    const statusCond = singleLoc ? "COALESCE(pl_ov.status, 'Active') = 'Active'" : "COALESCE(pl_ov.status, 'Active') = 'Active'";
     let sql = `
-      SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
+      SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}${catLocCond}
+      WHERE ${statusCond}${catLocCond}
     `;
     let countSql = `
       SELECT COUNT(*) AS total
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"}${catLocCond}
+      WHERE ${statusCond}${catLocCond}
     `;
-    const params = singleLoc ? [locationId, locationId] : [];
-    const countParams = singleLoc ? [locationId, locationId] : [];
+    const params = singleLoc ? [locationId, locationId] : [...defProdJoin.params];
+    const countParams = singleLoc ? [locationId, locationId] : [...defProdJoin.params];
 
     sql += ' AND p.business_id = ?';
     countSql += ' AND p.business_id = ?';
@@ -264,11 +273,14 @@ async function searchSmartOrderProducts(req, res) {
     const { locationId, allowedLocationIds } = await resolveSmartOrderLocation(req, effectiveBiz);
     const wildcard = `%${searchTerm}%`;
     const singleLoc = Boolean(locationId);
-    const params = singleLoc ? [locationId, locationId, effectiveBiz] : [effectiveBiz];
+    const defProdJoin = !singleLoc
+      ? buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {})
+      : null;
+    const params = singleLoc ? [locationId, locationId, effectiveBiz] : [...defProdJoin.params, effectiveBiz];
     let locSql = '';
     const plJoin = singleLoc
       ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
-      : '';
+      : ` ${defProdJoin.joinSql}`;
     const catLocCond = singleLoc ? buildActiveCategoryForLocationSql('c', 'p', 'cl_ov') : '';
     if (!singleLoc && Array.isArray(allowedLocationIds)) {
       if (allowedLocationIds.length === 0) {
@@ -279,10 +291,10 @@ async function searchSmartOrderProducts(req, res) {
     }
 
     let sql = `
-      SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc })}, c.name AS category_name
+      SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id${plJoin}
-      WHERE ${singleLoc ? "COALESCE(pl_ov.status, p.status) = 'Active'" : "p.status = 'Active'"} AND p.business_id = ?${catLocCond}${locSql}
+      WHERE COALESCE(pl_ov.status, 'Active') = 'Active' AND p.business_id = ?${catLocCond}${locSql}
         AND (
           p.name LIKE ?
           OR p.sku LIKE ?
@@ -423,9 +435,12 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId 
   const limitNum = Math.max(1, Math.min(20, parseInt(limit, 10) || 5));
   const locSql = buildOptionalLocationFilterSql('o.location_id', { locationId, allowedLocationIds });
   const singleLoc = Boolean(locationId);
+  const defProdJoin = !singleLoc
+    ? buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {})
+    : null;
   const plJoin = singleLoc
     ? ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-    : '';
+    : ` ${defProdJoin.joinSql}`;
   const prodLocParams = [];
   let prodLocSql = '';
   if (!singleLoc && Array.isArray(allowedLocationIds) && allowedLocationIds.length > 0) {
@@ -433,11 +448,11 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId 
     prodLocParams.push(...allowedLocationIds);
   }
 
-  const priceExpr = singleLoc ? 'COALESCE(pl_ov.price, p.price)' : 'p.price';
-  const statusExpr = singleLoc ? 'COALESCE(pl_ov.status, p.status)' : 'p.status';
-  const stockExpr = singleLoc ? 'COALESCE(pl_ov.stock, p.stock, 0)' : 'p.stock';
-  const stockStatusExpr = singleLoc ? 'COALESCE(pl_ov.stock_status, p.stock_status)' : 'p.stock_status';
-  const trackStockExpr = singleLoc ? 'COALESCE(pl_ov.track_stock, p.track_stock)' : 'p.track_stock';
+  const priceExpr = 'COALESCE(pl_ov.price, 0)';
+  const statusExpr = "COALESCE(pl_ov.status, 'Active')";
+  const stockExpr = 'COALESCE(pl_ov.stock, 0)';
+  const stockStatusExpr = "COALESCE(pl_ov.stock_status, 'InStock')";
+  const trackStockExpr = 'COALESCE(pl_ov.track_stock, 0)';
 
   const sql = `
     SELECT 
@@ -485,7 +500,7 @@ async function getTopSellingProductsLast3Days(businessId, limit = 5, locationId 
 
   const queryParams = singleLoc
     ? [Number(locationId), Number(locationId), businessId, ...locSql.params, ...prodLocParams]
-    : [businessId, ...locSql.params, ...prodLocParams];
+    : [...defProdJoin.params, businessId, ...locSql.params, ...prodLocParams];
   const [products] = await db.execute(sql, queryParams);
 
   await hydrateSmartOrderProducts(products, businessId, { normalizeTopSelling: true, locationId });
@@ -718,22 +733,34 @@ async function getSmartOrderCartConfig(req, res) {
       : "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('tax_percentage', 'round_off_enabled', 'round_off_type', 'round_off_value') AND business_id = ?";
     const settingParams = resolvedLocId ? [businessId, resolvedLocId] : [businessId];
 
+    const defPmJoin = !resolvedLocId
+      ? buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', {})
+      : null;
     const pmSql = resolvedLocId
       ? `SELECT pm.id, pm.name, pm.code,
-                COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
-                COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
-                COALESCE(pml_ov.display_order, pm.display_order) AS display_order
+                COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+                COALESCE(pml_ov.available_in, 'Both') AS available_in,
+                COALESCE(pml_ov.display_order, 0) AS display_order
            FROM payment_methods pm
            LEFT JOIN payment_method_locations pml_ov
              ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
-          WHERE (COALESCE(pml_ov.is_enabled, pm.is_enabled) = 1 OR COALESCE(pml_ov.is_enabled, pm.is_enabled) = '1' OR COALESCE(pml_ov.is_enabled, pm.is_enabled) = true)
-            AND (LOWER(COALESCE(pml_ov.available_in, pm.available_in)) IN ('smart ordering', 'smart_ordering', 'both') OR COALESCE(pml_ov.available_in, pm.available_in) IS NULL)
+          WHERE (COALESCE(pml_ov.is_enabled, 1) = 1 OR COALESCE(pml_ov.is_enabled, 1) = '1' OR COALESCE(pml_ov.is_enabled, 1) = true)
+            AND (LOWER(COALESCE(pml_ov.available_in, 'Both')) IN ('smart ordering', 'smart_ordering', 'both'))
             AND pm.business_id = ?
             AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?)
                  OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))
-          ORDER BY COALESCE(pml_ov.display_order, pm.display_order) ASC, pm.id ASC`
-      : "SELECT id, name, code, is_enabled, available_in, display_order FROM payment_methods WHERE (is_enabled = 1 OR is_enabled = '1' OR is_enabled = true) AND (LOWER(available_in) IN ('smart ordering', 'smart_ordering', 'both') OR available_in IS NULL) AND business_id = ? ORDER BY display_order ASC, id ASC";
-    const pmParams = resolvedLocId ? [resolvedLocId, businessId, resolvedLocId] : [businessId];
+          ORDER BY COALESCE(pml_ov.display_order, 0) ASC, pm.id ASC`
+      : `SELECT pm.id, pm.name, pm.code,
+                COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+                COALESCE(pml_ov.available_in, 'Both') AS available_in,
+                COALESCE(pml_ov.display_order, 0) AS display_order
+           FROM payment_methods pm
+           ${defPmJoin.joinSql}
+          WHERE (COALESCE(pml_ov.is_enabled, 1) = 1 OR COALESCE(pml_ov.is_enabled, 1) = '1' OR COALESCE(pml_ov.is_enabled, 1) = true)
+            AND (LOWER(COALESCE(pml_ov.available_in, 'Both')) IN ('smart ordering', 'smart_ordering', 'both'))
+            AND pm.business_id = ?
+          ORDER BY COALESCE(pml_ov.display_order, 0) ASC, pm.id ASC`;
+    const pmParams = resolvedLocId ? [resolvedLocId, businessId, resolvedLocId] : [...defPmJoin.params, businessId];
 
     const [
       [settingRows],

@@ -46,8 +46,27 @@ async function resolveUserLocationContext(user) {
     const activeAllowed = allowed.filter((l) => l.status === 'Active');
     const def = activeAllowed.find((l) => l.is_default) || activeAllowed[0] || (await getDefaultLocationForBusiness(user.business_id, db));
     const defaultId = def ? Number(def.id) : null;
+    let effectiveStatus = 'Active';
+    let salesCommissionPct = null;
+    try {
+      const [ulRows] = await db.execute(
+        'SELECT location_id, status, sales_commission_percentage FROM user_locations WHERE user_id = ?',
+        [user.id]
+      );
+      if (ulRows.length > 0) {
+        if (user.role === 'Staff' && ulRows.every((r) => String(r.status || 'Active') === 'Inactive')) {
+          effectiveStatus = 'Inactive';
+        }
+        const match = (defaultId && ulRows.find((r) => Number(r.location_id) === defaultId)) || ulRows[0];
+        if (match && match.sales_commission_percentage !== null && match.sales_commission_percentage !== undefined) {
+          salesCommissionPct = Number(match.sales_commission_percentage);
+        }
+      }
+    } catch (_) {}
     return {
       location_id: defaultId,
+      effective_status: effectiveStatus,
+      sales_commission_percentage: salesCommissionPct,
       allowed_locations: allowed.map((l) => ({
         id: Number(l.id),
         name: l.name,
@@ -59,6 +78,8 @@ async function resolveUserLocationContext(user) {
   } catch (_) {
     return {
       location_id: null,
+      effective_status: 'Active',
+      sales_commission_percentage: null,
       allowed_locations: [],
     };
   }
@@ -79,10 +100,10 @@ function publicUser(user, expirationDate, companyNameOverride, locationContext =
     phone: user.phone,
     industry: user.industry,
     role: user.role,
-    status: user.status,
+    status: locationContext.effective_status || user.status || 'Active',
     sales_commission_percentage:
-      user.sales_commission_percentage != null
-        ? Number(user.sales_commission_percentage)
+      locationContext.sales_commission_percentage !== undefined && locationContext.sales_commission_percentage !== null
+        ? Number(locationContext.sales_commission_percentage)
         : null,
     created_at: user.created_at,
     expiration_date: toDateString(expirationDate),
@@ -446,10 +467,9 @@ async function loginExistingUser(res, user, password) {
     });
   }
 
-  // Deactivated accounts keep their credentials but lose access. Checked only
-  // after the password matched, so the specific message is never a way for a
-  // stranger to learn which usernames exist.
-  if (user.status === 'Inactive') {
+  // Deactivated staff accounts keep their credentials but lose access when all assigned locations are inactive.
+  const locCtx = await resolveUserLocationContext(user);
+  if (locCtx.effective_status === 'Inactive') {
     return res.status(403).json({
       success: false,
       message: 'This account is deactivated. Please contact your administrator.',
@@ -481,7 +501,6 @@ async function loginExistingUser(res, user, password) {
     }
   } catch (_) {}
 
-  const locCtx = await resolveUserLocationContext(user);
   if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
     const [ulCount] = await db.execute(
       'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
@@ -884,7 +903,8 @@ async function validateSession(req, res) {
       });
     }
 
-    if (user.status === 'Inactive') {
+    const locCtx = await resolveUserLocationContext(user);
+    if (locCtx.effective_status === 'Inactive') {
       return res.status(403).json({
         success: false,
         code: 'ACCOUNT_INACTIVE',
@@ -915,8 +935,7 @@ async function validateSession(req, res) {
       }
     } catch (_) {}
 
-    const locCtx = await resolveUserLocationContext(user);
-  if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
+    if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
     const [ulCount] = await db.execute(
       'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
       [user.id]

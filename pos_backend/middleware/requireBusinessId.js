@@ -65,7 +65,7 @@ async function requireBusinessId(req, res, next) {
     // Fallback to users table if businesses table hasn't recorded this tenant yet
     if (!rows || rows.length === 0) {
       [rows] = await db.execute(
-        `SELECT id, business_id, company_name, owner_name, email, phone, status 
+        `SELECT id, business_id, company_name, owner_name, email, phone, 'Active' AS status 
          FROM users 
          WHERE business_id = ? 
          ORDER BY (CASE WHEN role = 'Admin' THEN 0 ELSE 1 END), id ASC 

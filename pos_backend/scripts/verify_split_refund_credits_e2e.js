@@ -278,11 +278,17 @@ async function main() {
     const [existingPP] = await db.query("SELECT id FROM payment_methods WHERE LOWER(TRIM(name)) = 'phonepe' LIMIT 1");
     let tempPhonePeId = null;
     if (existingPP.length === 0) {
+      const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+      const defLoc = await getDefaultLocationForBusiness(TEST_BIZ, db);
       const [insPP] = await db.query(
-        "INSERT INTO payment_methods (name, code, is_enabled, display_order, available_in, is_permanent, business_id) VALUES ('PhonePe', 'phonepe', 1, 9, 'POS', 0, ?)",
+        "INSERT INTO payment_methods (name, code, is_permanent, business_id) VALUES ('PhonePe', 'phonepe', 0, ?)",
         [TEST_BIZ]
       );
       tempPhonePeId = insPP.insertId;
+      await db.query(
+        "INSERT INTO payment_method_locations (business_id, payment_method_id, location_id, is_enabled, display_order, available_in) VALUES (?, ?, ?, 1, 9, 'POS')",
+        [TEST_BIZ, tempPhonePeId, defLoc.id]
+      );
     }
     try {
       const ordPhonePe = await placeOrder({

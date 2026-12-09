@@ -22,6 +22,7 @@ const {
 } = require('../utils/modifierHelper');
 const {
   PRODUCT_OVERRIDE_COLS,
+  buildDefaultOverrideJoinSql,
   buildEffectiveProductSelectSql,
   validateLocationIdsForBusiness,
   resolveWriteLocationIds,
@@ -96,11 +97,6 @@ async function ensureTablesExist() {
       await db.execute("ALTER TABLE products ADD COLUMN product_type ENUM('normal', 'modifier', 'combo') NOT NULL DEFAULT 'normal'");
     }
 
-    const [labelCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'label_printer_enabled'");
-    if (labelCols.length === 0) {
-      await db.execute('ALTER TABLE products ADD COLUMN label_printer_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER track_stock');
-    }
-
     // Retained for products that carry a manufacturer's number and no SKU of
     // their own. The SKU is what a scan resolves against now, so nothing writes
     // this any more — but a value already stored here must keep scanning, which
@@ -108,21 +104,6 @@ async function ensureTablesExist() {
     const [barcodeCols] = await db.execute("SHOW COLUMNS FROM products LIKE 'barcode'");
     if (barcodeCols.length === 0) {
       await db.execute('ALTER TABLE products ADD COLUMN barcode VARCHAR(64) NULL AFTER sku');
-    }
-
-    const scheduleColumns = [
-      ['serving_start_date', 'DATE NULL DEFAULT NULL'],
-      ['serving_end_date', 'DATE NULL DEFAULT NULL'],
-      ['serving_start_time', 'TIME NULL DEFAULT NULL'],
-      ['serving_end_time', 'TIME NULL DEFAULT NULL'],
-      ['serving_days', 'VARCHAR(64) NULL DEFAULT NULL'],
-      ['serving_sequence', 'INT NULL DEFAULT NULL'],
-    ];
-    for (const [colName, colDef] of scheduleColumns) {
-      const [colRows] = await db.execute(`SHOW COLUMNS FROM products LIKE '${colName}'`);
-      if (colRows.length === 0) {
-        await db.execute(`ALTER TABLE products ADD COLUMN ${colName} ${colDef}`);
-      }
     }
 
     // Indexed because scanning is on the critical path of a sale: the lookup
@@ -235,24 +216,21 @@ ensureTablesExist();
 // ─────────────────────────────────────────
 async function getComboItemsForProduct(comboId, locationId = null) {
   const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-  const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(locIdNum) });
-  const joinLocSql = locIdNum
-    ? 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-    : '';
-  const joinCatSql = locIdNum
-    ? 'LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
-    : '';
-  const params = locIdNum ? [locIdNum, locIdNum, comboId] : [comboId];
+  const ovJoin = locIdNum
+    ? {
+        joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+        params: [locIdNum],
+      }
+    : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {});
   const [rows] = await db.execute(
-    `SELECT ${selectFields}, c.name AS category_name
+    `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
        FROM combo_items ci
        JOIN products p ON ci.item_product_id = p.id
-       ${joinLocSql}
+       ${ovJoin.joinSql}
        LEFT JOIN categories c ON p.category_id = c.id
-       ${joinCatSql}
       WHERE ci.combo_id = ?
       ORDER BY p.id ASC`,
-    params
+    [...ovJoin.params, comboId]
   );
 
   const formattedItems = [];
@@ -530,9 +508,8 @@ async function createProductForBusiness({
 
   const [result] = await db.execute(
     `INSERT INTO products
-      (business_id, name, subtitle, category_id, sku, barcode, brand, price, stock, track_stock, label_printer_enabled, status, stock_status, image_url, product_type,
-       serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (business_id, name, subtitle, category_id, sku, barcode, brand, image_url, product_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       businessId,
       trimmedName,
@@ -541,20 +518,8 @@ async function createProductForBusiness({
       trimmedSku,
       normalizedBarcode,
       trimmedBrand,
-      productPrice,
-      productStock,
-      trackStockVal,
-      labelPrinterVal,
-      productStatus,
-      productStockStatus,
       trimmedImageUrl,
       validProductType,
-      schedule.serving_start_date,
-      schedule.serving_end_date,
-      schedule.serving_start_time,
-      schedule.serving_end_time,
-      schedule.serving_days,
-      schedule.serving_sequence,
     ]
   );
 
@@ -564,6 +529,7 @@ async function createProductForBusiness({
     price: productPrice,
     stock: productStock,
     track_stock: trackStockVal,
+    label_printer_enabled: labelPrinterVal,
     stock_status: productStockStatus,
     status: productStatus,
     serving_start_date: schedule.serving_start_date,
@@ -616,11 +582,12 @@ async function createProductForBusiness({
   }
 
   const [newProd] = await db.execute(
-    `SELECT p.*, c.name AS category_name 
-     FROM products p 
-     LEFT JOIN categories c ON p.category_id = c.id 
-     WHERE p.id = ?`,
-    [productId]
+    `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
+       FROM products p
+       LEFT JOIN categories c ON p.category_id = c.id
+       LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+      WHERE p.id = ?`,
+    [assignedLocationIds[0], productId]
   );
 
   const formattedProduct = await formatProduct(newProd[0]);
@@ -813,31 +780,32 @@ async function getProducts(req, res) {
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
     const catLocFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
 
+    const ovJoin = singleLocId
+      ? {
+          joinSql: 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [singleLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+
     if (all === 'true') {
-      const allJoinSql = singleLocId
-        ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-        : '';
       const allWhere = singleLocId ? 'p.business_id = ?' : `p.business_id = ? AND ${prodLocFilter.clause}`;
-      const allParams = singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params];
-      const allSelect = singleLocId
-        ? `p.id, p.business_id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.sku, p.category_id,
-           COALESCE(pl_ov.status, p.status) AS status, p.product_type, p.image_url, p.label_printer_enabled,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_start_date ELSE p.serving_start_date END AS serving_start_date,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_end_date ELSE p.serving_end_date END AS serving_end_date,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_start_time ELSE p.serving_start_time END AS serving_start_time,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_end_time ELSE p.serving_end_time END AS serving_end_time,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_days ELSE p.serving_days END AS serving_days,
-           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_sequence ELSE p.serving_sequence END AS serving_sequence,
-           c.name AS category_name`
-        : `p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
-           p.product_type, p.image_url, p.label_printer_enabled,
-           p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
-           p.serving_days, p.serving_sequence,
+      const allParams = singleLocId
+        ? [...ovJoin.params, businessId]
+        : [...ovJoin.params, businessId, ...prodLocFilter.params];
+      const allSelect = `p.id, p.business_id, p.name, COALESCE(pl_ov.price, 0.00) AS price, p.sku, p.category_id,
+           COALESCE(pl_ov.status, 'Active') AS status, p.product_type, p.image_url,
+           COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled,
+           pl_ov.serving_start_date AS serving_start_date,
+           pl_ov.serving_end_date AS serving_end_date,
+           pl_ov.serving_start_time AS serving_start_time,
+           pl_ov.serving_end_time AS serving_end_time,
+           pl_ov.serving_days AS serving_days,
+           pl_ov.serving_sequence AS serving_sequence,
            c.name AS category_name`;
       const [rows] = await db.execute(`
         SELECT ${allSelect}
         FROM products p
-        ${allJoinSql}
+        ${ovJoin.joinSql}
         LEFT JOIN categories c ON p.category_id = c.id
         WHERE ${allWhere}
         ORDER BY p.name ASC
@@ -871,25 +839,24 @@ async function getProducts(req, res) {
     const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    const joinSql = singleLocId
-      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-      : '';
-    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov');
     let countSql = `
       SELECT COUNT(*) as total
       FROM products p
-      ${joinSql}
+      ${ovJoin.joinSql}
       LEFT JOIN categories c ON p.category_id = c.id
     `;
     let dataSql = `
       SELECT ${selectFields}, c.name AS category_name
       FROM products p
-      ${joinSql}
+      ${ovJoin.joinSql}
       LEFT JOIN categories c ON p.category_id = c.id
     `;
 
     const whereClauses = singleLocId ? ['p.business_id = ?'] : ['p.business_id = ?', prodLocFilter.clause];
-    const queryParams = singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params];
+    const queryParams = singleLocId
+      ? [...ovJoin.params, businessId]
+      : [...ovJoin.params, businessId, ...prodLocFilter.params];
 
     const hasSearch = Boolean(search && String(search).trim() !== '');
     if (hasSearch) {
@@ -901,7 +868,7 @@ async function getProducts(req, res) {
     }
 
     if (status && (status === 'Active' || status === 'Inactive')) {
-      whereClauses.push(singleLocId ? 'COALESCE(pl_ov.status, p.status) = ?' : 'p.status = ?');
+      whereClauses.push("COALESCE(pl_ov.status, 'Active') = ?");
       queryParams.push(status);
     }
 
@@ -923,11 +890,7 @@ async function getProducts(req, res) {
     if (updated_since && String(updated_since).trim() !== '') {
       const parsedSince = new Date(updated_since);
       if (!isNaN(parsedSince.getTime())) {
-        whereClauses.push(
-          singleLocId
-            ? 'GREATEST(p.updated_at, COALESCE(pl_ov.updated_at, p.updated_at)) > ?'
-            : 'p.updated_at > ?'
-        );
+        whereClauses.push('GREATEST(p.updated_at, COALESCE(pl_ov.updated_at, p.updated_at)) > ?');
         queryParams.push(parsedSince);
       }
     }
@@ -978,15 +941,15 @@ async function getProducts(req, res) {
     );
     const [statActiveItems] = await db.execute(
       singleLocId
-        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.status, p.status) = 'Active'`
-        : `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.status = 'Active' AND ${prodLocFilter.clause}`,
-      singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params]
+        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.status, 'Active') = 'Active'`
+        : `SELECT COUNT(*) as cnt FROM products p ${ovJoin.joinSql} WHERE p.business_id = ? AND COALESCE(pl_ov.status, 'Active') = 'Active' AND ${prodLocFilter.clause}`,
+      singleLocId ? [singleLocId, businessId] : [...ovJoin.params, businessId, ...prodLocFilter.params]
     );
     const [statLowStock] = await db.execute(
       singleLocId
-        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.track_stock, p.track_stock) = 1 AND COALESCE(pl_ov.stock, p.stock, 0) < 10`
-        : `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.track_stock = 1 AND p.stock < 10 AND ${prodLocFilter.clause}`,
-      singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params]
+        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.track_stock, 0) = 1 AND COALESCE(pl_ov.stock, 0) < 10`
+        : `SELECT COUNT(*) as cnt FROM products p ${ovJoin.joinSql} WHERE p.business_id = ? AND COALESCE(pl_ov.track_stock, 0) = 1 AND COALESCE(pl_ov.stock, 0) < 10 AND ${prodLocFilter.clause}`,
+      singleLocId ? [singleLocId, businessId] : [...ovJoin.params, businessId, ...prodLocFilter.params]
     );
 
     // Every Product API call from POS sends terminal_id (query param or header).
@@ -1031,16 +994,19 @@ async function getProductById(req, res) {
     const businessId = resolveExplicitBusinessId(req);
     const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
-    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
-    const joinSql = singleLocId
-      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-      : '';
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov');
+    const ovJoin = singleLocId
+      ? {
+          joinSql: 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [singleLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     let sql = `SELECT ${selectFields}, c.name AS category_name
        FROM products p
-       ${joinSql}
+       ${ovJoin.joinSql}
        LEFT JOIN categories c ON p.category_id = c.id
        WHERE p.id = ?${singleLocId ? '' : ` AND ${prodLocFilter.clause}`}`;
-    const params = singleLocId ? [singleLocId, id] : [id, ...prodLocFilter.params];
+    const params = singleLocId ? [...ovJoin.params, id] : [...ovJoin.params, id, ...prodLocFilter.params];
     if (businessId) {
       sql += ' AND p.business_id = ?';
       params.push(businessId);
@@ -1110,16 +1076,19 @@ async function getProductByBarcode(req, res) {
     const businessId = resolveExplicitBusinessId(req);
     const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
-    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
-    const joinSql = singleLocId
-      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
-      : '';
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov');
+    const ovJoin = singleLocId
+      ? {
+          joinSql: 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [singleLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     let sql = `SELECT ${selectFields}, c.name AS category_name
          FROM products p
-         ${joinSql}
+         ${ovJoin.joinSql}
          LEFT JOIN categories c ON p.category_id = c.id
         WHERE (p.sku = ? OR p.barcode = ?)${singleLocId ? '' : ` AND ${prodLocFilter.clause}`}`;
-    const params = singleLocId ? [singleLocId, code, code] : [code, code, ...prodLocFilter.params];
+    const params = singleLocId ? [...ovJoin.params, code, code] : [...ovJoin.params, code, code, ...prodLocFilter.params];
     if (businessId) {
       sql += ' AND p.business_id = ?';
       params.push(businessId);
@@ -1201,6 +1170,11 @@ function buildProductLocationOverrideValues(input = {}, baseRow = {}, { requireP
   const statusInput = input.status !== undefined ? input.status : baseRow.status;
   const productStatus = statusInput === 'Inactive' ? 'Inactive' : 'Active';
 
+  const labelPrinterVal =
+    input.label_printer_enabled !== undefined
+      ? (parseLabelPrinterEnabled(input.label_printer_enabled) ? 1 : 0)
+      : (baseRow.label_printer_enabled ? 1 : 0);
+
   const schedRes = parseServingScheduleInput(input, baseRow);
   if (!schedRes.ok) {
     return { ok: false, message: schedRes.message };
@@ -1216,6 +1190,7 @@ function buildProductLocationOverrideValues(input = {}, baseRow = {}, { requireP
       stock: productStock,
       track_stock: trackStockVal,
       stock_status: productStockStatus,
+      label_printer_enabled: labelPrinterVal,
       status: productStatus,
       serving_start_date: schedule.serving_start_date,
       serving_end_date: schedule.serving_end_date,
@@ -1401,11 +1376,11 @@ async function updateProduct(req, res) {
 
     // Mode A: Assigning additional location(s) from the Edit location picker popup
     if (editScopeRaw === 'assign_locations') {
-      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || oldLocIds[0] || null;
       let baseRow = existing[0];
       if (sourceLocId) {
         const [srcRows] = await db.execute(
-          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}
+          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}
            FROM products p
            LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
            WHERE p.id = ?`,
@@ -1458,22 +1433,20 @@ async function updateProduct(req, res) {
       }
 
       const previewLocId = sourceLocId || scopeRes.updatedLocationIds[0] || null;
-      const [updatedRows] = previewLocId
-        ? await db.execute(
-          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-           WHERE p.id = ?`,
-          [previewLocId, id]
-        )
-        : await db.execute(
-          `SELECT p.*, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-           WHERE p.id = ?`,
-          [id]
-        );
+      const previewOvJoin = previewLocId
+        ? {
+            joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+            params: [previewLocId],
+          }
+        : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+      const [updatedRows] = await db.execute(
+        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id
+         ${previewOvJoin.joinSql}
+         WHERE p.id = ?`,
+        [...previewOvJoin.params, id]
+      );
       const formattedProduct = await formatProduct(updatedRows[0], { locationId: previewLocId });
 
       await emitProductUpdateAndSync({
@@ -1544,7 +1517,6 @@ async function updateProduct(req, res) {
         const normalizedBarcode = barcode === undefined ? normalizeCode(existing[0].barcode) : normalizeCode(barcode);
         const trimmedBrand = brand !== undefined ? (brand ? String(brand).trim() : null) : existing[0].brand;
         const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
-        const labelPrinterBool = label_printer_enabled !== undefined ? parseLabelPrinterEnabled(label_printer_enabled) : Boolean(existing[0].label_printer_enabled);
         const catId = category_id !== undefined ? (category_id ? parseInt(category_id, 10) : null) : existing[0].category_id;
 
         const conflict = await skuConflict(trimmedSku, id, effectiveBizId);
@@ -1562,9 +1534,9 @@ async function updateProduct(req, res) {
 
         await db.execute(
           `UPDATE products
-           SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, label_printer_enabled = ?, image_url = ?, product_type = ?
+           SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, image_url = ?, product_type = ?
            WHERE id = ?`,
-          [trimmedName, trimmedSubtitle, catId, trimmedSku, normalizedBarcode, trimmedBrand, labelPrinterBool ? 1 : 0, trimmedImageUrl, validProductType, id]
+          [trimmedName, trimmedSubtitle, catId, trimmedSku, normalizedBarcode, trimmedBrand, trimmedImageUrl, validProductType, id]
         );
         await db.execute('DELETE FROM combo_items WHERE combo_id = ?', [id]);
         if (validProductType === 'combo' && Array.isArray(combo_item_ids) && combo_item_ids.length > 0) {
@@ -1675,16 +1647,25 @@ async function updateProduct(req, res) {
 
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
-
-    const labelPrinterProvided = label_printer_enabled !== undefined;
-    const labelPrinterBool = labelPrinterProvided
-      ? parseLabelPrinterEnabled(label_printer_enabled)
-      : Boolean(existing[0].label_printer_enabled);
-    const labelPrinterVal = labelPrinterBool ? 1 : 0;
-
     const catId = category_id ? parseInt(category_id, 10) : null;
 
-    const masterOvRes = buildProductLocationOverrideValues(req.body || {}, existing[0], { requirePrice: true });
+    const baseOvJoin = (req.locationId || oldLocIds[0])
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [req.locationId || oldLocIds[0]],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+    const [baseProdRows] = await db.execute(
+      `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}
+       FROM products p
+       ${baseOvJoin.joinSql}
+       WHERE p.id = ?`,
+      [...baseOvJoin.params, id]
+    );
+    const baseProdRow = baseProdRows[0] || existing[0];
+    const prevMasterStock = parseInt(baseProdRow.stock, 10) || 0;
+
+    const masterOvRes = buildProductLocationOverrideValues(req.body || {}, baseProdRow, { requirePrice: true });
     if (!masterOvRes.ok) {
       return res.status(400).json({
         success: false,
@@ -1719,8 +1700,7 @@ async function updateProduct(req, res) {
 
     await db.execute(
       `UPDATE products
-       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, price = ?, stock = ?, track_stock = ?, label_printer_enabled = ?, status = ?, stock_status = ?, image_url = ?, product_type = ?,
-           serving_start_date = ?, serving_end_date = ?, serving_start_time = ?, serving_end_time = ?, serving_days = ?, serving_sequence = ?
+       SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, image_url = ?, product_type = ?
        WHERE id = ?`,
       [
         trimmedName,
@@ -1729,20 +1709,8 @@ async function updateProduct(req, res) {
         trimmedSku,
         normalizedBarcode,
         trimmedBrand,
-        mv.price,
-        mv.stock,
-        mv.track_stock,
-        labelPrinterVal,
-        mv.status,
-        mv.stock_status,
         trimmedImageUrl,
         validProductType,
-        mv.serving_start_date,
-        mv.serving_end_date,
-        mv.serving_start_time,
-        mv.serving_end_time,
-        mv.serving_days,
-        mv.serving_sequence,
         id,
       ]
     );
@@ -1771,13 +1739,13 @@ async function updateProduct(req, res) {
 
     const bId = effectiveBizId;
     const stockLocId = req.locationId || nextLocationIds[0] || null;
-    if (trackStockBool && productStock !== existing[0].stock) {
-      const qtyDiff = productStock - existing[0].stock;
+    if (trackStockBool && productStock !== prevMasterStock) {
+      const qtyDiff = productStock - prevMasterStock;
       try {
         await db.execute(
           `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
            VALUES (?, ?, ?, ?, 'Adjustment', ?, ?, ?, 'Stock updated in product edit')`,
-          [bId, stockLocId, id, req.user?.id || null, qtyDiff, existing[0].stock, productStock]
+          [bId, stockLocId, id, req.user?.id || null, qtyDiff, prevMasterStock, productStock]
         );
       } catch (smErr) {
         console.error('Failed to log stock movement on updateProduct:', smErr.message);
@@ -1813,12 +1781,19 @@ async function updateProduct(req, res) {
       }
     }
 
+    const updatedOvJoin = stockLocId
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [stockLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     const [updated] = await db.execute(
-      `SELECT p.*, c.name AS category_name 
-       FROM products p 
-       LEFT JOIN categories c ON p.category_id = c.id 
+      `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
+       FROM products p
+       ${updatedOvJoin.joinSql}
+       LEFT JOIN categories c ON p.category_id = c.id
        WHERE p.id = ?`,
-      [id]
+      [...updatedOvJoin.params, id]
     );
 
     const formattedProduct = await formatProduct(updated[0]);
@@ -1955,7 +1930,7 @@ async function updateStockStatus(req, res) {
       });
     }
 
-    let checkSql = 'SELECT id, business_id, track_stock, stock FROM products WHERE id = ?';
+    let checkSql = 'SELECT id, business_id FROM products WHERE id = ?';
     const checkParams = [id];
     if (explicitBizId) {
       checkSql += ' AND business_id = ?';
@@ -1999,32 +1974,26 @@ async function updateStockStatus(req, res) {
       );
       affectedLocIds = [targetLocId];
     } else {
-      await db.execute('UPDATE products SET stock_status = ? WHERE id = ?', [
-        stock_status,
-        id,
-      ]);
       await db.execute('UPDATE product_locations SET stock_status = ? WHERE product_id = ?', [
         stock_status,
         id,
       ]);
     }
 
-    const [rows] = targetLocId
-      ? await db.execute(
-        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-          WHERE p.id = ?`,
-        [targetLocId, id]
-      )
-      : await db.execute(
-        `SELECT p.*, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-          WHERE p.id = ?`,
-        [id]
-      );
+    const rowsOvJoin = targetLocId
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [targetLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+    const [rows] = await db.execute(
+      `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
+         FROM products p
+         ${rowsOvJoin.joinSql}
+         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.id = ?`,
+      [...rowsOvJoin.params, id]
+    );
 
     const formattedProduct = await formatProduct(rows[0], { locationId: targetLocId || null });
     const originTerminalId = resolveOriginTerminalId(req);
@@ -2079,7 +2048,7 @@ async function adjustStock(req, res) {
     const { adjustment, new_stock, notes, track_stock } = req.body;
     const explicitBizId = resolveExplicitBusinessId(req);
 
-    let checkSql = 'SELECT id, business_id, name, track_stock, stock, stock_status FROM products WHERE id = ?';
+    let checkSql = 'SELECT id, business_id, name FROM products WHERE id = ?';
     const checkParams = [id];
     if (explicitBizId) {
       checkSql += ' AND business_id = ?';
@@ -2110,16 +2079,27 @@ async function adjustStock(req, res) {
       }
     }
 
-    let effectiveRow = product;
+    let effectiveRow = { track_stock: 0, stock: 0, stock_status: 'InStock' };
     if (targetLocId) {
       const [locRows] = await db.execute(
-        `SELECT COALESCE(pl.track_stock, p.track_stock) AS track_stock,
-                COALESCE(pl.stock, p.stock, 0) AS stock,
-                COALESCE(pl.stock_status, p.stock_status) AS stock_status
+        `SELECT COALESCE(pl.track_stock, 0) AS track_stock,
+                COALESCE(pl.stock, 0) AS stock,
+                COALESCE(pl.stock_status, 'InStock') AS stock_status
+         FROM product_locations pl
+         WHERE pl.product_id = ? AND pl.location_id = ? LIMIT 1`,
+        [id, targetLocId]
+      );
+      if (locRows.length > 0) effectiveRow = locRows[0];
+    } else {
+      const defOvJoin = buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl', req);
+      const [locRows] = await db.execute(
+        `SELECT COALESCE(pl.track_stock, 0) AS track_stock,
+                COALESCE(pl.stock, 0) AS stock,
+                COALESCE(pl.stock_status, 'InStock') AS stock_status
          FROM products p
-         LEFT JOIN product_locations pl ON pl.product_id = p.id AND pl.location_id = ?
+         ${defOvJoin.joinSql}
          WHERE p.id = ?`,
-        [targetLocId, id]
+        [...defOvJoin.params, id]
       );
       if (locRows.length > 0) effectiveRow = locRows[0];
     }
@@ -2148,10 +2128,6 @@ async function adjustStock(req, res) {
           PRODUCT_OVERRIDE_COLS
         );
       } else {
-        await db.execute(
-          'UPDATE products SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE id = ?',
-          [id]
-        );
         await db.execute(
           'UPDATE product_locations SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE product_id = ?',
           [id]
@@ -2237,10 +2213,6 @@ async function adjustStock(req, res) {
       );
     } else {
       await db.execute(
-        'UPDATE products SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-        [finalStock, newStockStatus, id]
-      );
-      await db.execute(
         'UPDATE product_locations SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE product_id = ?',
         [finalStock, newStockStatus, id]
       );
@@ -2280,22 +2252,20 @@ async function adjustStock(req, res) {
       } catch (_) { }
     }
 
-    const [updatedRows] = targetLocId
-      ? await db.execute(
-        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-          WHERE p.id = ?`,
-        [targetLocId, id]
-      )
-      : await db.execute(
-        `SELECT p.*, c.name AS category_name
-           FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-          WHERE p.id = ?`,
-        [id]
-      );
+    const updatedStockOvJoin = targetLocId
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [targetLocId],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+    const [updatedRows] = await db.execute(
+      `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
+         FROM products p
+         ${updatedStockOvJoin.joinSql}
+         LEFT JOIN categories c ON p.category_id = c.id
+        WHERE p.id = ?`,
+      [...updatedStockOvJoin.params, id]
+    );
     const formatted = await formatProduct(updatedRows[0], { locationId: targetLocId || null });
 
     return res.status(200).json({
@@ -2427,14 +2397,17 @@ async function getProductSyncDelta(req, res) {
 
     if (delta.upsert_product_ids.length > 0) {
       const placeholders = delta.upsert_product_ids.map(() => '?').join(', ');
-      let selectSql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(syncLocId) })}, c.name AS category_name
+      const deltaOvJoin = syncLocId
+        ? {
+            joinSql: 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+            params: [syncLocId],
+          }
+        : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
+      let selectSql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov')}, c.name AS category_name
            FROM products p
+           ${deltaOvJoin.joinSql}
            LEFT JOIN categories c ON p.category_id = c.id`;
-      const selectParams = [];
-      if (syncLocId) {
-        selectSql += ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?';
-        selectParams.push(syncLocId);
-      }
+      const selectParams = [...deltaOvJoin.params];
       selectSql += ` WHERE p.id IN (${placeholders})`;
       selectParams.push(...delta.upsert_product_ids);
       if (bizIdToFilter) {
@@ -2521,17 +2494,25 @@ async function getProductSyncDelta(req, res) {
       let catSql;
       if (syncLocId) {
         catSql = `SELECT c.id, c.business_id, c.name, c.description,
-                         COALESCE(cl_ov.status, c.status) AS status,
-                         COALESCE(cl_ov.display_order, c.display_order, 0) AS display_order,
-                         c.created_at, c.updated_at
+                         COALESCE(cl_ov.status, 'Active') AS status,
+                         COALESCE(cl_ov.display_order, 0) AS display_order,
+                         c.created_at, COALESCE(cl_ov.updated_at, c.updated_at) AS updated_at
                     FROM categories c
                     INNER JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?
                    WHERE c.business_id = ?
-                   ORDER BY COALESCE(cl_ov.display_order, c.display_order, 0) ASC, c.id ASC`;
+                   ORDER BY COALESCE(cl_ov.display_order, 0) ASC, c.id ASC`;
         catParams.push(syncLocId, bizIdToFilter);
       } else {
-        catSql = `SELECT c.* FROM categories c WHERE c.business_id = ? AND ${catLocFilter.clause} ORDER BY COALESCE(c.display_order, 0) ASC, c.id ASC`;
-        catParams.push(bizIdToFilter, ...catLocFilter.params);
+        const catOvJoin = buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'cl_ov', req);
+        catSql = `SELECT c.id, c.business_id, c.name, c.description,
+                         COALESCE(cl_ov.status, 'Active') AS status,
+                         COALESCE(cl_ov.display_order, 0) AS display_order,
+                         c.created_at, COALESCE(cl_ov.updated_at, c.updated_at) AS updated_at
+                    FROM categories c
+                    ${catOvJoin.joinSql}
+                   WHERE c.business_id = ? AND ${catLocFilter.clause}
+                   ORDER BY COALESCE(cl_ov.display_order, 0) ASC, c.id ASC`;
+        catParams.push(...catOvJoin.params, bizIdToFilter, ...catLocFilter.params);
       }
       const [catRows] = await db.execute(catSql, catParams);
       categories = catRows;

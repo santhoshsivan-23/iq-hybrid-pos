@@ -16,7 +16,7 @@ async function getDefaultBusinessId() {
 
   try {
     const [rows] = await db.execute(
-      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' AND status != 'Inactive' ORDER BY id ASC LIMIT 1"
+      "SELECT business_id FROM users WHERE role = 'Admin' AND business_id IS NOT NULL AND business_id != '' ORDER BY id ASC LIMIT 1"
     );
     if (rows.length > 0 && rows[0].business_id) {
       return String(rows[0].business_id).trim();
@@ -67,7 +67,7 @@ async function validateBusinessId(businessId) {
 
     if (!rows || rows.length === 0) {
       [rows] = await db.execute(
-        "SELECT id, business_id, company_name, status FROM users WHERE business_id = ? LIMIT 1",
+        "SELECT id, business_id, company_name, 'Active' AS status FROM users WHERE business_id = ? LIMIT 1",
         [cleanId]
       );
     }

@@ -2,12 +2,14 @@ const db = require('../config/db');
 const {
   resolveWriteLocationIds,
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   attachLocationMetadata,
   syncEntityLocations,
   upsertEntityLocationOverrides,
   applyLocationScopedEdit,
   parseNewLocationAssignments,
   resolveTargetLocationIdFromReq,
+  getEntityLocationIds,
 } = require('../utils/locationValidator');
 
 const CATEGORY_OVERRIDE_COLS = ['status', 'display_order'];
@@ -72,8 +74,8 @@ async function addCategory(req, res) {
     await conn.beginTransaction();
 
     const [result] = await conn.execute(
-      'INSERT INTO categories (name, description, status, display_order, business_id) VALUES (?, ?, ?, ?, ?)',
-      [trimmedName, description ? String(description).trim() : null, categoryStatus, displayOrder, businessId]
+      'INSERT INTO categories (name, description, business_id) VALUES (?, ?, ?)',
+      [trimmedName, description ? String(description).trim() : null, businessId]
     );
 
     await upsertEntityLocationOverrides(
@@ -91,8 +93,13 @@ async function addCategory(req, res) {
     await conn.commit();
 
     const [newCat] = await db.execute(
-      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
-      [result.insertId, businessId]
+      `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+              COALESCE(loc_ov.display_order, 0) AS display_order,
+              c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
+         FROM categories c
+         LEFT JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?
+        WHERE c.id = ? AND c.business_id = ?`,
+      [assignedLocationIds[0], result.insertId, businessId]
     );
     const [formatted] = await formatCategoriesWithLocations(newCat);
 
@@ -122,20 +129,18 @@ async function getCategories(req, res) {
     const { page = 1, limit = 20, search = '', all = 'false', status = '' } = req.query;
     const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const locFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
+    const ovJoin = singleLocId
+      ? { joinSql: 'INNER JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?', params: [singleLocId] }
+      : buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'loc_ov', req);
 
-    const joinSql = singleLocId
-      ? 'INNER JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?'
-      : '';
-    const selectFields = singleLocId
-      ? `c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
-         COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
-         c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id`
-      : `c.id, c.name, c.description, c.status, COALESCE(c.display_order, 0) AS display_order,
-         c.created_at, c.updated_at, c.business_id`;
+    const joinSql = ovJoin.joinSql;
+    const selectFields = `c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+         COALESCE(loc_ov.display_order, 0) AS display_order,
+         c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id`;
     const whereBase = singleLocId ? 'c.business_id = ?' : `c.business_id = ? AND ${locFilter.clause}`;
-    const baseParams = singleLocId ? [singleLocId, businessId] : [businessId, ...locFilter.params];
-    const effectiveStatusExpr = singleLocId ? 'COALESCE(loc_ov.status, c.status)' : 'c.status';
-    const effectiveOrderExpr = singleLocId ? 'COALESCE(loc_ov.display_order, c.display_order, 0)' : 'COALESCE(c.display_order, 0)';
+    const baseParams = singleLocId ? [...ovJoin.params, businessId] : [...ovJoin.params, businessId, ...locFilter.params];
+    const effectiveStatusExpr = "COALESCE(loc_ov.status, 'Active')";
+    const effectiveOrderExpr = 'COALESCE(loc_ov.display_order, 0)';
 
     if (all === 'true') {
       let allSql = `SELECT ${selectFields} FROM categories c ${joinSql} WHERE ${whereBase}`;
@@ -218,8 +223,8 @@ async function getCategoryById(req, res) {
     let rows;
     if (singleLocId) {
       [rows] = await db.execute(
-        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
-                COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+                COALESCE(loc_ov.display_order, 0) AS display_order,
                 c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
            FROM categories c
            INNER JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?
@@ -228,11 +233,15 @@ async function getCategoryById(req, res) {
       );
     } else {
       const locFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
+      const ovJoin = buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'loc_ov', req);
       [rows] = await db.execute(
-        `SELECT c.*, COALESCE(c.display_order, 0) AS display_order
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+                COALESCE(loc_ov.display_order, 0) AS display_order,
+                c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
            FROM categories c
+           ${ovJoin.joinSql}
           WHERE c.id = ? AND c.business_id = ? AND ${locFilter.clause}`,
-        [id, businessId, ...locFilter.params]
+        [...ovJoin.params, id, businessId, ...locFilter.params]
       );
     }
 
@@ -294,16 +303,27 @@ async function updateCategory(req, res) {
     const newLocationAssignments = parseNewLocationAssignments(req.body.new_location_assignments);
     const targetLocId = resolveTargetLocationIdFromReq(req);
 
+    const [defaultOvRows] = await db.execute(
+      'SELECT location_id, status, display_order FROM category_locations WHERE category_id = ? ORDER BY location_id ASC',
+      [id]
+    );
+    const fallbackOv = (targetLocId && defaultOvRows.find((r) => Number(r.location_id) === Number(targetLocId)))
+      || defaultOvRows[0]
+      || { status: 'Active', display_order: 0 };
+
     const categoryStatus = status !== undefined
       ? (status === 'Inactive' ? 'Inactive' : 'Active')
-      : existing.status;
-    const displayOrder = parseDisplayOrder(display_order, Number(existing.display_order || 0));
+      : (fallbackOv.status || 'Active');
+    const displayOrder = parseDisplayOrder(display_order, Number(fallbackOv.display_order ?? 0));
 
     if (scope === 'assign_locations') {
       if (newLocationAssignments.length === 0) {
         return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
       }
-      let baseValues = { status: existing.status, display_order: Number(existing.display_order || 0) };
+      let baseValues = {
+        status: fallbackOv.status || 'Active',
+        display_order: Number(fallbackOv.display_order ?? 0),
+      };
       const baseLocId = parseInt(req.body.base_location_id, 10) || targetLocId;
       if (baseLocId) {
         const [ovRows] = await db.execute(
@@ -312,8 +332,8 @@ async function updateCategory(req, res) {
         );
         if (ovRows.length > 0) {
           baseValues = {
-            status: ovRows[0].status || existing.status,
-            display_order: ovRows[0].display_order != null ? Number(ovRows[0].display_order) : Number(existing.display_order || 0),
+            status: ovRows[0].status || 'Active',
+            display_order: ovRows[0].display_order != null ? Number(ovRows[0].display_order) : 0,
           };
         }
       }
@@ -335,7 +355,16 @@ async function updateCategory(req, res) {
       }
       await conn.commit();
 
-      const [updated] = await db.execute('SELECT * FROM categories WHERE id = ? AND business_id = ?', [id, businessId]);
+      const ovJoin = buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'loc_ov', req);
+      const [updated] = await db.execute(
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+                COALESCE(loc_ov.display_order, 0) AS display_order,
+                c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
+           FROM categories c
+           ${ovJoin.joinSql}
+          WHERE c.id = ? AND c.business_id = ?`,
+        [...ovJoin.params, id, businessId]
+      );
       const [formatted] = await formatCategoriesWithLocations(updated);
       return res.status(200).json({
         success: true,
@@ -396,8 +425,8 @@ async function updateCategory(req, res) {
       await conn.commit();
 
       const [updated] = await db.execute(
-        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
-                COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+                COALESCE(loc_ov.display_order, 0) AS display_order,
                 c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
            FROM categories c
            LEFT JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?
@@ -446,13 +475,11 @@ async function updateCategory(req, res) {
 
     await conn.execute(
       `UPDATE categories
-          SET name = ?, description = ?, status = ?, display_order = ?
+          SET name = ?, description = ?
         WHERE id = ? AND business_id = ?`,
       [
         trimmedName,
         description ? String(description).trim() : null,
-        categoryStatus,
-        displayOrder,
         id,
         businessId,
       ]
@@ -462,11 +489,31 @@ async function updateCategory(req, res) {
       await syncEntityLocations(conn, 'category_locations', 'category_id', businessId, id, nextLocationIds);
     }
 
+    const locIdsToUpdate = nextLocationIds || await getEntityLocationIds(conn, 'category_locations', 'category_id', id);
+    if (locIdsToUpdate.length > 0 && (status !== undefined || display_order !== undefined || nextLocationIds)) {
+      const ovValues = { status: categoryStatus, display_order: displayOrder };
+      await upsertEntityLocationOverrides(
+        conn,
+        'category_locations',
+        'category_id',
+        businessId,
+        id,
+        locIdsToUpdate.map((lid) => ({ location_id: lid, values: ovValues })),
+        CATEGORY_OVERRIDE_COLS
+      );
+    }
+
     await conn.commit();
 
+    const ovJoin = buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'loc_ov', req);
     const [updated] = await db.execute(
-      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
-      [id, businessId]
+      `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, 'Active') AS status,
+              COALESCE(loc_ov.display_order, 0) AS display_order,
+              c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
+         FROM categories c
+         ${ovJoin.joinSql}
+        WHERE c.id = ? AND c.business_id = ?`,
+      [...ovJoin.params, id, businessId]
     );
     const [formatted] = await formatCategoriesWithLocations(updated);
 

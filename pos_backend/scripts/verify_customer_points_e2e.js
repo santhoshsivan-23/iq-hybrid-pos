@@ -38,6 +38,7 @@ async function cleanupTestBusiness() {
     await conn.query('DELETE FROM customers WHERE business_id = ?', [TEST_BIZ]);
     await conn.query('DELETE FROM payment_methods WHERE business_id = ?', [TEST_BIZ]);
     await conn.query('DELETE FROM settings WHERE business_id = ?', [TEST_BIZ]);
+    await conn.query('DELETE FROM locations WHERE business_id = ?', [TEST_BIZ]);
     await conn.query('DELETE FROM businesses WHERE business_id = ?', [TEST_BIZ]);
     await conn.query('SET FOREIGN_KEY_CHECKS = 1');
   } finally {
@@ -54,6 +55,9 @@ async function seedFixtures() {
     [TEST_BIZ]
   );
 
+  const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+  const defLoc = await getDefaultLocationForBusiness(TEST_BIZ, db);
+
   // Explicit deterministic tax=0 and round_off_enabled=false so order totals match test amounts exactly
   const initialSettings = [
     ['tax_percentage', '0.00', 100, '10.00', '1.00'],
@@ -64,9 +68,14 @@ async function seedFixtures() {
   ];
   for (const [k, v, pv, minO, redA] of initialSettings) {
     await db.execute(
-      `INSERT INTO settings (setting_key, setting_value, business_id, points_value, points_min_order_amount, points_redeem_amount)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [k, v, TEST_BIZ, pv, minO, redA]
+      `INSERT INTO settings (setting_key, setting_value, business_id, location_id, points_value, points_min_order_amount, points_redeem_amount)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         setting_value = VALUES(setting_value),
+         points_value = VALUES(points_value),
+         points_min_order_amount = VALUES(points_min_order_amount),
+         points_redeem_amount = VALUES(points_redeem_amount)`,
+      [k, v, TEST_BIZ, defLoc.id, pv, minO, redA]
     );
   }
 
@@ -107,9 +116,14 @@ async function seedFixtures() {
     ['p100', 100],
   ]) {
     const [pr] = await db.execute(
-      `INSERT INTO products (business_id, name, price, status, track_stock, stock, stock_status)
-       VALUES (?, ?, ?, 'Active', 0, 100, 'InStock')`,
-      [TEST_BIZ, `Item ${label}`, price]
+      `INSERT INTO products (business_id, name)
+       VALUES (?, ?)`,
+      [TEST_BIZ, `Item ${label}`]
+    );
+    await db.execute(
+      `INSERT INTO product_locations (business_id, product_id, location_id, price, status, track_stock, stock, stock_status)
+       VALUES (?, ?, ?, ?, 'Active', 0, 100, 'InStock')`,
+      [TEST_BIZ, pr.insertId, defLoc.id, price]
     );
     prodIds[label] = { id: pr.insertId, name: `Item ${label}`, price };
   }

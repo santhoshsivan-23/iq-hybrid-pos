@@ -3,6 +3,7 @@ const { isTransactionStatus, insertUnifiedOrderRow } = require('../utils/orderTr
 const {
   buildOptionalLocationFilterSql,
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
 } = require('../utils/locationValidator');
 
 function buildCombinedAnalyticsSourceSql(req = {}) {
@@ -553,17 +554,19 @@ async function getProductAnalysis(req, res) {
 
     // 1. Fetch active products from catalog scoped to selected/authorized locations
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
+    const prodOvJoin = buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     const [catalogProducts] = await db.execute(
       `SELECT
         p.id as product_id,
         p.name as product_name,
         COALESCE(c.name, 'General') as category_name,
         COALESCE(p.image_url, '') as image_url,
-        COALESCE(p.price, 0) as selling_price
+        COALESCE(pl_ov.price, 0) as selling_price
       FROM products p
+      ${prodOvJoin.joinSql}
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.business_id = ? AND (p.status = 'Active' OR p.status IS NULL) AND ${prodLocFilter.clause}`,
-      [businessId, ...prodLocFilter.params]
+      WHERE p.business_id = ? AND COALESCE(pl_ov.status, 'Active') = 'Active' AND ${prodLocFilter.clause}`,
+      [...prodOvJoin.params, businessId, ...prodLocFilter.params]
     );
 
     // 2. Fetch order items sold in date range for valid orders
@@ -581,12 +584,13 @@ async function getProductAnalysis(req, res) {
         oi.product_name,
         COALESCE(MAX(c.name), 'General') as category_name,
         COALESCE(MAX(p.image_url), '') as image_url,
-        COALESCE(MAX(p.price), MAX(oi.price), 0) as selling_price,
+        COALESCE(MAX(pl_ov.price), MAX(oi.price), 0) as selling_price,
         COALESCE(SUM(GREATEST(0, oi.quantity - COALESCE(oi.refunded_quantity, 0))), 0) as units_sold,
         COALESCE(SUM(GREATEST(0, COALESCE(oi.total, oi.quantity * oi.price) - (COALESCE(oi.refunded_quantity, 0) * oi.price))), 0) as sales_amount
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       LEFT JOIN products p ON (oi.product_id IS NOT NULL AND oi.product_id = p.id) OR (oi.product_name = p.name)
+      LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = o.location_id
       LEFT JOIN categories c ON p.category_id = c.id
       WHERE o.created_at >= ? AND o.created_at <= ?
         AND (o.order_status = 'Completed' OR o.payment_status = 'Paid' OR o.order_status = 'KitchenIn')
@@ -850,18 +854,22 @@ async function getCategoryAnalysis(req, res) {
 
     // 1. Fetch active categories and their product counts scoped to location
     const catLocFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
+    const catOvJoin = buildDefaultOverrideJoinSql('category_locations', 'category_id', 'c', 'cl_ov', req);
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
+    const prodOvJoin = buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req);
     const [catalogCategories] = await db.execute(
       `SELECT
         c.id as category_id,
         c.name as category_name,
-        COUNT(p.id) as product_count,
-        COALESCE(AVG(p.price), 0) as avg_catalog_price
+        COUNT(CASE WHEN COALESCE(pl_ov.status, 'Active') = 'Active' THEN p.id END) as product_count,
+        COALESCE(AVG(CASE WHEN COALESCE(pl_ov.status, 'Active') = 'Active' THEN pl_ov.price END), 0) as avg_catalog_price
       FROM categories c
-      LEFT JOIN products p ON p.category_id = c.id AND (p.status = 'Active' OR p.status IS NULL) AND ${prodLocFilter.clause}
-      WHERE c.business_id = ? AND (c.status = 'Active' OR c.status IS NULL) AND ${catLocFilter.clause}
+      ${catOvJoin.joinSql}
+      LEFT JOIN products p ON p.category_id = c.id AND ${prodLocFilter.clause}
+      ${prodOvJoin.joinSql}
+      WHERE c.business_id = ? AND COALESCE(cl_ov.status, 'Active') = 'Active' AND ${catLocFilter.clause}
       GROUP BY c.id, c.name`,
-      [...prodLocFilter.params, businessId, ...catLocFilter.params]
+      [...catOvJoin.params, ...prodLocFilter.params, ...prodOvJoin.params, businessId, ...catLocFilter.params]
     );
 
     // 2. Fetch category sales from valid orders in date range

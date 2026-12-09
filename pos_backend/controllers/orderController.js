@@ -15,6 +15,7 @@ const {
   validateCouponsForCart,
   formatCouponRow,
   getDeductionMode,
+  buildEffectiveCouponSelectSql,
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
@@ -75,6 +76,7 @@ const {
   buildLocationFilterSql,
   validateLocationIdsForBusiness,
   getDefaultLocationForBusiness,
+  buildDefaultOverrideJoinSql,
 } = require('../utils/locationValidator');
 
 function authorizeOrderReadLocation(orderLocationId, req) {
@@ -471,15 +473,18 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   const runMethodQuery = async () => {
     const hasLoc = locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0;
     const locNum = hasLoc ? Number(locationId) : null;
-    let sql = hasLoc
-      ? `SELECT pm.id, pm.name, pm.code, COALESCE(pml_ov.available_in, pm.available_in) AS available_in
+    const defPmJoin = !hasLoc
+      ? buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', {})
+      : null;
+    const pmJoinSql = hasLoc
+      ? ' LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?'
+      : ` ${defPmJoin.joinSql}`;
+    let sql = `SELECT pm.id, pm.name, pm.code, COALESCE(pml_ov.available_in, 'Both') AS available_in
            FROM payment_methods pm
-           LEFT JOIN payment_method_locations pml_ov
-             ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
-          WHERE COALESCE(pml_ov.is_enabled, pm.is_enabled) = 1`
-      : 'SELECT pm.id, pm.name, pm.code, pm.available_in FROM payment_methods pm WHERE pm.is_enabled = 1';
+           ${pmJoinSql}
+          WHERE COALESCE(pml_ov.is_enabled, 1) = 1`;
     /** @type {any[]} */
-    const params = hasLoc ? [locNum] : [];
+    const params = hasLoc ? [locNum] : [...defPmJoin.params];
     if (businessId) {
       sql += ' AND (pm.business_id = ? OR pm.business_id IS NULL)';
       params.push(String(businessId).trim());
@@ -488,15 +493,13 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
       sql += ` AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?) OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))`;
       params.push(locNum);
     }
-    const availCol = hasLoc ? 'COALESCE(pml_ov.available_in, pm.available_in)' : 'pm.available_in';
+    const availCol = "COALESCE(pml_ov.available_in, 'Both')";
     if (chanNorm === 'pos') {
       sql += ` AND ${availCol} IN ('POS', 'Both')`;
     } else if (chanNorm === 'smart ordering' || chanNorm === 'smart_ordering' || chanNorm === 'smartordering') {
       sql += ` AND ${availCol} IN ('Smart Ordering', 'Both')`;
     }
-    sql += hasLoc
-      ? ' ORDER BY COALESCE(pml_ov.display_order, pm.display_order) ASC, pm.id ASC'
-      : ' ORDER BY pm.display_order ASC, pm.id ASC';
+    sql += ' ORDER BY COALESCE(pml_ov.display_order, 0) ASC, pm.id ASC';
 
     const [resultRows] = await runner.execute(sql, params);
     return resultRows;
@@ -1495,9 +1498,13 @@ async function attachCouponDetails(orders, runner = db) {
   if (missingCouponIds.length > 0) {
     const uniqueIds = [...new Set(missingCouponIds.filter(Boolean))];
     if (uniqueIds.length > 0) {
+      const couponOvJoin = buildDefaultOverrideJoinSql('coupon_locations', 'coupon_id', 'c', 'cpl_ov', {});
       const [cRows] = await runner.query(
-        `SELECT * FROM coupons WHERE id IN (?)`,
-        [uniqueIds]
+        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
+           FROM coupons c
+           ${couponOvJoin.joinSql}
+          WHERE c.id IN (?)`,
+        [...couponOvJoin.params, uniqueIds]
       );
       for (const cRow of cRows) {
         couponsById.set(parseInt(cRow.id, 10), cRow);
@@ -1560,50 +1567,62 @@ async function applyOrderLocationStockDelta(
 ) {
   if (!productId || !delta) return null;
   const [prods] = await conn.execute(
-    'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
+    'SELECT id, business_id, name FROM products WHERE id = ? FOR UPDATE',
     [productId]
   );
   if (prods.length === 0) return null;
   const prod = prods[0];
 
-  const locNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+  let locNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
     ? Number(locationId)
     : null;
   let plRow = null;
   if (locNum) {
     const [plRows] = await conn.execute(
-      'SELECT id, track_stock, stock, stock_status FROM product_locations WHERE product_id = ? AND location_id = ? LIMIT 1 FOR UPDATE',
+      'SELECT id, location_id, track_stock, stock, stock_status FROM product_locations WHERE product_id = ? AND location_id = ? LIMIT 1 FOR UPDATE',
       [productId, locNum]
     );
     if (plRows.length > 0) plRow = plRows[0];
+  } else {
+    const defLoc = await getDefaultLocationForBusiness(prod.business_id || businessId, conn);
+    if (defLoc && defLoc.id) {
+      const [plRows] = await conn.execute(
+        'SELECT id, location_id, track_stock, stock, stock_status FROM product_locations WHERE product_id = ? AND location_id = ? LIMIT 1 FOR UPDATE',
+        [productId, defLoc.id]
+      );
+      if (plRows.length > 0) {
+        plRow = plRows[0];
+        locNum = Number(plRow.location_id);
+      }
+    }
+    if (!plRow) {
+      const [anyRows] = await conn.execute(
+        'SELECT id, location_id, track_stock, stock, stock_status FROM product_locations WHERE product_id = ? ORDER BY location_id ASC LIMIT 1 FOR UPDATE',
+        [productId]
+      );
+      if (anyRows.length > 0) {
+        plRow = anyRows[0];
+        locNum = Number(plRow.location_id);
+      }
+    }
   }
 
-  const effTrack = plRow && plRow.track_stock !== null && plRow.track_stock !== undefined
-    ? Number(plRow.track_stock) === 1
-    : Number(prod.track_stock) === 1;
+  if (!plRow) return null;
+  const effTrack = Number(plRow.track_stock) === 1;
   if (!effTrack) return null;
 
-  const prevStock = plRow && plRow.stock !== null && plRow.stock !== undefined
-    ? (parseInt(plRow.stock, 10) || 0)
-    : (parseInt(prod.stock, 10) || 0);
-  const prevStatus = (plRow && plRow.stock_status) ? plRow.stock_status : (prod.stock_status || 'InStock');
+  const prevStock = parseInt(plRow.stock, 10) || 0;
+  const prevStatus = plRow.stock_status || 'InStock';
 
   const newStock = Math.max(0, prevStock - delta);
   const newStockStatus = mode === 'restore'
     ? (newStock > 0 ? (prevStatus === 'OutOfStock' ? 'InStock' : prevStatus) : prevStatus)
     : (newStock === 0 ? 'OutOfStock' : (prevStatus === 'OutOfStock' ? 'InStock' : prevStatus));
 
-  if (plRow) {
-    await conn.execute(
-      'UPDATE product_locations SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-      [newStock, newStockStatus, plRow.id]
-    );
-  } else {
-    await conn.execute(
-      'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-      [newStock, newStockStatus, productId]
-    );
-  }
+  await conn.execute(
+    'UPDATE product_locations SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+    [newStock, newStockStatus, plRow.id]
+  );
 
   await conn.execute(
     `INSERT INTO stock_movements
@@ -1672,29 +1691,47 @@ async function redeemAndSnapshotCoupons(conn, { orderId, businessId, locationId 
         const [clUpdate] = await conn.execute(
           `UPDATE coupon_locations cl
            INNER JOIN coupons c ON c.id = cl.coupon_id
-              SET cl.redeemed_quantity = COALESCE(cl.redeemed_quantity, 0) + ?,
-                  c.redeemed_quantity = COALESCE(c.redeemed_quantity, 0) + ?
+              SET cl.redeemed_quantity = COALESCE(cl.redeemed_quantity, 0) + ?
             WHERE cl.coupon_id = ? AND cl.location_id = ?
               AND (c.business_id = ? OR ? = '')
-              AND (COALESCE(cl.total_quantity, c.total_quantity) - COALESCE(cl.redeemed_quantity, 0)) >= ?`,
-          [qty, qty, couponId, locIdVal, targetBiz, targetBiz, qty]
+              AND (COALESCE(cl.total_quantity, 0) - COALESCE(cl.redeemed_quantity, 0)) >= ?`,
+          [qty, couponId, locIdVal, targetBiz, targetBiz, qty]
         );
         redeemRes = { affectedRows: clUpdate && clUpdate.affectedRows > 0 ? 1 : 0 };
       } else {
-        [redeemRes] = await conn.execute(
-          `UPDATE coupons
-              SET redeemed_quantity = redeemed_quantity + ?
-            WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
-          [qty, couponId, targetBiz, targetBiz, qty]
-        );
+        redeemRes = { affectedRows: 0 };
       }
     } else {
-      [redeemRes] = await conn.execute(
-        `UPDATE coupons
-            SET redeemed_quantity = redeemed_quantity + ?
-          WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
-        [qty, couponId, targetBiz, targetBiz, qty]
-      );
+      const defLoc = targetBiz ? await getDefaultLocationForBusiness(targetBiz, conn) : null;
+      let targetLocId = defLoc ? defLoc.id : null;
+      if (targetLocId) {
+        const [defExists] = await conn.execute(
+          'SELECT 1 FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+          [couponId, targetLocId]
+        );
+        if (defExists.length === 0) targetLocId = null;
+      }
+      if (!targetLocId) {
+        const [firstCl] = await conn.execute(
+          'SELECT location_id FROM coupon_locations WHERE coupon_id = ? ORDER BY location_id ASC LIMIT 1',
+          [couponId]
+        );
+        if (firstCl.length > 0) targetLocId = firstCl[0].location_id;
+      }
+      if (targetLocId) {
+        const [clUpdate] = await conn.execute(
+          `UPDATE coupon_locations cl
+           INNER JOIN coupons c ON c.id = cl.coupon_id
+              SET cl.redeemed_quantity = COALESCE(cl.redeemed_quantity, 0) + ?
+            WHERE cl.coupon_id = ? AND cl.location_id = ?
+              AND (c.business_id = ? OR ? = '')
+              AND (COALESCE(cl.total_quantity, 0) - COALESCE(cl.redeemed_quantity, 0)) >= ?`,
+          [qty, couponId, targetLocId, targetBiz, targetBiz, qty]
+        );
+        redeemRes = { affectedRows: clUpdate && clUpdate.affectedRows > 0 ? 1 : 0 };
+      } else {
+        redeemRes = { affectedRows: 0 };
+      }
     }
 
     if (!redeemRes || redeemRes.affectedRows !== 1) {
@@ -2916,8 +2953,8 @@ async function getOrders(req, res) {
     // Fetch line items for each order (enriched with category_id for Printer Group routing)
     for (const ord of orders) {
       const [items] = await db.execute(
-        'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-        [ord.id]
+        'SELECT oi.*, p.category_id, COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE oi.order_id = ? ORDER BY oi.id ASC',
+        [ord.location_id || null, ord.id]
       );
       ord.items = items;
       const parsedSplit = parseSplitPayments(ord.split_payments);
@@ -4286,16 +4323,18 @@ function itemKeyFor(productId, productName, price) {
 }
 
 /** What the table has ordered right now, collapsed by kitchen identity. */
-async function readCurrentKitchenLines(runner, orderId) {
+async function readCurrentKitchenLines(runner, orderId, locationId = null) {
   const [rows] = await runner.execute(
     `SELECT oi.id, oi.product_id, oi.product_name, oi.quantity, oi.price,
                 oi.product_type, oi.base_price, oi.modifiers_total, oi.combo_items_json,
-                p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled
+                p.category_id, COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled
            FROM order_items oi
            LEFT JOIN products p ON p.id = oi.product_id
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id
+            AND pl_ov.location_id = COALESCE(?, (SELECT o.location_id FROM orders o WHERE o.id = oi.order_id LIMIT 1), (SELECT t.location_id FROM transactions t WHERE t.id = oi.order_id LIMIT 1))
           WHERE oi.order_id = ?
           ORDER BY oi.id ASC`,
-    [orderId]
+    [locationId || null, orderId]
   );
 
   await attachOrderItemModifiersAndCombos(runner, rows);
@@ -4723,8 +4762,8 @@ async function getOrderById(req, res) {
     const order = rows[0];
     order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
     const [items] = await db.execute(
-      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-      [id]
+      'SELECT oi.*, p.category_id, COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [order.location_id || null, id]
     );
     order.items = items;
     const parsedSplit = parseSplitPayments(order.split_payments);
@@ -4829,8 +4868,8 @@ async function getActiveOrderByTable(req, res) {
     const order = rows[0];
     order.pax = parseInt(order.pax || (order.order_type === 'DineIn' ? 1 : 0), 10);
     const [items] = await db.execute(
-      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-      [order.id]
+      'SELECT oi.*, p.category_id, COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [order.location_id || null, order.id]
     );
     order.items = items;
     const parsedSplit = parseSplitPayments(order.split_payments);
@@ -5426,8 +5465,8 @@ async function appendItemsToTableOrder(req, res) {
 
     const fullOrder = updatedOrderRows[0];
     const [refreshedAppendItems] = await db.execute(
-      'SELECT oi.*, p.category_id, COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? ORDER BY oi.id ASC',
-      [orderId]
+      'SELECT oi.*, p.category_id, COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE oi.order_id = ? ORDER BY oi.id ASC',
+      [fullOrder.location_id || null, orderId]
     );
     fullOrder.items = refreshedAppendItems;
     await attachCouponDetails([fullOrder]);

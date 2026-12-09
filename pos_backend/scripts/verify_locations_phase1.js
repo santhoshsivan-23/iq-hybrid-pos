@@ -220,10 +220,10 @@ async function run() {
       [BIZ_A, BIZ_B]
     );
     await db.execute(
-      `INSERT INTO users (id, business_id, company_name, username, email, password, role, status)
+      `INSERT INTO users (id, business_id, company_name, username, email, password, role)
        VALUES
-         (?, ?, 'Phase1 Bistro L91', 'admin_l91', 'admin_l91@example.com', '$2a$10$hashhashhash', 'Admin', 'Active'),
-         (?, ?, 'Phase1 Bistro L92', 'admin_l92', 'admin_l92@example.com', '$2a$10$hashhashhash', 'Admin', 'Active')`,
+         (?, ?, 'Phase1 Bistro L91', 'admin_l91', 'admin_l91@example.com', '$2a$10$hashhashhash', 'Admin'),
+         (?, ?, 'Phase1 Bistro L92', 'admin_l92', 'admin_l92@example.com', '$2a$10$hashhashhash', 'Admin')`,
       [ADMIN_A_ID, BIZ_A, ADMIN_B_ID, BIZ_B]
     );
 

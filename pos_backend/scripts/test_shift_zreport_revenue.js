@@ -195,21 +195,47 @@ async function runDbTests() {
     );
     const shiftId = shiftRes.insertId;
 
+    const [existingLocs] = await db.execute(
+      'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+      [BIZ]
+    );
+    let locId;
+    if (existingLocs.length > 0) {
+      locId = existingLocs[0].id;
+    } else {
+      const [locIns] = await db.execute(
+        "INSERT INTO locations (business_id, name, status, is_default) VALUES (?, 'Main Branch', 'Active', 1)",
+        [BIZ]
+      );
+      locId = locIns.insertId;
+    }
+
     // Seed 3 coupon definitions (Discount, Promo Code, Voucher)
     const [cDisc] = await db.execute(
-      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value, min_purchase_amount, min_quantity, total_quantity, start_date, end_date, start_time, end_time, status)
-       VALUES (?, 'Early Bird', 'EARLY20', 'Discount', 'fixed', 20, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active')`,
-      [BIZ, todayStr, todayStr]
+      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type)
+       VALUES (?, 'Early Bird', 'EARLY20', 'Discount')`,
+      [BIZ]
     );
     const [cPromo] = await db.execute(
-      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value, min_purchase_amount, min_quantity, total_quantity, start_date, end_date, start_time, end_time, status)
-       VALUES (?, 'Weekend Promo', 'SAVE15', 'Promo Code', 'fixed', 15, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active')`,
-      [BIZ, todayStr, todayStr]
+      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type)
+       VALUES (?, 'Weekend Promo', 'SAVE15', 'Promo Code')`,
+      [BIZ]
     );
     const [cVoucher] = await db.execute(
-      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value, min_purchase_amount, min_quantity, total_quantity, start_date, end_date, start_time, end_time, status)
-       VALUES (?, 'VIP Voucher 50', 'VIP50', 'Voucher', 'fixed', 50, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active')`,
-      [BIZ, todayStr, todayStr]
+      `INSERT INTO coupons (business_id, coupon_name, coupon_code, coupon_type)
+       VALUES (?, 'VIP Voucher 50', 'VIP50', 'Voucher')`,
+      [BIZ]
+    );
+    await db.execute(
+      `INSERT INTO coupon_locations (business_id, coupon_id, location_id, discount_type, discount_value, min_purchase_amount, min_quantity, total_quantity, start_date, end_date, start_time, end_time, status)
+       VALUES (?, ?, ?, 'fixed', 20, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active'),
+              (?, ?, ?, 'fixed', 15, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active'),
+              (?, ?, ?, 'fixed', 50, 0, 1, 100, ?, ?, '00:00:00', '23:59:59', 'Active')`,
+      [
+        BIZ, cDisc.insertId, locId, todayStr, todayStr,
+        BIZ, cPromo.insertId, locId, todayStr, todayStr,
+        BIZ, cVoucher.insertId, locId, todayStr, todayStr,
+      ]
     );
 
     const rnd = Math.floor(100000 + Math.random() * 800000);

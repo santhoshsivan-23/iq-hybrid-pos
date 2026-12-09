@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const {
+  buildDefaultOverrideJoinSql,
   hydrateLocationsMap,
   hydrateLocationOverridesMap,
   syncEntityLocations,
@@ -140,15 +141,17 @@ async function fetchModifiersForBusiness(
   } = {}
 ) {
   const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-  const params = singleLocId
-    ? [singleLocId, String(businessId), String(businessId)]
-    : [String(businessId), String(businessId)];
-  const joinSql = singleLocId
-    ? 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
-    : '';
-  const effPrice = singleLocId ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
-  const effStatus = singleLocId ? 'COALESCE(ml_ov.status, m.status) AS status' : 'm.status';
-  const effUpdated = singleLocId ? 'COALESCE(ml_ov.updated_at, m.updated_at) AS updated_at' : 'm.updated_at';
+  const ovJoin = singleLocId
+    ? {
+        joinSql: 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('modifier_locations', 'modifier_id', 'm', 'ml_ov', { allowedLocationIds });
+  const params = [...ovJoin.params, String(businessId), String(businessId)];
+  const joinSql = ovJoin.joinSql;
+  const effPrice = 'COALESCE(ml_ov.price, 0.00) AS price';
+  const effStatus = "COALESCE(ml_ov.status, 'Active') AS status";
+  const effUpdated = 'COALESCE(ml_ov.updated_at, m.updated_at) AS updated_at';
 
   let sql = `
     SELECT m.id,
@@ -186,7 +189,7 @@ async function fetchModifiersForBusiness(
     sql += ' AND m.is_deleted = 0';
   }
   if (activeOnly) {
-    sql += singleLocId ? " AND COALESCE(ml_ov.status, m.status) = 'Active'" : " AND m.status = 'Active'";
+    sql += " AND COALESCE(ml_ov.status, 'Active') = 'Active'";
   }
   if (Array.isArray(ids)) {
     const cleanIds = parsePositiveIntArray(ids);
@@ -227,14 +230,18 @@ async function fetchModifierSetsForBusiness(
 ) {
   const biz = String(businessId);
   const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-  const params = singleLocId ? [singleLocId, biz] : [biz];
-  const joinSql = singleLocId
-    ? 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?'
-    : '';
-  const effMin = singleLocId ? 'COALESCE(msl_ov.min_selection, ms.min_selection) AS min_selection' : 'ms.min_selection';
-  const effMax = singleLocId ? 'COALESCE(msl_ov.max_selection, ms.max_selection) AS max_selection' : 'ms.max_selection';
-  const effStatus = singleLocId ? 'COALESCE(msl_ov.status, ms.status) AS status' : 'ms.status';
-  const effUpdated = singleLocId ? 'COALESCE(msl_ov.updated_at, ms.updated_at) AS updated_at' : 'ms.updated_at';
+  const ovJoin = singleLocId
+    ? {
+        joinSql: 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('modifier_set_locations', 'modifier_set_id', 'ms', 'msl_ov', { allowedLocationIds });
+  const params = [...ovJoin.params, biz];
+  const joinSql = ovJoin.joinSql;
+  const effMin = 'COALESCE(msl_ov.min_selection, 0) AS min_selection';
+  const effMax = 'COALESCE(msl_ov.max_selection, 1) AS max_selection';
+  const effStatus = "COALESCE(msl_ov.status, 'Active') AS status";
+  const effUpdated = 'COALESCE(msl_ov.updated_at, ms.updated_at) AS updated_at';
 
   let sql = `
     SELECT ms.id,
@@ -260,7 +267,7 @@ async function fetchModifierSetsForBusiness(
   }
 
   if (activeOnly) {
-    sql += singleLocId ? " AND COALESCE(msl_ov.status, ms.status) = 'Active'" : " AND ms.status = 'Active'";
+    sql += " AND COALESCE(msl_ov.status, 'Active') = 'Active'";
   }
   if (Array.isArray(ids)) {
     const cleanIds = parsePositiveIntArray(ids);
@@ -301,52 +308,61 @@ async function fetchModifierSetsForBusiness(
   const setIds = setRows.map((r) => Number(r.id));
   const ph = setIds.map(() => '?').join(', ');
 
+  const prodOvJoin = singleLocId
+    ? {
+        joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', { allowedLocationIds });
+
   const [productMapRows] = await runner.execute(
     `SELECT msp.modifier_set_id,
             msp.product_id,
             msp.display_order,
             p.name,
             p.sku,
-            p.price,
-            p.status,
+            COALESCE(pl_ov.price, 0.00) AS price,
+            COALESCE(pl_ov.status, 'Active') AS status,
             p.product_type,
             p.category_id,
             p.image_url,
             c.name AS category_name
        FROM modifier_set_products msp
       INNER JOIN products p ON p.id = msp.product_id
+      ${prodOvJoin.joinSql}
        LEFT JOIN categories c ON c.id = p.category_id
       WHERE msp.business_id = ?
         AND msp.modifier_set_id IN (${ph})
       ORDER BY msp.display_order ASC, msp.id ASC`,
-    [biz, ...setIds]
+    [...prodOvJoin.params, biz, ...setIds]
   );
 
-  const modJoinSql = singleLocId
-    ? 'LEFT JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
-    : '';
-  const modPriceSel = singleLocId ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
-  const modStatusSel = singleLocId ? 'COALESCE(ml_ov.status, m.status) AS status' : 'm.status';
+  const modOvJoin = singleLocId
+    ? {
+        joinSql: 'LEFT JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('modifier_locations', 'modifier_id', 'm', 'ml_ov', { allowedLocationIds });
   let modSql = `
     SELECT msm.modifier_set_id,
            msm.modifier_id,
            msm.display_order,
            m.name,
-           ${modPriceSel},
-           ${modStatusSel}
+           COALESCE(ml_ov.price, 0.00) AS price,
+           COALESCE(ml_ov.status, 'Active') AS status
       FROM modifier_set_modifiers msm
      INNER JOIN modifiers m ON m.id = msm.modifier_id
-     ${modJoinSql}
+     ${modOvJoin.joinSql}
      WHERE msm.business_id = ?
        AND m.is_deleted = 0
        AND msm.modifier_set_id IN (${ph})
   `;
   if (activeModifiersOnly) {
-    modSql += singleLocId ? " AND COALESCE(ml_ov.status, m.status) = 'Active'" : " AND m.status = 'Active'";
+    modSql += " AND COALESCE(ml_ov.status, 'Active') = 'Active'";
   }
   modSql += ' ORDER BY msm.display_order ASC, msm.id ASC';
 
-  const modQueryParams = singleLocId ? [singleLocId, biz, ...setIds] : [biz, ...setIds];
+  const modQueryParams = [...modOvJoin.params, biz, ...setIds];
   const [modMapRows] = await runner.execute(modSql, modQueryParams);
 
   const productsBySet = new Map();
@@ -424,29 +440,29 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
   const biz = String(businessId);
   const ph = cleanIds.map(() => '?').join(', ');
   const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-  const setJoinSql = locIdNum
-    ? 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?'
-    : '';
-  const setMinSel = locIdNum ? 'COALESCE(msl_ov.min_selection, ms.min_selection) AS min_selection' : 'ms.min_selection';
-  const setMaxSel = locIdNum ? 'COALESCE(msl_ov.max_selection, ms.max_selection) AS max_selection' : 'ms.max_selection';
-  const setStatusCond = locIdNum ? "COALESCE(msl_ov.status, ms.status) = 'Active'" : "ms.status = 'Active'";
-  const linkParams = locIdNum ? [locIdNum, biz, ...cleanIds] : [biz, ...cleanIds];
+  const setOvJoin = locIdNum
+    ? {
+        joinSql: 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?',
+        params: [locIdNum],
+      }
+    : buildDefaultOverrideJoinSql('modifier_set_locations', 'modifier_set_id', 'ms', 'msl_ov', {});
+  const linkParams = [...setOvJoin.params, biz, ...cleanIds];
 
   const [setLinks] = await runner.execute(
     `SELECT msp.product_id,
             msp.display_order AS set_display_order,
             ms.id AS modifier_set_id,
             ms.name AS modifier_set_name,
-            ${setMinSel},
-            ${setMaxSel},
+            COALESCE(msl_ov.min_selection, 0) AS min_selection,
+            COALESCE(msl_ov.max_selection, 1) AS max_selection,
             'Active' AS status
        FROM modifier_set_products msp
       INNER JOIN modifier_sets ms ON ms.id = msp.modifier_set_id
-      ${setJoinSql}
+      ${setOvJoin.joinSql}
       WHERE msp.business_id = ?
         AND msp.product_id IN (${ph})
         AND ms.is_deleted = 0
-        AND ${setStatusCond}
+        AND COALESCE(msl_ov.status, 'Active') = 'Active'
       ORDER BY msp.product_id ASC, msp.display_order ASC, ms.id ASC`,
     linkParams
   );
@@ -457,27 +473,28 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
 
   const uniqueSetIds = [...new Set(setLinks.map((r) => Number(r.modifier_set_id)))];
   const setPh = uniqueSetIds.map(() => '?').join(', ');
-  const modJoinSql = locIdNum
-    ? 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
-    : '';
-  const modPriceSel = locIdNum ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
-  const modStatusCond = locIdNum ? "COALESCE(ml_ov.status, m.status) = 'Active'" : "m.status = 'Active'";
-  const modParams = locIdNum ? [locIdNum, biz, ...uniqueSetIds] : [biz, ...uniqueSetIds];
+  const modOvJoin = locIdNum
+    ? {
+        joinSql: 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?',
+        params: [locIdNum],
+      }
+    : buildDefaultOverrideJoinSql('modifier_locations', 'modifier_id', 'm', 'ml_ov', {});
+  const modParams = [...modOvJoin.params, biz, ...uniqueSetIds];
 
   const [modRows] = await runner.execute(
     `SELECT msm.modifier_set_id,
             msm.modifier_id,
             msm.display_order,
             m.name,
-            ${modPriceSel},
+            COALESCE(ml_ov.price, 0.00) AS price,
             'Active' AS status
        FROM modifier_set_modifiers msm
       INNER JOIN modifiers m ON m.id = msm.modifier_id
-      ${modJoinSql}
+      ${modOvJoin.joinSql}
       WHERE msm.business_id = ?
         AND msm.modifier_set_id IN (${setPh})
         AND m.is_deleted = 0
-        AND ${modStatusCond}
+        AND COALESCE(ml_ov.status, 'Active') = 'Active'
       ORDER BY msm.display_order ASC, msm.id ASC`,
     modParams
   );
@@ -622,13 +639,14 @@ async function syncLegacyModifiersToProductSet(
   const resolvedModifierIds = [];
   for (const item of normalized) {
     const [existingMods] = await runner.execute(
-      `SELECT id
-         FROM modifiers
-        WHERE business_id = ?
-          AND is_deleted = 0
-          AND LOWER(TRIM(name)) = LOWER(?)
-          AND ROUND(price, 2) = ?
-        ORDER BY id ASC
+      `SELECT m.id
+         FROM modifiers m
+         INNER JOIN modifier_locations ml ON ml.modifier_id = m.id
+        WHERE m.business_id = ?
+          AND m.is_deleted = 0
+          AND LOWER(TRIM(m.name)) = LOWER(?)
+          AND ROUND(ml.price, 2) = ?
+        ORDER BY m.id ASC
         LIMIT 1`,
       [biz, item.name, item.price]
     );
@@ -636,22 +654,20 @@ async function syncLegacyModifiersToProductSet(
     let modId;
     if (existingMods.length > 0) {
       modId = Number(existingMods[0].id);
-      await runner.execute(
-        "UPDATE modifiers SET status = 'Active' WHERE id = ? AND status <> 'Active'",
-        [modId]
-      );
     } else {
       const [insMod] = await runner.execute(
-        `INSERT INTO modifiers (business_id, name, price, status, is_deleted)
-         VALUES (?, ?, ?, 'Active', 0)`,
-        [biz, item.name, item.price]
+        `INSERT INTO modifiers (business_id, name, is_deleted)
+         VALUES (?, ?, 0)`,
+        [biz, item.name]
       );
       modId = Number(insMod.insertId);
     }
     for (const locId of targetLocIds) {
       await runner.execute(
-        'INSERT IGNORE INTO modifier_locations (business_id, modifier_id, location_id) VALUES (?, ?, ?)',
-        [biz, modId, locId]
+        `INSERT INTO modifier_locations (business_id, modifier_id, location_id, price, status)
+         VALUES (?, ?, ?, ?, 'Active')
+         ON DUPLICATE KEY UPDATE status = 'Active'`,
+        [biz, modId, locId, item.price]
       );
     }
     resolvedModifierIds.push(modId);
@@ -675,9 +691,9 @@ async function syncLegacyModifiersToProductSet(
     const nextName = clash.length > 0 ? disambiguatedSetName : targetSetName;
     await runner.execute(
       `UPDATE modifier_sets
-          SET name = ?, max_selection = GREATEST(max_selection, ?), status = 'Active'
+          SET name = ?
         WHERE id = ?`,
-      [nextName, maxSel, setId]
+      [nextName, setId]
     );
   } else {
     const [existingNamedSets] = await runner.execute(
@@ -697,18 +713,12 @@ async function syncLegacyModifiersToProductSet(
 
     if (existingNamedSets.length > 0 && !existingNamedSets[0].linked_to_other) {
       setId = Number(existingNamedSets[0].id);
-      await runner.execute(
-        `UPDATE modifier_sets
-            SET max_selection = GREATEST(max_selection, ?), status = 'Active'
-          WHERE id = ?`,
-        [maxSel, setId]
-      );
     } else {
       const safeName = existingNamedSets.length > 0 ? disambiguatedSetName : targetSetName;
       const [insSet] = await runner.execute(
-        `INSERT INTO modifier_sets (business_id, name, min_selection, max_selection, status, is_deleted)
-         VALUES (?, ?, 0, ?, 'Active', 0)`,
-        [biz, safeName, maxSel]
+        `INSERT INTO modifier_sets (business_id, name, is_deleted)
+         VALUES (?, ?, 0)`,
+        [biz, safeName]
       );
       setId = Number(insSet.insertId);
     }
@@ -716,8 +726,13 @@ async function syncLegacyModifiersToProductSet(
 
   for (const locId of targetLocIds) {
     await runner.execute(
-      'INSERT IGNORE INTO modifier_set_locations (business_id, modifier_set_id, location_id) VALUES (?, ?, ?)',
-      [biz, setId, locId]
+      `INSERT INTO modifier_set_locations
+         (business_id, modifier_set_id, location_id, min_selection, max_selection, status)
+       VALUES (?, ?, ?, 0, ?, 'Active')
+       ON DUPLICATE KEY UPDATE
+         max_selection = GREATEST(COALESCE(max_selection, 1), VALUES(max_selection)),
+         status = 'Active'`,
+      [biz, setId, locId, maxSel]
     );
   }
 
@@ -863,21 +878,19 @@ async function validateAndResolveProductModifierSelections(
     }
 
     const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-    const modSql = locIdNum
-      ? `SELECT m.id, m.name, COALESCE(ml_ov.price, m.price) AS price
-           FROM modifiers m
-           INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?
-          WHERE m.business_id = ?
-            AND m.is_deleted = 0
-            AND COALESCE(ml_ov.status, m.status) = 'Active'`
-      : `SELECT id, name, price
-           FROM modifiers
-          WHERE business_id = ?
-            AND is_deleted = 0
-            AND status = 'Active'`;
-    const modParams = locIdNum
-      ? [locIdNum, String(businessId || '').trim()]
-      : [String(businessId || '').trim()];
+    const modOvJoin = locIdNum
+      ? {
+          joinSql: 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?',
+          params: [locIdNum],
+        }
+      : buildDefaultOverrideJoinSql('modifier_locations', 'modifier_id', 'm', 'ml_ov', {});
+    const modSql = `SELECT m.id, m.name, COALESCE(ml_ov.price, 0.00) AS price
+         FROM modifiers m
+         ${modOvJoin.joinSql}
+        WHERE m.business_id = ?
+          AND m.is_deleted = 0
+          AND COALESCE(ml_ov.status, 'Active') = 'Active'`;
+    const modParams = [...modOvJoin.params, String(businessId || '').trim()];
     const [bizModifierRows] = await runner.execute(modSql, modParams);
     const modById = new Map(bizModifierRows.map((r) => [Number(r.id), r]));
     const modByName = new Map(bizModifierRows.map((r) => [String(r.name).trim().toLowerCase(), r]));
@@ -1059,15 +1072,17 @@ async function resolveOrderItemsWithModifiers(
 
   if (prodIds.length > 0) {
     const ph = prodIds.map(() => '?').join(', ');
-    const prodSql = locIdNum
-      ? `SELECT p.id, p.business_id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.product_type, p.category_id
-           FROM products p
-           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-          WHERE p.business_id = ? AND p.id IN (${ph})`
-      : `SELECT id, business_id, name, price, product_type, category_id
-           FROM products
-          WHERE business_id = ? AND id IN (${ph})`;
-    const prodParams = locIdNum ? [locIdNum, biz, ...prodIds] : [biz, ...prodIds];
+    const prodOvJoin = locIdNum
+      ? {
+          joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+          params: [locIdNum],
+        }
+      : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', {});
+    const prodSql = `SELECT p.id, p.business_id, p.name, COALESCE(pl_ov.price, 0.00) AS price, p.product_type, p.category_id
+         FROM products p
+         ${prodOvJoin.joinSql}
+        WHERE p.business_id = ? AND p.id IN (${ph})`;
+    const prodParams = [...prodOvJoin.params, biz, ...prodIds];
     const [prodRows] = await runner.execute(prodSql, prodParams);
     for (const p of prodRows) {
       productById.set(Number(p.id), p);
@@ -1092,19 +1107,13 @@ async function resolveOrderItemsWithModifiers(
       .map((p) => Number(p.id));
     if (comboIds.length > 0) {
       const cph = comboIds.map(() => '?').join(', ');
-      const comboSql = locIdNum
-        ? `SELECT ci.combo_id, p.id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.product_type, p.category_id
-             FROM combo_items ci
-            INNER JOIN products p ON p.id = ci.item_product_id
-             LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
-            WHERE ci.combo_id IN (${cph})
-            ORDER BY p.id ASC`
-        : `SELECT ci.combo_id, p.id, p.name, p.price, p.product_type, p.category_id
-             FROM combo_items ci
-            INNER JOIN products p ON p.id = ci.item_product_id
-            WHERE ci.combo_id IN (${cph})
-            ORDER BY p.id ASC`;
-      const comboParams = locIdNum ? [locIdNum, ...comboIds] : comboIds;
+      const comboSql = `SELECT ci.combo_id, p.id, p.name, COALESCE(pl_ov.price, 0.00) AS price, p.product_type, p.category_id
+           FROM combo_items ci
+          INNER JOIN products p ON p.id = ci.item_product_id
+          ${prodOvJoin.joinSql}
+          WHERE ci.combo_id IN (${cph})
+          ORDER BY p.id ASC`;
+      const comboParams = [...prodOvJoin.params, ...comboIds];
       const [ciRows] = await runner.execute(comboSql, comboParams);
       for (const r of ciRows) {
         const cid = Number(r.combo_id);

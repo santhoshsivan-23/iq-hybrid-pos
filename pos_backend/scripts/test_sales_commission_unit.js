@@ -42,7 +42,7 @@ function createCommissionMockConn(fixture) {
       if (normalized.includes('SELECT id FROM order_commissions')) {
         return [fixture.existingLedger || []];
       }
-      if (normalized.includes('FROM users WHERE id = ? AND business_id = ?')) {
+      if (normalized.includes('FROM users') && normalized.includes('WHERE u.id = ?')) {
         return [fixture.user ? [fixture.user] : []];
       }
       if (normalized.includes('FROM sales_commission_configs')) {

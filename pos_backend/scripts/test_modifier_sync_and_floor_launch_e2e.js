@@ -106,6 +106,9 @@ async function main() {
   await ensureTransactionsSchema();
   await ensureModifierSetsSchema();
   await ensurePaymentMethodsSchema();
+  const { ensureLocationSchema } = require('../config/ensureSchema');
+  const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+  await ensureLocationSchema();
 
   await cleanup();
 
@@ -117,6 +120,7 @@ async function main() {
        ON DUPLICATE KEY UPDATE company_name = VALUES(company_name), status = 'Active'`,
       [BIZ]
     );
+    const defLoc = await getDefaultLocationForBusiness(BIZ, db);
     await db.execute(
       `INSERT INTO settings (business_id, setting_key, setting_value)
        VALUES (?, 'tax_percentage', '0')
@@ -140,10 +144,15 @@ async function main() {
     );
 
     const [catRes] = await db.execute(
-      `INSERT INTO categories (business_id, name, status) VALUES (?, 'Mains', 'Active')`,
+      `INSERT INTO categories (business_id, name) VALUES (?, 'Mains')`,
       [BIZ]
     );
     const catId = catRes.insertId;
+    await db.execute(
+      `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order)
+       VALUES (?, ?, ?, 'Active', 0)`,
+      [BIZ, catId, defLoc.id]
+    );
 
     const burgerRes = await runCall(productController.addProduct, {
       body: { name: 'Linked Burger', price: 10.0, category_id: catId, status: 'Active' },

@@ -20,7 +20,13 @@ async function seed1000Orders() {
 
   try {
     console.log('Fetching active products and reference metadata...');
-    const [products] = await conn.query('SELECT id, name, price FROM products WHERE price > 0');
+    const [products] = await conn.query(
+      `SELECT p.id, p.name, MIN(pl.price) AS price
+       FROM products p
+       INNER JOIN product_locations pl ON pl.product_id = p.id
+       WHERE COALESCE(pl.price, 0) > 0
+       GROUP BY p.id, p.name`
+    );
     if (!products || products.length === 0) {
       throw new Error('No products found to seed orders.');
     }

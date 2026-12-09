@@ -184,19 +184,43 @@ async function runSchemaAndControllerTests() {
       ) {
         return [{ affectedRows: 0 }];
       }
+      if (normalizedSql.includes('FROM locations')) {
+        return [[{ id: 1, business_id: 1, name: 'Main Branch', status: 'Active', is_default: 1 }]];
+      }
       if (normalizedSql.startsWith('SELECT id FROM business_profiles')) {
         return [[{ id: 1 }]];
       }
       if (normalizedSql.startsWith('INSERT INTO products')) {
         const id = ++nextId;
         const colsMatch = normalizedSql.match(/INSERT INTO products\s*\(([^)]+)\)/i);
-        const colNames = colsMatch ? colsMatch[1].split(',').map((c) => c.trim()) : [];
+        const colNames = colsMatch ? colsMatch[1].split(',').map((c) => c.trim().replace(/`/g, '')) : [];
         const record = { id, modifiers: [], combo_items: [] };
         colNames.forEach((col, idx) => {
           record[col] = params[idx];
         });
         storedProducts.set(id, record);
         return [{ insertId: id, affectedRows: 1 }];
+      }
+      if (normalizedSql.startsWith('INSERT INTO product_locations')) {
+        const colsMatch = normalizedSql.match(/INSERT INTO product_locations\s*\(([^)]+)\)/i);
+        const colNames = colsMatch ? colsMatch[1].split(',').map((c) => c.trim().replace(/`/g, '')) : [];
+        const ov = {};
+        colNames.forEach((col, idx) => {
+          ov[col] = params[idx];
+        });
+        const pid = Number(ov.product_id);
+        const prev = storedProducts.get(pid) || { id: pid, modifiers: [], combo_items: [] };
+        storedProducts.set(pid, { ...prev, ...ov });
+        return [{ affectedRows: 1 }];
+      }
+      if (normalizedSql.includes('FROM product_locations') && !normalizedSql.includes('FROM products')) {
+        if (normalizedSql.includes('IN (')) {
+          const pids = (Array.isArray(params[0]) ? params[0] : params).map(Number);
+          return [pids.map((pid) => storedProducts.get(pid)).filter(Boolean).map((r) => ({ ...r, product_id: r.id, location_id: r.location_id || 1 }))];
+        }
+        const pid = Number(params[0]);
+        const row = storedProducts.get(pid);
+        return [row ? [{ ...row, product_id: row.id, location_id: row.location_id || 1 }] : []];
       }
       if (normalizedSql.startsWith('UPDATE products SET')) {
         const id = Number(params[params.length - 1]);
@@ -211,7 +235,7 @@ async function runSchemaAndControllerTests() {
           const assignments = setMatch[1].split(',').map((s) => s.trim());
           let pIdx = 0;
           for (const a of assignments) {
-            const [col, rhs] = a.split('=').map((s) => s.trim());
+            const [col, rhs] = a.split('=').map((s) => s.trim().replace(/`/g, ''));
             if (rhs === '?') {
               existing[col] = params[pIdx++];
             }
@@ -221,11 +245,14 @@ async function runSchemaAndControllerTests() {
         return [{ affectedRows: 1 }];
       }
       if (normalizedSql.includes('FROM products') && normalizedSql.includes('WHERE p.id = ?')) {
-        const id = Number(params[0]);
+        const id = Number(params[params.length - 1]);
         const row = storedProducts.get(id);
         return [
           row ? [{ ...row, category_name: 'Mains', status: row.status || 'Active' }] : [],
         ];
+      }
+      if (normalizedSql.startsWith('SELECT COUNT(*) AS TOTAL FROM PRODUCTS') || (normalizedSql.includes('COUNT(*)') && normalizedSql.includes('FROM products'))) {
+        return [[{ total: storedProducts.size }]];
       }
       if (normalizedSql.includes('FROM products')) {
         return [
@@ -269,7 +296,7 @@ async function runSchemaAndControllerTests() {
   await ensureSchema.ensureProductServingScheduleSchema();
 
   const alterProductQueries = recordedQueries.filter((q) =>
-    q.sql.includes('ALTER TABLE products ADD COLUMN'),
+    q.sql.includes('ALTER TABLE product_locations ADD COLUMN'),
   );
   assert.equal(alterProductQueries.length, 6, 'Must add exact 6 nullable columns');
   const expectedCols = [

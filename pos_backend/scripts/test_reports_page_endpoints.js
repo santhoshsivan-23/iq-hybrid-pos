@@ -63,25 +63,47 @@ async function main() {
 
   try {
     // 1. Seed categories and products
+    const [existingLocs] = await db.execute(
+      'SELECT id FROM locations WHERE business_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+      [BIZ]
+    );
+    let locId;
+    if (existingLocs.length > 0) {
+      locId = existingLocs[0].id;
+    } else {
+      const [locIns] = await db.execute(
+        "INSERT INTO locations (business_id, name, status, is_default) VALUES (?, 'Main Branch', 'Active', 1)",
+        [BIZ]
+      );
+      locId = locIns.insertId;
+    }
     const [catPizza] = await db.execute(
-      "INSERT INTO categories (business_id, name, status) VALUES (?, '__RPT_CAT_Pizza', 'Active')",
+      "INSERT INTO categories (business_id, name) VALUES (?, '__RPT_CAT_Pizza')",
       [BIZ]
     );
     const [catBev] = await db.execute(
-      "INSERT INTO categories (business_id, name, status) VALUES (?, '__RPT_CAT_Beverages', 'Active')",
+      "INSERT INTO categories (business_id, name) VALUES (?, '__RPT_CAT_Beverages')",
       [BIZ]
     );
+    await db.execute(
+      "INSERT INTO category_locations (business_id, category_id, location_id, status, display_order) VALUES (?, ?, ?, 'Active', 0), (?, ?, ?, 'Active', 0)",
+      [BIZ, catPizza.insertId, locId, BIZ, catBev.insertId, locId]
+    );
     const [prodA] = await db.execute(
-      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdA', ?, 100.00, 100, 'Active', 'in_stock')",
+      "INSERT INTO products (business_id, name, category_id) VALUES (?, '__RPT_TEST_ProdA', ?)",
       [BIZ, catPizza.insertId]
     );
     const [prodB] = await db.execute(
-      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdB', ?, 100.00, 100, 'Active', 'in_stock')",
+      "INSERT INTO products (business_id, name, category_id) VALUES (?, '__RPT_TEST_ProdB', ?)",
       [BIZ, catPizza.insertId]
     );
     const [prodC] = await db.execute(
-      "INSERT INTO products (business_id, name, category_id, price, stock, status, stock_status) VALUES (?, '__RPT_TEST_ProdC', ?, 80.00, 100, 'Active', 'in_stock')",
+      "INSERT INTO products (business_id, name, category_id) VALUES (?, '__RPT_TEST_ProdC', ?)",
       [BIZ, catBev.insertId]
+    );
+    await db.execute(
+      "INSERT INTO product_locations (business_id, product_id, location_id, price, stock, status, stock_status) VALUES (?, ?, ?, 100.00, 100, 'Active', 'in_stock'), (?, ?, ?, 100.00, 100, 'Active', 'in_stock'), (?, ?, ?, 80.00, 100, 'Active', 'in_stock')",
+      [BIZ, prodA.insertId, locId, BIZ, prodB.insertId, locId, BIZ, prodC.insertId, locId]
     );
 
     // 2. Seed Primary & Sub terminals

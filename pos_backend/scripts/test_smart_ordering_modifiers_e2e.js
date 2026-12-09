@@ -185,11 +185,17 @@ async function main() {
     );
     const tableId = tableRes.insertId;
 
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const defLoc = await getDefaultLocationForBusiness(BIZ, db);
     const [catRes] = await db.execute(
-      `INSERT INTO categories (business_id, name, status) VALUES (?, 'Smart Burgers', 'Active')`,
+      `INSERT INTO categories (business_id, name) VALUES (?, 'Smart Burgers')`,
       [BIZ]
     );
     const categoryId = catRes.insertId;
+    await db.execute(
+      `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order) VALUES (?, ?, ?, 'Active', 0)`,
+      [BIZ, categoryId, defLoc.id]
+    );
 
     // Products: Burger ($10), Fries ($4), and Burger + Fries Combo ($13)
     const burgerRes = await runCall(productController.addProduct, {

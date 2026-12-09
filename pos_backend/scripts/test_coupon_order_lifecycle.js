@@ -120,21 +120,32 @@ async function runTests() {
       [TEST_BIZ, primaryId]
     );
 
-    const [floorRes] = await db.execute(`INSERT INTO floors (name) VALUES ('T97 Floor')`);
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const defLoc = await getDefaultLocationForBusiness(TEST_BIZ, db);
+
+    const [floorRes] = await db.execute(
+      `INSERT INTO floors (business_id, location_id, name) VALUES (?, ?, 'T97 Floor')`,
+      [TEST_BIZ, defLoc.id]
+    );
     const floorId = floorRes.insertId;
     const [t1Res] = await db.execute(
-      `INSERT INTO tables (floor_id, table_name, status) VALUES (?, 'T97-T1', 'Available')`,
-      [floorId]
+      `INSERT INTO tables (business_id, location_id, floor_id, table_name, status) VALUES (?, ?, ?, 'T97-T1', 'Available')`,
+      [TEST_BIZ, defLoc.id, floorId]
     );
     const table1Id = t1Res.insertId;
     const [t2Res] = await db.execute(
-      `INSERT INTO tables (floor_id, table_name, status) VALUES (?, 'T97-T2', 'Available')`,
-      [floorId]
+      `INSERT INTO tables (business_id, location_id, floor_id, table_name, status) VALUES (?, ?, ?, 'T97-T2', 'Available')`,
+      [TEST_BIZ, defLoc.id, floorId]
     );
     const table2Id = t2Res.insertId;
 
     const [pmRows] = await db.execute(
-      `SELECT name, available_in FROM payment_methods WHERE is_enabled = 1 ORDER BY display_order ASC, id ASC`
+      `SELECT pm.name, COALESCE(pml.available_in, 'Both') AS available_in
+         FROM payment_methods pm
+         LEFT JOIN payment_method_locations pml ON pml.payment_method_id = pm.id AND pml.location_id = ?
+        WHERE COALESCE(pml.is_enabled, 1) = 1
+        ORDER BY COALESCE(pml.display_order, 0) ASC, pm.id ASC`,
+      [defLoc.id]
     );
     const posMethod = pmRows.find((r) => r.available_in === 'POS' || r.available_in === 'Both')?.name || 'Cash';
     const smartMethod = pmRows.find((r) => r.available_in === 'Smart Ordering' || r.available_in === 'Both')?.name || 'Cash';
@@ -226,7 +237,7 @@ async function runTests() {
     assert.strictEqual(baselineAnaReq.res.statusCode, 200);
     const anaBefore = baselineAnaReq.res.data.stats;
 
-    const reportBefore = (await fetchReportData(todayStr, todayStr)).summary;
+    const reportBefore = (await fetchReportData(todayStr, todayStr, TEST_BIZ)).summary;
 
     // ── CASE 1: Tamper-proof server math (Discount Before GST vs Voucher After GST) ──
     let beforeGstOrderId;
@@ -332,7 +343,7 @@ async function runTests() {
       assert.strictEqual(Math.round((anaAfter.total_tax - anaBefore.total_tax) * 100), 14000);
       assert.strictEqual(Math.round((anaAfter.net_sales - anaBefore.net_sales) * 100), 270000);
 
-      const reportAfter = (await fetchReportData(todayStr, todayStr)).summary;
+      const reportAfter = (await fetchReportData(todayStr, todayStr, TEST_BIZ)).summary;
       assert.strictEqual(Math.round((reportAfter.grossSales - reportBefore.grossSales) * 100), 300000);
       assert.strictEqual(Math.round((reportAfter.totalDiscount - reportBefore.totalDiscount) * 100), 30000);
       assert.strictEqual(Math.round((reportAfter.totalTax - reportBefore.totalTax) * 100), 14000);
@@ -391,7 +402,10 @@ async function runTests() {
     console.log('✓ Case 3 passed: Combined normal discount cap enforced cleanly on createOrder.');
 
     // ── CASE 4: Staged orders (Pending/KitchenIn) vs Cancel vs Complete vs Idempotency vs Coupon Edit/Delete ──
-    const [[cDiscBeforeRow]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+    const [[cDiscBeforeRow]] = await db.execute(
+      'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+      [cDiscFixed.id, defLoc.id]
+    );
     const discRedeemedBefore = cDiscBeforeRow.redeemed_quantity; // should be 1 from Case 1
 
     // Pending order #1 (to be Cancelled)
@@ -437,7 +451,10 @@ async function runTests() {
 
     // Neither Pending order consumed stock or wrote snapshot yet
     {
-      const [[cRow]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[cRow]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
       assert.strictEqual(cRow.redeemed_quantity, discRedeemedBefore);
       const [snaps] = await db.execute(
         'SELECT id FROM sales_coupon_details WHERE sale_id IN (?, ?)',
@@ -460,7 +477,10 @@ async function runTests() {
       });
       await updateOrderStatus(req, res);
       assert.strictEqual(res.statusCode, 200);
-      const [[cRow]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[cRow]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
       assert.strictEqual(cRow.redeemed_quantity, discRedeemedBefore);
       const [snaps] = await db.execute('SELECT id FROM sales_coupon_details WHERE sale_id = ?', [pendingCancelId]);
       assert.strictEqual(snaps.length, 0);
@@ -477,7 +497,10 @@ async function runTests() {
       assert.strictEqual(res.data.coupon_details.is_staged, false);
       assert.strictEqual(res.data.coupon_details.actual_discount_amount, 100);
 
-      const [[cRow]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[cRow]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
       assert.strictEqual(cRow.redeemed_quantity, discRedeemedBefore + 1);
 
       // Idempotent duplicate Completed transition must NOT double-redeem
@@ -487,7 +510,10 @@ async function runTests() {
       });
       await updateOrderStatus(dup.req, dup.res);
       assert.strictEqual(dup.res.statusCode, 200);
-      const [[cRowAfterDup]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[cRowAfterDup]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
       assert.strictEqual(cRowAfterDup.redeemed_quantity, discRedeemedBefore + 1);
       const [snaps] = await db.execute('SELECT id FROM sales_coupon_details WHERE sale_id = ?', [pendingCompleteId]);
       assert.strictEqual(snaps.length, 1);
@@ -611,7 +637,7 @@ async function runTests() {
       await updateOrderStatus(badReq.req, badReq.res);
       assert.strictEqual(badReq.res.statusCode, 400);
       assert.strictEqual(badReq.res.data.error_code, 'EXCEEDS_REMAINING_AFTER_DISCOUNT');
-      const [[stillOpenRow]] = await db.execute('SELECT order_status FROM orders WHERE id = ?', [dineInOrderId]);
+      const [[stillOpenRow]] = await db.execute('SELECT order_status FROM transactions WHERE id = ?', [dineInOrderId]);
       assert.strictEqual(stillOpenRow.order_status, 'KitchenIn');
 
       // Complete DineIn with fixed discount ₹200 + cDiscFixed ₹100 -> taxable 700, 5% = 35, total = 735
@@ -661,7 +687,10 @@ async function runTests() {
       const loser = results.find((r) => r.statusCode === 409);
       assert.strictEqual(loser.data.error_code, 'COUPON_OUT_OF_STOCK');
 
-      const [[cRaceRow]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cRace1.id]);
+      const [[cRaceRow]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cRace1.id, defLoc.id]
+      );
       assert.strictEqual(cRaceRow.redeemed_quantity, 1);
       const [snaps] = await db.execute('SELECT id FROM sales_coupon_details WHERE coupon_id = ?', [cRace1.id]);
       assert.strictEqual(snaps.length, 1);
@@ -701,10 +730,13 @@ async function runTests() {
       const loser = results.find((r) => r.res.statusCode === 409);
       assert.strictEqual(loser.res.data.error_code, 'COUPON_OUT_OF_STOCK');
 
-      const [[loserRow]] = await db.execute('SELECT order_status FROM orders WHERE id = ?', [loser.ordId]);
+      const [[loserRow]] = await db.execute('SELECT order_status FROM transactions WHERE id = ?', [loser.ordId]);
       assert.strictEqual(loserRow.order_status, 'Pending');
 
-      const [[cRace2Row]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cRace2.id]);
+      const [[cRace2Row]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cRace2.id, defLoc.id]
+      );
       assert.strictEqual(cRace2Row.redeemed_quantity, 1);
       const [snaps] = await db.execute('SELECT id FROM sales_coupon_details WHERE coupon_id = ?', [cRace2.id]);
       assert.strictEqual(snaps.length, 1);
@@ -754,7 +786,7 @@ async function runTests() {
       assert.strictEqual(app1.res.data.order.coupon_details.coupon_code, 'T97PROMO15');
 
       // Invalidate cPromo15 (Inactive) and append another ₹100 item -> staged coupon clears gracefully
-      await db.execute("UPDATE coupons SET status = 'Inactive' WHERE id = ?", [cPromo15.id]);
+      await db.execute("UPDATE coupon_locations SET status = 'Inactive' WHERE coupon_id = ?", [cPromo15.id]);
       const app2 = mockReqRes({
         params: { tableId: String(table2Id) },
         body: {
@@ -778,7 +810,10 @@ async function runTests() {
     // ── CASE 8: Partial + Full Refunds on before_gst and after_gst orders (exact paisa + no stock restore) ──
     // 8a: before_gst order (subtotal=1000, coupon=100, tax=45, grand_total=945)
     {
-      const [[redeemBeforeRefund]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[redeemBeforeRefund]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
 
       const getRef = mockReqRes({ params: { id: String(beforeGstOrderId) } });
       await getRefundableOrder(getRef.req, getRef.res);
@@ -824,7 +859,10 @@ async function runTests() {
       assert.strictEqual(parseFloat(ordCheck.total_refunded_amount), 945);
       assert.strictEqual(ordCheck.refund_status, 'Fully Refunded');
 
-      const [[redeemAfterRefund]] = await db.execute('SELECT redeemed_quantity FROM coupons WHERE id = ?', [cDiscFixed.id]);
+      const [[redeemAfterRefund]] = await db.execute(
+        'SELECT redeemed_quantity FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [cDiscFixed.id, defLoc.id]
+      );
       assert.strictEqual(redeemAfterRefund.redeemed_quantity, redeemBeforeRefund.redeemed_quantity);
     }
 

@@ -111,6 +111,7 @@ async function cleanup() {
     await db.execute(`DELETE FROM kitchen_tickets WHERE order_id IN (${ph})`, orderIds).catch(() => {});
     await db.execute(`DELETE FROM order_items WHERE order_id IN (${ph})`, orderIds).catch(() => {});
   }
+  await db.execute('DELETE FROM kitchen_tickets WHERE business_id = ?', [BIZ]).catch(() => {});
   await db.execute('DELETE FROM order_item_modifiers WHERE business_id = ?', [BIZ]).catch(() => {});
   await db.execute('DELETE FROM orders WHERE business_id = ?', [BIZ]).catch(() => {});
   await db.execute('DELETE FROM transactions WHERE business_id = ?', [BIZ]).catch(() => {});
@@ -139,6 +140,9 @@ async function main() {
   await ensureProductSyncTrackingSchema();
   await ensureTransactionsSchema();
   await ensureModifierSetsSchema();
+  const { ensureLocationSchema } = require('../config/ensureSchema');
+  const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+  await ensureLocationSchema();
 
   await cleanup();
 
@@ -150,6 +154,7 @@ async function main() {
        ON DUPLICATE KEY UPDATE company_name = VALUES(company_name), status = 'Active'`,
       [BIZ]
     );
+    const defLoc = await getDefaultLocationForBusiness(BIZ, db);
     await db.execute(
       `INSERT INTO settings (business_id, setting_key, setting_value)
        VALUES (?, 'tax_percentage', '0')
@@ -174,10 +179,15 @@ async function main() {
     assert(shiftRes.insertId > 0);
 
     const [catRes] = await db.execute(
-      `INSERT INTO categories (business_id, name, status) VALUES (?, '__MOD99_Mains', 'Active')`,
+      `INSERT INTO categories (business_id, name) VALUES (?, '__MOD99_Mains')`,
       [BIZ]
     );
     const categoryId = catRes.insertId;
+    await db.execute(
+      `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order)
+       VALUES (?, ?, ?, 'Active', 0)`,
+      [BIZ, categoryId, defLoc.id]
+    );
 
     // Create normal products + combo product using productController.addProduct
     const p1Res = await runCall(productController.addProduct, {

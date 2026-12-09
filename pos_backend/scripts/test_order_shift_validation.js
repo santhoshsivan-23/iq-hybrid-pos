@@ -96,7 +96,12 @@ async function runTests() {
     const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
     const defLoc = await getDefaultLocationForBusiness('T98');
     const [pmRows] = await db.execute(
-      `SELECT name, available_in FROM payment_methods WHERE business_id = 'T98' AND is_enabled = 1 ORDER BY display_order ASC, id ASC`
+      `SELECT pm.name, COALESCE(pml.available_in, 'Both') AS available_in
+         FROM payment_methods pm
+         LEFT JOIN payment_method_locations pml ON pml.payment_method_id = pm.id AND pml.location_id = ?
+        WHERE pm.business_id = 'T98' AND COALESCE(pml.is_enabled, 1) = 1
+        ORDER BY COALESCE(pml.display_order, 0) ASC, pm.id ASC`,
+      [defLoc.id]
     );
     const posMethods = pmRows
       .filter((r) => r.available_in === 'POS' || r.available_in === 'Both')
@@ -275,7 +280,8 @@ async function runTests() {
       });
       await createOrder(req, res);
       assert.strictEqual(res.statusCode, 201, `Expected 201 when open: ${JSON.stringify(res.data)}`);
-      const [ordRow] = await db.execute('SELECT cash_shift_id FROM orders WHERE id = ?', [res.data.order_id]);
+      const tableName = (action.order_status === 'Pending' || action.order_status === 'KitchenIn') ? 'transactions' : 'orders';
+      const [ordRow] = await db.execute(`SELECT cash_shift_id FROM ${tableName} WHERE id = ?`, [res.data.order_id]);
       assert.strictEqual(ordRow[0].cash_shift_id, openShiftId);
     }
 

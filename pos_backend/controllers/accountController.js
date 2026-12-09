@@ -26,7 +26,7 @@ async function resolveAccountLocationId(req, businessId) {
 // absent — no code path in this controller selects or returns it.
 // ─────────────────────────────────────────
 const ACCOUNT_COLUMNS = `
-  id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+  id, business_id, company_name, username, email, phone, industry, role, created_at,
   COALESCE(address, '') AS address,
   COALESCE(addr_line1, '') AS addr_line1,
   COALESCE(addr_line2, '') AS addr_line2,
@@ -78,7 +78,8 @@ async function findAccountById(id) {
   try {
     const [rows] = await db.execute(
       `SELECT 
-         u.id, u.business_id, u.username, u.email, u.phone, u.role, u.status, u.created_at,
+         u.id, u.business_id, u.username, u.email, u.phone, u.role, u.created_at,
+         COALESCE(b.status, (SELECT ul.status FROM user_locations ul WHERE ul.user_id = u.id ORDER BY ul.id ASC LIMIT 1), 'Active') AS status,
          COALESCE(b.company_name, u.company_name, '') AS company_name,
          COALESCE(b.industry, u.industry, 'Hospitality') AS industry,
          COALESCE(b.address, u.address, '') AS address,
@@ -113,13 +114,14 @@ async function findAccountById(id) {
         return retryRows[0] || null;
       } catch (_) {
         const [baseRows] = await db.execute(
-          `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at
+          `SELECT id, business_id, company_name, username, email, phone, industry, role, created_at
            FROM users WHERE id = ?`,
           [id]
         );
         if (baseRows.length > 0) {
           const u = baseRows[0];
           return {
+            status: 'Active',
             ...u,
             address: '',
             addr_line1: '',
@@ -150,7 +152,11 @@ async function getAccount(req, res) {
   try {
     if (req.user && req.user.id) {
       const [authRows] = await db.execute(
-        'SELECT password, status FROM users WHERE id = ? LIMIT 1',
+        `SELECT u.password,
+                COALESCE(b.status, (SELECT ul.status FROM user_locations ul WHERE ul.user_id = u.id ORDER BY ul.id ASC LIMIT 1), 'Active') AS status
+           FROM users u
+           LEFT JOIN businesses b ON b.business_id = u.business_id
+          WHERE u.id = ? LIMIT 1`,
         [req.user.id]
       );
       if (!authRows || authRows.length === 0) {
@@ -486,7 +492,7 @@ async function getBusinessModules(req, res) {
     if (!bizRows || bizRows.length === 0) {
       try {
         [bizRows] = await db.execute(
-          `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at,
+          `SELECT id, business_id, company_name, username, email, phone, industry, role, 'Active' AS status, created_at,
                   COALESCE(address, '') AS address,
                   COALESCE(addr_line1, '') AS addr_line1,
                   COALESCE(addr_line2, '') AS addr_line2,
@@ -511,7 +517,7 @@ async function getBusinessModules(req, res) {
       } catch (innerErr) {
         if (innerErr && innerErr.code === 'ER_BAD_FIELD_ERROR') {
           [bizRows] = await db.execute(
-            `SELECT id, business_id, company_name, username, email, phone, industry, role, status, created_at
+            `SELECT id, business_id, company_name, username, email, phone, industry, role, 'Active' AS status, created_at
              FROM users
              WHERE business_id = ?
              ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, id ASC

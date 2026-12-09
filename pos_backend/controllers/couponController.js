@@ -19,6 +19,7 @@ const {
 const { getBusinessTaxConfig } = require('../utils/taxHelper');
 const {
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   resolveWriteLocationIds,
   validateLocationIdsForBusiness,
   hydrateLocationsMap,
@@ -252,13 +253,17 @@ function buildCouponLocationOverrideValues(input = {}, baseRow = {}) {
  */
 async function fetchFormattedCouponById(couponId, readLocId = null) {
   const singleLoc = Boolean(readLocId);
-  const sql = singleLoc
-    ? `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
-         FROM coupons c
-         LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
-        WHERE c.id = ?`
-    : 'SELECT * FROM coupons c WHERE c.id = ?';
-  const params = singleLoc ? [readLocId, couponId] : [couponId];
+  const ovJoin = singleLoc
+    ? {
+        joinSql: 'LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?',
+        params: [readLocId],
+      }
+    : buildDefaultOverrideJoinSql('coupon_locations', 'coupon_id', 'c', 'cpl_ov', {});
+  const sql = `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
+       FROM coupons c
+       ${ovJoin.joinSql}
+      WHERE c.id = ?`;
+  const params = [...ovJoin.params, couponId];
   const [rows] = await db.execute(sql, params);
   if (rows.length === 0) return null;
   const [locMap, ovMap] = await Promise.all([
@@ -283,11 +288,17 @@ async function getCoupons(req, res) {
     const singleLoc = Boolean(readLocId);
 
     const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
+    const ovJoin = singleLoc
+      ? {
+          joinSql: ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('coupon_locations', 'coupon_id', 'c', 'cpl_ov', req);
     const conditions = ['c.business_id = ?', locFilter.clause];
-    const params = singleLoc ? [readLocId, businessId, ...locFilter.params] : [businessId, ...locFilter.params];
+    const params = [...ovJoin.params, businessId, ...locFilter.params];
 
     if (status && VALID_STATUSES.includes(status)) {
-      conditions.push(singleLoc ? 'COALESCE(cpl_ov.status, c.status) = ?' : 'c.status = ?');
+      conditions.push("COALESCE(cpl_ov.status, 'Active') = ?");
       params.push(status);
     }
 
@@ -305,12 +316,10 @@ async function getCoupons(req, res) {
       params.push(q, q);
     }
 
-    const joinSql = singleLoc
-      ? ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?'
-      : '';
     const [rows] = await db.execute(
-      `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc })}
-         FROM coupons c${joinSql}
+      `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
+         FROM coupons c
+         ${ovJoin.joinSql}
         WHERE ${conditions.join(' AND ')}
         ORDER BY c.id DESC`,
       params
@@ -378,25 +387,13 @@ async function createCoupon(req, res) {
 
     const [insertRes] = await db.execute(
       `INSERT INTO coupons (
-         business_id, coupon_name, coupon_code, coupon_type, discount_type, discount_value,
-         min_purchase_amount, min_quantity, total_quantity, redeemed_quantity,
-         start_date, end_date, start_time, end_time, status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+         business_id, coupon_name, coupon_code, coupon_type
+       ) VALUES (?, ?, ?, ?)`,
       [
         businessId,
         d.coupon_name,
         d.coupon_code,
         d.coupon_type,
-        d.discount_type,
-        d.discount_value,
-        d.min_purchase_amount,
-        d.min_quantity,
-        d.total_quantity,
-        d.start_date,
-        d.end_date,
-        d.start_time,
-        d.end_time,
-        d.status,
       ]
     );
     const initOvValues = {
@@ -503,11 +500,11 @@ async function updateCoupon(req, res) {
 
     // Mode A: Assign additional location(s) from the Edit popup
     if (editScopeRaw === 'assign_locations') {
-      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || oldLocIds[0] || null;
       let baseRow = existing;
       if (sourceLocId) {
         const [srcRows] = await db.execute(
-          `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+          `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
              FROM coupons c
              LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
             WHERE c.id = ?`,
@@ -562,7 +559,7 @@ async function updateCoupon(req, res) {
         return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
       }
       const [prevRows] = await db.execute(
-        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
            FROM coupons c
            LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
           WHERE c.id = ?`,
@@ -648,7 +645,11 @@ async function updateCoupon(req, res) {
     }
 
     const d = validated.data;
-    const redeemedQty = parseInt(existing.redeemed_quantity, 10) || 0;
+    const [redRows] = await db.execute(
+      'SELECT COALESCE(MAX(redeemed_quantity), 0) AS max_redeemed FROM coupon_locations WHERE coupon_id = ?',
+      [couponId]
+    );
+    const redeemedQty = parseInt(redRows[0]?.max_redeemed, 10) || 0;
     if (d.total_quantity < redeemedQty) {
       return res.status(400).json({
         success: false,
@@ -671,32 +672,12 @@ async function updateCoupon(req, res) {
       `UPDATE coupons
           SET coupon_name = ?,
               coupon_code = ?,
-              coupon_type = ?,
-              discount_type = ?,
-              discount_value = ?,
-              min_purchase_amount = ?,
-              min_quantity = ?,
-              total_quantity = ?,
-              start_date = ?,
-              end_date = ?,
-              start_time = ?,
-              end_time = ?,
-              status = ?
+              coupon_type = ?
         WHERE id = ? AND business_id = ?`,
       [
         d.coupon_name,
         d.coupon_code,
         d.coupon_type,
-        d.discount_type,
-        d.discount_value,
-        d.min_purchase_amount,
-        d.min_quantity,
-        d.total_quantity,
-        d.start_date,
-        d.end_date,
-        d.start_time,
-        d.end_time,
-        d.status,
         couponId,
         businessId,
       ]
@@ -782,11 +763,17 @@ async function updateCouponStatus(req, res) {
     }
 
     const targetLocId = resolveTargetLocationIdFromReq(req);
-    let currentEffectiveStatus = existingRows[0].status;
+    let currentEffectiveStatus = 'Active';
     if (targetLocId) {
       const [locRows] = await db.execute(
-        'SELECT COALESCE(status, ?) AS eff_status FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
-        [existingRows[0].status, couponId, targetLocId]
+        "SELECT COALESCE(status, 'Active') AS eff_status FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1",
+        [couponId, targetLocId]
+      );
+      if (locRows.length > 0) currentEffectiveStatus = locRows[0].eff_status;
+    } else {
+      const [locRows] = await db.execute(
+        "SELECT COALESCE(status, 'Active') AS eff_status FROM coupon_locations WHERE coupon_id = ? ORDER BY location_id ASC LIMIT 1",
+        [couponId]
       );
       if (locRows.length > 0) currentEffectiveStatus = locRows[0].eff_status;
     }
@@ -817,12 +804,8 @@ async function updateCouponStatus(req, res) {
       );
     } else {
       await db.execute(
-        'UPDATE coupons SET status = ? WHERE id = ? AND business_id = ?',
+        'UPDATE coupon_locations SET status = ? WHERE coupon_id = ? AND business_id = ?',
         [nextStatus, couponId, businessId]
-      );
-      await db.execute(
-        'UPDATE coupon_locations SET status = ? WHERE coupon_id = ?',
-        [nextStatus, couponId]
       );
     }
 
@@ -906,33 +889,35 @@ async function getAvailableCoupons(req, res) {
     const singleLoc = Boolean(readLocId);
     const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
 
-    const [rows] = singleLoc
-      ? await db.execute(
-        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
-           FROM coupons c
-           INNER JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
-          WHERE c.business_id = ?
-            AND COALESCE(cpl_ov.status, c.status) = 'Active'
-            AND COALESCE(cpl_ov.redeemed_quantity, c.redeemed_quantity, 0) < COALESCE(cpl_ov.total_quantity, c.total_quantity)
-            AND COALESCE(cpl_ov.start_date, c.start_date) <= ?
-            AND COALESCE(cpl_ov.end_date, c.end_date) >= ?
-            AND COALESCE(cpl_ov.start_time, c.start_time) <= ?
-            AND COALESCE(cpl_ov.end_time, c.end_time) >= ?
-          ORDER BY c.id DESC`,
-        [readLocId, businessId, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
-      )
-      : await db.execute(
-        `SELECT c.* FROM coupons c
-          WHERE c.business_id = ? AND ${locFilter.clause}
-            AND c.status = 'Active'
-            AND c.redeemed_quantity < c.total_quantity
-            AND c.start_date <= ?
-            AND c.end_date >= ?
-            AND c.start_time <= ?
-            AND c.end_time >= ?
-          ORDER BY c.id DESC`,
-        [businessId, ...locFilter.params, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
-      );
+    const ovJoin = singleLoc
+      ? {
+          joinSql: 'INNER JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?',
+          params: [readLocId],
+        }
+      : buildDefaultOverrideJoinSql('coupon_locations', 'coupon_id', 'c', 'cpl_ov', req);
+
+    const [rows] = await db.execute(
+      `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov')}
+         FROM coupons c
+         ${ovJoin.joinSql}
+        WHERE c.business_id = ?${singleLoc ? '' : ` AND ${locFilter.clause}`}
+          AND COALESCE(cpl_ov.status, 'Active') = 'Active'
+          AND COALESCE(cpl_ov.redeemed_quantity, 0) < cpl_ov.total_quantity
+          AND cpl_ov.start_date <= ?
+          AND cpl_ov.end_date >= ?
+          AND cpl_ov.start_time <= ?
+          AND cpl_ov.end_time >= ?
+        ORDER BY c.id DESC`,
+      [
+        ...ovJoin.params,
+        businessId,
+        ...(singleLoc ? [] : locFilter.params),
+        nowParts.ymd,
+        nowParts.ymd,
+        nowParts.hms,
+        nowParts.hms,
+      ]
+    );
     const ids = rows.map((r) => r.id);
     const [locMap, ovMap] = await Promise.all([
       hydrateLocationsMap('coupon_locations', 'coupon_id', ids, db),

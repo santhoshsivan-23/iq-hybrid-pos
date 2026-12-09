@@ -254,9 +254,24 @@ async function createLocation(req, res) {
     await conn.execute(
       `INSERT IGNORE INTO payment_method_locations
          (business_id, payment_method_id, location_id, is_enabled, display_order, available_in)
-       SELECT business_id, id, ?, is_enabled, display_order, available_in
-         FROM payment_methods
-        WHERE business_id = ? AND is_permanent = 1`,
+       SELECT pm.business_id, pm.id, ?,
+              COALESCE((SELECT pml.is_enabled FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id ORDER BY pml.location_id ASC LIMIT 1), 1),
+              COALESCE((SELECT pml.display_order FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id ORDER BY pml.location_id ASC LIMIT 1), 1),
+              COALESCE((SELECT pml.available_in FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id ORDER BY pml.location_id ASC LIMIT 1), 'Both')
+         FROM payment_methods pm
+        WHERE pm.business_id = ? AND pm.is_permanent = 1`,
+      [newLocId, businessId]
+    );
+
+    // Assign existing business-level individual taxes to this new location
+    await conn.execute(
+      `INSERT IGNORE INTO tax_locations
+         (business_id, tax_id, location_id, percentage, status)
+       SELECT t.business_id, t.id, ?,
+              COALESCE((SELECT tl.percentage FROM tax_locations tl WHERE tl.tax_id = t.id ORDER BY tl.location_id ASC LIMIT 1), 0.0000),
+              COALESCE((SELECT tl.status FROM tax_locations tl WHERE tl.tax_id = t.id ORDER BY tl.location_id ASC LIMIT 1), 'Active')
+         FROM taxes t
+        WHERE t.business_id = ?`,
       [newLocId, businessId]
     );
 

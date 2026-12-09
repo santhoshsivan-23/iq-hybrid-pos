@@ -18,7 +18,8 @@ function runExcelTests() {
 
   assert.equal(excel.TEMPLATE_COLUMNS[12], 'Label Printer');
   assert.equal(excel.ERROR_EXPORT_COLUMNS[12], 'Label Printer');
-  assert.equal(excel.ERROR_EXPORT_COLUMNS[13], 'Error Message');
+  assert.equal(excel.ERROR_EXPORT_COLUMNS[13], 'Locations');
+  assert.equal(excel.ERROR_EXPORT_COLUMNS[14], 'Error Message');
 
   // 1. Template download leaves Label Printer completely empty on all rows
   const tplBuf = excel.generateTemplateWorkbookBuffer(5);
@@ -60,6 +61,9 @@ function runExcelTests() {
     const db = require(path.join(backendRoot, 'config', 'db'));
     const origExecute = db.execute;
     db.execute = async (sql) => {
+      if (sql.includes('FROM locations')) {
+        return [[{ id: 1, business_id: '100', name: 'Main Branch', status: 'Active', is_default: 1 }]];
+      }
       if (sql.includes('FROM categories')) {
         return [[{ id: 1, name: 'General', title: 'General' }]];
       }
@@ -101,13 +105,13 @@ function runExcelTests() {
       assert.equal(rBad.validation_status, 'invalid');
       assert.match(rBad.error_message, /Invalid Label Printer value "yes"/);
 
-      // Export failed rows includes Label Printer column at index 12 & Error at index 13
+      // Export failed rows includes Label Printer at index 12, Locations at index 13 & Error at index 14
       const failedBuf = excel.generateFailedRowsWorkbookBuffer([excel.toPublicPreviewRow(rBad)]);
       const failedWb = XLSX.read(failedBuf, { type: 'buffer' });
       const failedAoa = XLSX.utils.sheet_to_json(failedWb.Sheets['Failed Products'], { header: 1, defval: '' });
       assert.deepEqual(failedAoa[0], excel.ERROR_EXPORT_COLUMNS);
       assert.equal(failedAoa[1][12], 'yes');
-      assert.match(failedAoa[1][13], /Invalid Label Printer value "yes"/);
+      assert.match(failedAoa[1][14], /Invalid Label Printer value "yes"/);
     } finally {
       db.execute = origExecute;
     }
@@ -124,68 +128,107 @@ async function runControllerTests() {
   const storedProducts = new Map();
   let nextId = 500;
 
+  const parseColsAndAssign = (sql, params, prefixRe, targetMap, idKeyFn) => {
+    const m = sql.match(prefixRe);
+    if (!m) return null;
+    const cols = m[1].split(',').map((c) => c.trim().replace(/`/g, ''));
+    const rec = {};
+    cols.forEach((col, i) => {
+      rec[col] = params[i];
+    });
+    const key = idKeyFn(rec);
+    const prev = targetMap.get(key) || {};
+    const merged = { ...prev, ...rec };
+    targetMap.set(key, merged);
+    return merged;
+  };
+
   db.execute = async (sql, params = []) => {
-    if (sql.includes('SELECT id, name FROM products WHERE sku')) return [[]];
-    if (sql.includes('SELECT id, name FROM products WHERE barcode')) return [[]];
-    if (sql.startsWith('INSERT INTO products')) {
+    const norm = String(sql).replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    if (norm.includes('FROM locations')) {
+      return [[{ id: 1, business_id: '100', name: 'Main Branch', status: 'Active', is_default: 1 }]];
+    }
+    if (norm.includes('SELECT id, name FROM products WHERE sku')) return [[]];
+    if (norm.includes('SELECT id, name FROM products WHERE barcode')) return [[]];
+    if (/^INSERT INTO products\s*\(/i.test(norm)) {
       const id = ++nextId;
-      // params: businessId, name, subtitle, catId, sku, barcode, brand, price, stock, trackStockVal, labelPrinterVal, ...
-      storedProducts.set(id, {
-        id,
-        business_id: params[0],
-        name: params[1],
-        subtitle: params[2],
-        category_id: params[3],
-        sku: params[4],
-        barcode: params[5],
-        brand: params[6],
-        price: params[7],
-        stock: params[8],
-        track_stock: params[9],
-        label_printer_enabled: params[10],
-        status: params[11],
-        stock_status: params[12],
-        image_url: params[13],
-        product_type: params[14],
-        category_name: 'General',
-      });
+      const merged = parseColsAndAssign(
+        norm,
+        params,
+        /^INSERT INTO products\s*\(([^)]+)\)/i,
+        storedProducts,
+        () => id
+      );
+      merged.id = id;
+      merged.category_name = 'General';
       return [{ insertId: id, affectedRows: 1 }];
     }
-    if (sql.includes('INSERT INTO combo_items')) return [{ affectedRows: 1 }];
-    if (sql.includes('DELETE FROM combo_items')) return [{ affectedRows: 1 }];
-    if (sql.includes('FROM combo_items')) return [[]];
-    if (sql.includes('FROM products WHERE id = ?')) {
-      const row = storedProducts.get(Number(params[0]));
+    if (/^INSERT INTO product_locations\s*\(/i.test(norm)) {
+      parseColsAndAssign(
+        norm,
+        params,
+        /^INSERT INTO product_locations\s*\(([^)]+)\)/i,
+        storedProducts,
+        (rec) => Number(rec.product_id)
+      );
+      return [{ affectedRows: 1 }];
+    }
+    if (norm.includes('FROM product_locations') && !norm.includes('FROM products') && norm.includes('IN (')) {
+      const pids = (Array.isArray(params[0]) ? params[0] : params).map(Number);
+      const rows = pids
+        .map((pid) => storedProducts.get(pid))
+        .filter(Boolean)
+        .map((r) => ({ ...r, product_id: r.id, location_id: r.location_id || 1 }));
+      return [rows];
+    }
+    if (norm.includes('FROM product_locations') && !norm.includes('FROM products')) {
+      const pid = Number(params[0]);
+      const row = storedProducts.get(pid);
+      return [row ? [{ ...row, product_id: row.id, location_id: row.location_id || 1 }] : []];
+    }
+    if (norm.includes('INSERT INTO combo_items')) return [{ affectedRows: 1 }];
+    if (norm.includes('DELETE FROM combo_items')) return [{ affectedRows: 1 }];
+    if (norm.includes('FROM combo_items')) return [[]];
+    if (norm.includes('FROM products WHERE id = ?')) {
+      const pid = params.map(Number).find((v) => storedProducts.has(v));
+      const row = pid !== undefined ? storedProducts.get(pid) : null;
       return [row ? [row] : []];
     }
-    if (sql.includes('FROM products p') && sql.includes('WHERE p.id = ?')) {
-      const row = storedProducts.get(Number(params[0]));
+    if (norm.includes('FROM products p') && norm.includes('WHERE p.id = ?')) {
+      const pid = params.map(Number).find((v) => storedProducts.has(v));
+      const row = pid !== undefined ? storedProducts.get(pid) : null;
       return [row ? [{ ...row }] : []];
     }
-    if (sql.includes('UPDATE products')) {
-      const id = Number(params[params.length - 1]);
-      const row = storedProducts.get(id);
-      if (row) {
-        row.name = params[0];
-        row.price = params[6];
-        row.stock = params[7];
-        row.track_stock = params[8];
-        row.label_printer_enabled = params[9];
-        row.product_type = params[13];
+    if (norm.includes('COUNT(*)') && norm.includes('FROM products')) {
+      return [[{ total: storedProducts.size }]];
+    }
+    if (norm.includes('FROM products p')) {
+      return [Array.from(storedProducts.values())];
+    }
+    if (/^UPDATE products\s+SET\s+/i.test(norm)) {
+      const id = params.map(Number).find((v) => storedProducts.has(v));
+      const row = id !== undefined ? storedProducts.get(id) : null;
+      const setMatch = norm.match(/^UPDATE products\s+SET\s+(.+?)\s+WHERE/i);
+      if (row && setMatch) {
+        let pIdx = 0;
+        for (const assign of setMatch[1].split(',')) {
+          const [col, rhs] = assign.split('=').map((s) => s.trim().replace(/`/g, ''));
+          if (rhs === '?') row[col] = params[pIdx++];
+        }
       }
       return [{ affectedRows: 1 }];
     }
-    if (sql.includes('SELECT p.id, p.business_id, p.name') && sql.includes('FROM products p')) {
+    if (norm.includes('SELECT p.id, p.business_id, p.name') && norm.includes('FROM products p')) {
       return [Array.from(storedProducts.values())];
     }
-    if (sql.includes('SHOW COLUMNS') || sql.includes('SHOW INDEX') || sql.includes('CREATE TABLE') || sql.includes('INSERT INTO product_sync_tracking')) {
+    if (norm.includes('SHOW COLUMNS') || norm.includes('SHOW INDEX') || norm.includes('CREATE TABLE') || norm.includes('INSERT INTO product_sync_tracking')) {
       return [[]];
     }
-    if (sql.includes('SELECT id FROM terminals')) return [[]];
-    if (sql.includes('SELECT business_id FROM')) return [[{ business_id: '100' }]];
+    if (norm.includes('SELECT id FROM terminals')) return [[]];
+    if (norm.includes('SELECT business_id FROM')) return [[{ business_id: '100' }]];
     return [[]];
   };
-  db.query = async () => [[]];
+  db.query = async (sql, params = []) => db.execute(sql, params);
 
   const makeRes = () => ({
     statusCode: 200,
@@ -291,8 +334,8 @@ function runSchemaStaticChecks() {
   assert(ensureSchemaSrc.includes("'label_printer_enabled'"), 'ensureSchema must alter products table');
   const orderCtrlSrc = fs.readFileSync(path.join(backendRoot, 'controllers', 'orderController.js'), 'utf8');
   assert(
-    orderCtrlSrc.includes('COALESCE(p.label_printer_enabled, 0) AS label_printer_enabled'),
-    'orderController must join p.label_printer_enabled for fallback'
+    orderCtrlSrc.includes('COALESCE(pl_ov.label_printer_enabled, 0) AS label_printer_enabled'),
+    'orderController must join pl_ov.label_printer_enabled'
   );
 }
 

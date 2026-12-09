@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
 const {
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   resolveWriteLocationIds,
   attachLocationMetadata,
   syncEntityLocations,
@@ -9,6 +10,7 @@ const {
   applyLocationScopedEdit,
   parseNewLocationAssignments,
   resolveTargetLocationIdFromReq,
+  getEntityLocationIds,
 } = require('../utils/locationValidator');
 
 const PM_OVERRIDE_COLS = ['is_enabled', 'display_order', 'available_in'];
@@ -85,22 +87,26 @@ async function getPaymentMethods(req, res) {
 
     const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const locFilter = buildJunctionLocationFilterSql('payment_method_locations', 'payment_method_id', 'pm', req);
+    const ovJoin = singleLocId
+      ? {
+          joinSql: 'INNER JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?',
+          params: [singleLocId],
+        }
+      : buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', req);
 
-    const joinSql = singleLocId
-      ? 'INNER JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?'
-      : '';
-    const selectFields = singleLocId
-      ? `pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
-         COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
-         COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
-         COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
-         pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at`
-      : 'pm.*';
+    const joinSql = ovJoin.joinSql;
+    const selectFields = `pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+         COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+         COALESCE(pml_ov.display_order, 0) AS display_order,
+         COALESCE(pml_ov.available_in, 'Both') AS available_in,
+         pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at`;
     const conditions = singleLocId ? ['pm.business_id = ?'] : ['pm.business_id = ?', locFilter.clause];
-    const params = singleLocId ? [singleLocId, businessId] : [businessId, ...locFilter.params];
-    const effEnabled = singleLocId ? 'COALESCE(pml_ov.is_enabled, pm.is_enabled)' : 'pm.is_enabled';
-    const effAvail = singleLocId ? 'COALESCE(pml_ov.available_in, pm.available_in)' : 'pm.available_in';
-    const effOrder = singleLocId ? 'COALESCE(pml_ov.display_order, pm.display_order)' : 'pm.display_order';
+    const params = singleLocId
+      ? [...ovJoin.params, businessId]
+      : [...ovJoin.params, businessId, ...locFilter.params];
+    const effEnabled = 'COALESCE(pml_ov.is_enabled, 1)';
+    const effAvail = "COALESCE(pml_ov.available_in, 'Both')";
+    const effOrder = 'COALESCE(pml_ov.display_order, 0)';
 
     if (enabled_only === 'true' || enabled_only === '1') {
       conditions.push(`${effEnabled} = 1`);
@@ -220,8 +226,8 @@ async function addPaymentMethod(req, res) {
     }
 
     const [result] = await db.execute(
-      'INSERT INTO payment_methods (business_id, name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, ?, 0)',
-      [businessId, trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
+      'INSERT INTO payment_methods (business_id, name, code, is_permanent) VALUES (?, ?, ?, 0)',
+      [businessId, trimmedName, cleanCode]
     );
     await upsertEntityLocationOverrides(
       db,
@@ -237,8 +243,15 @@ async function addPaymentMethod(req, res) {
     );
 
     const [newRow] = await db.execute(
-      'SELECT * FROM payment_methods WHERE id = ? AND business_id = ?',
-      [result.insertId, businessId]
+      `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+              COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+              COALESCE(pml_ov.display_order, 0) AS display_order,
+              COALESCE(pml_ov.available_in, 'Both') AS available_in,
+              pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+         FROM payment_methods pm
+         LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
+        WHERE pm.id = ? AND pm.business_id = ?`,
+      [writeLocationIds[0] || 0, result.insertId, businessId]
     );
     const [formatted] = await formatPaymentMethodsWithLocations(newRow);
 
@@ -281,18 +294,36 @@ async function updatePaymentMethod(req, res) {
       return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
     }
 
-    const current = existing[0];
-    const permanentCash = isPermanentCashRow(current);
     const scope = String(edit_scope || '').trim().toLowerCase();
     const newLocationAssignments = parseNewLocationAssignments(req.body.new_location_assignments);
     const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    const ovLookupJoin = targetLocId
+      ? {
+          joinSql: 'LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?',
+          params: [targetLocId],
+        }
+      : buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', req);
+    const [hydratedExisting] = await db.execute(
+      `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+              COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+              COALESCE(pml_ov.display_order, 0) AS display_order,
+              COALESCE(pml_ov.available_in, 'Both') AS available_in,
+              pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+         FROM payment_methods pm
+         ${ovLookupJoin.joinSql}
+        WHERE pm.id = ? AND pm.business_id = ?`,
+      [...ovLookupJoin.params, id, businessId]
+    );
+    const current = hydratedExisting[0] || existing[0];
+    const permanentCash = isPermanentCashRow(current);
 
     if (scope === 'assign_locations') {
       if (newLocationAssignments.length === 0) {
         return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
       }
       let baseValues = {
-        is_enabled: Number(current.is_enabled),
+        is_enabled: Number(current.is_enabled ?? 1),
         display_order: Number(current.display_order || 0),
         available_in: current.available_in || 'Both',
       };
@@ -323,7 +354,18 @@ async function updatePaymentMethod(req, res) {
       if (!applyRes.valid) {
         return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
       }
-      const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+      const retOvJoin = buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', req);
+      const [updatedRow] = await db.execute(
+        `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+                COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+                COALESCE(pml_ov.display_order, 0) AS display_order,
+                COALESCE(pml_ov.available_in, 'Both') AS available_in,
+                pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+           FROM payment_methods pm
+           ${retOvJoin.joinSql}
+          WHERE pm.id = ? AND pm.business_id = ?`,
+        [...retOvJoin.params, id, businessId]
+      );
       const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
       return res.status(200).json({
         success: true,
@@ -399,9 +441,9 @@ async function updatePaymentMethod(req, res) {
 
       const [updatedRow] = await db.execute(
         `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
-                COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
-                COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
-                COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
+                COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+                COALESCE(pml_ov.display_order, 0) AS display_order,
+                COALESCE(pml_ov.available_in, 'Both') AS available_in,
                 pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
            FROM payment_methods pm
            LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
@@ -471,13 +513,10 @@ async function updatePaymentMethod(req, res) {
     }
 
     await db.execute(
-      'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ?, available_in = ? WHERE id = ? AND business_id = ?',
+      'UPDATE payment_methods SET name = ?, code = ? WHERE id = ? AND business_id = ?',
       [
         permanentCash ? 'Cash' : updatedName,
         permanentCash ? 'cash' : updatedCode,
-        updatedEnabled,
-        updatedOrder,
-        updatedAvailableIn,
         id,
         businessId,
       ]
@@ -485,8 +524,39 @@ async function updatePaymentMethod(req, res) {
     if (nextLocationIds) {
       await syncEntityLocations(db, 'payment_method_locations', 'payment_method_id', businessId, id, nextLocationIds);
     }
+    const locsToUpsert = nextLocationIds || await getEntityLocationIds(db, 'payment_method_locations', 'payment_method_id', id);
+    if (
+      locsToUpsert.length > 0 &&
+      (nextLocationIds || is_enabled !== undefined || display_order !== undefined || available_in !== undefined)
+    ) {
+      const ovVals = {
+        is_enabled: updatedEnabled,
+        display_order: updatedOrder,
+        available_in: updatedAvailableIn,
+      };
+      await upsertEntityLocationOverrides(
+        db,
+        'payment_method_locations',
+        'payment_method_id',
+        businessId,
+        id,
+        locsToUpsert.map((lid) => ({ location_id: lid, values: ovVals })),
+        PM_OVERRIDE_COLS
+      );
+    }
 
-    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+    const retMasterOvJoin = buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', req);
+    const [updatedRow] = await db.execute(
+      `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+              COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+              COALESCE(pml_ov.display_order, 0) AS display_order,
+              COALESCE(pml_ov.available_in, 'Both') AS available_in,
+              pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+         FROM payment_methods pm
+         ${retMasterOvJoin.joinSql}
+        WHERE pm.id = ? AND pm.business_id = ?`,
+      [...retMasterOvJoin.params, id, businessId]
+    );
     const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
 
     return res.status(200).json({
@@ -529,11 +599,19 @@ async function togglePaymentMethod(req, res) {
     }
 
     const targetLocId = resolveTargetLocationIdFromReq(req);
-    let currentEnabled = existing[0].is_enabled;
+    let currentEnabled = 1;
     if (targetLocId) {
       const [ovRows] = await db.execute(
         'SELECT is_enabled FROM payment_method_locations WHERE payment_method_id = ? AND location_id = ? LIMIT 1',
         [id, targetLocId]
+      );
+      if (ovRows.length > 0 && ovRows[0].is_enabled != null) {
+        currentEnabled = Number(ovRows[0].is_enabled);
+      }
+    } else {
+      const [ovRows] = await db.execute(
+        'SELECT is_enabled FROM payment_method_locations WHERE payment_method_id = ? ORDER BY location_id ASC LIMIT 1',
+        [id]
       );
       if (ovRows.length > 0 && ovRows[0].is_enabled != null) {
         currentEnabled = Number(ovRows[0].is_enabled);
@@ -553,22 +631,29 @@ async function togglePaymentMethod(req, res) {
         PM_OVERRIDE_COLS
       );
     } else {
-      await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ? AND business_id = ?', [nextState, id, businessId]);
+      await db.execute(
+        'UPDATE payment_method_locations SET is_enabled = ? WHERE payment_method_id = ? AND business_id = ?',
+        [nextState, id, businessId]
+      );
     }
 
-    const [updatedRow] = targetLocId
-      ? await db.execute(
-          `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
-                  COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
-                  COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
-                  COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
-                  pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
-             FROM payment_methods pm
-             LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
-            WHERE pm.id = ? AND pm.business_id = ?`,
-          [targetLocId, id, businessId]
-        )
-      : await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+    const toggleOvJoin = targetLocId
+      ? {
+          joinSql: 'LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?',
+          params: [targetLocId],
+        }
+      : buildDefaultOverrideJoinSql('payment_method_locations', 'payment_method_id', 'pm', 'pml_ov', req);
+    const [updatedRow] = await db.execute(
+      `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+              COALESCE(pml_ov.is_enabled, 1) AS is_enabled,
+              COALESCE(pml_ov.display_order, 0) AS display_order,
+              COALESCE(pml_ov.available_in, 'Both') AS available_in,
+              pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+         FROM payment_methods pm
+         ${toggleOvJoin.joinSql}
+        WHERE pm.id = ? AND pm.business_id = ?`,
+      [...toggleOvJoin.params, id, businessId]
+    );
     const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
 
     return res.status(200).json({

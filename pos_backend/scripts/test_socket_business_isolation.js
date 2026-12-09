@@ -207,9 +207,9 @@ async function run() {
 
     // Seed users
     await db.execute(
-      `INSERT INTO users (id, business_id, company_name, username, email, password, role, status)
-       VALUES (?, ?, 'Isolation Bistro A', 'staff_a', 'staff_a@example.com', 'hash', 'Admin', 'Active'),
-              (?, ?, 'Isolation Kitchen B', 'staff_b', 'staff_b@example.com', 'hash', 'Admin', 'Active')`,
+      `INSERT INTO users (id, business_id, company_name, username, email, password, role)
+       VALUES (?, ?, 'Isolation Bistro A', 'staff_a', 'staff_a@example.com', 'hash', 'Admin'),
+              (?, ?, 'Isolation Kitchen B', 'staff_b', 'staff_b@example.com', 'hash', 'Admin')`,
       [USER_ID_A, BIZ_A, USER_ID_B, BIZ_B]
     );
 

@@ -296,11 +296,17 @@ async function main() {
     console.log('   ✅ Tax CRUD & business_id isolation passed.');
 
     console.log('3️⃣  Testing Business Active Tax Group Selection, Sync Settings & Smart Ordering...');
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const defLocA = await getDefaultLocationForBusiness(BIZ_A, db);
     const [catRes] = await db.execute(
-      `INSERT INTO categories (business_id, name, status) VALUES (?, 'Mains', 'Active')`,
+      `INSERT INTO categories (business_id, name) VALUES (?, 'Mains')`,
       [BIZ_A]
     );
     const categoryId = catRes.insertId;
+    await db.execute(
+      `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order) VALUES (?, ?, ?, 'Active', 0)`,
+      [BIZ_A, categoryId, defLocA.id]
+    );
 
     const pizzaAdd = await runCall(productController.addProduct, {
       body: { name: 'Margherita Pizza', category_id: categoryId, price: 200, status: 'Active' },

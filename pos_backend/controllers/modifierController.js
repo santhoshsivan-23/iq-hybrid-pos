@@ -210,9 +210,9 @@ exports.createModifier = async (req, res) => {
 
     await conn.beginTransaction();
     const [result] = await conn.execute(
-      `INSERT INTO modifiers (business_id, name, price, status, is_deleted)
-       VALUES (?, ?, ?, ?, 0)`,
-      [businessId, value.name, value.price, value.status]
+      `INSERT INTO modifiers (business_id, name, is_deleted)
+       VALUES (?, ?, 0)`,
+      [businessId, value.name]
     );
 
     const createdId = Number(result.insertId);
@@ -231,7 +231,10 @@ exports.createModifier = async (req, res) => {
     await conn.commit();
     conn.release();
 
-    const [created] = await fetchModifiersForBusiness(db, businessId, { ids: [createdId] });
+    const [created] = await fetchModifiersForBusiness(db, businessId, {
+      ids: [createdId],
+      locationId: targetLocationIds[0],
+    });
 
     await markCascadeSync({
       businessId,
@@ -457,12 +460,29 @@ exports.updateModifier = async (req, res) => {
 
     await conn.beginTransaction();
     await conn.execute(
-      `UPDATE modifiers SET name = ?, price = ?, status = ?
+      `UPDATE modifiers SET name = ?
         WHERE id = ? AND business_id = ? AND is_deleted = 0`,
-      [value.name, value.price, value.status, id, businessId]
+      [value.name, id, businessId]
     );
     if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
       await syncEntityLocations(conn, 'modifier_locations', 'modifier_id', businessId, id, nextLocationIds);
+    }
+    if (
+      nextLocationIds.length > 0 &&
+      (req.body?.price !== undefined || req.body?.status !== undefined || req.body?.location_ids !== undefined || req.body?.location_id !== undefined)
+    ) {
+      await upsertEntityLocationOverrides(
+        conn,
+        'modifier_locations',
+        'modifier_id',
+        businessId,
+        id,
+        nextLocationIds.map((lid) => ({
+          location_id: lid,
+          values: { price: value.price, status: value.status },
+        })),
+        MODIFIER_OVERRIDE_COLS
+      );
     }
     await conn.commit();
     conn.release();
@@ -563,7 +583,11 @@ exports.deleteModifier = async (req, res) => {
     );
 
     await conn.execute(
-      `UPDATE modifiers SET is_deleted = 1, status = 'Inactive' WHERE id = ? AND business_id = ?`,
+      `UPDATE modifiers SET is_deleted = 1 WHERE id = ? AND business_id = ?`,
+      [id, businessId]
+    );
+    await conn.execute(
+      `UPDATE modifier_locations SET status = 'Inactive' WHERE modifier_id = ? AND business_id = ?`,
       [id, businessId]
     );
 
@@ -747,9 +771,9 @@ exports.createModifierSet = async (req, res) => {
     }
 
     const [ins] = await conn.execute(
-      `INSERT INTO modifier_sets (business_id, name, min_selection, max_selection, status, is_deleted)
-       VALUES (?, ?, ?, ?, ?, 0)`,
-      [businessId, value.name, value.min_selection, value.max_selection, value.status]
+      `INSERT INTO modifier_sets (business_id, name, is_deleted)
+       VALUES (?, ?, 0)`,
+      [businessId, value.name]
     );
     const setId = Number(ins.insertId);
     await upsertEntityLocationOverrides(
@@ -843,7 +867,6 @@ exports.updateModifierSet = async (req, res) => {
       conn.release();
       return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
     }
-    const existingSet = existingRows[0];
     const oldLocIds = await getEntityLocationIds(db, 'modifier_set_locations', 'modifier_set_id', id);
     if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
       conn.release();
@@ -853,6 +876,14 @@ exports.updateModifierSet = async (req, res) => {
     const scope = String(req.body?.edit_scope || '').trim().toLowerCase();
     const newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
     const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    const fetchedSets = await fetchModifierSetsForBusiness(db, businessId, {
+      ids: [id],
+      ...(req.user?.role === 'Staff' ? { allowedLocationIds: req.allowedLocationIds } : {}),
+      ...(targetLocId && oldLocIds.includes(targetLocId) ? { locationId: targetLocId } : {}),
+    });
+    const hydratedSet = fetchedSets[0] || {};
+    const existingSet = { ...existingRows[0], ...hydratedSet };
 
     if (scope === 'assign_locations') {
       if (newLocationAssignments.length === 0) {
@@ -1098,13 +1129,38 @@ exports.updateModifierSet = async (req, res) => {
 
     await conn.execute(
       `UPDATE modifier_sets
-          SET name = ?, min_selection = ?, max_selection = ?, status = ?
+          SET name = ?
         WHERE id = ? AND business_id = ?`,
-      [value.name, value.min_selection, value.max_selection, value.status, id, businessId]
+      [value.name, id, businessId]
     );
 
     if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
       await syncEntityLocations(conn, 'modifier_set_locations', 'modifier_set_id', businessId, id, nextLocationIds);
+    }
+    if (
+      nextLocationIds.length > 0 &&
+      (req.body?.min_selection !== undefined ||
+        req.body?.max_selection !== undefined ||
+        req.body?.status !== undefined ||
+        req.body?.location_ids !== undefined ||
+        req.body?.location_id !== undefined)
+    ) {
+      await upsertEntityLocationOverrides(
+        conn,
+        'modifier_set_locations',
+        'modifier_set_id',
+        businessId,
+        id,
+        nextLocationIds.map((lid) => ({
+          location_id: lid,
+          values: {
+            min_selection: value.min_selection,
+            max_selection: value.max_selection,
+            status: value.status,
+          },
+        })),
+        MODIFIER_SET_OVERRIDE_COLS
+      );
     }
 
     await conn.execute(
@@ -1237,7 +1293,11 @@ exports.deleteModifierSet = async (req, res) => {
       [businessId, id]
     );
     await conn.execute(
-      `UPDATE modifier_sets SET is_deleted = 1, status = 'Inactive' WHERE id = ? AND business_id = ?`,
+      `UPDATE modifier_sets SET is_deleted = 1 WHERE id = ? AND business_id = ?`,
+      [id, businessId]
+    );
+    await conn.execute(
+      `UPDATE modifier_set_locations SET status = 'Inactive' WHERE modifier_set_id = ? AND business_id = ?`,
       [id, businessId]
     );
 

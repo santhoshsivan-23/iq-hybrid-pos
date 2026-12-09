@@ -182,8 +182,8 @@ async function getDashboardOverview(req, res) {
       [summaryRows] = await db.query(`
         SELECT
           COUNT(*) AS total_businesses,
-          COUNT(CASE WHEN LOWER(status) = 'active' THEN 1 END) AS active_businesses,
-          COUNT(CASE WHEN LOWER(status) != 'active' OR status IS NULL THEN 1 END) AS inactive_businesses,
+          COUNT(*) AS active_businesses,
+          0 AS inactive_businesses,
           COUNT(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 END) AS recent_businesses
         FROM users
         WHERE role = 'Admin' OR company_name IS NOT NULL
@@ -281,7 +281,7 @@ async function getBusinesses(req, res) {
         u.username,
         u.email,
         u.phone,
-        COALESCE(u.status, 'Active') AS status,
+        'Active' AS status,
         u.created_at,
         u.expiration_date,
         u.renewal_date,
@@ -431,7 +431,7 @@ async function getBusinessById(req, res) {
         u.username,
         u.email,
         u.phone,
-        COALESCE(u.status, 'Active') AS status,
+        'Active' AS status,
         u.created_at,
         u.expiration_date,
         u.renewal_date,
@@ -563,14 +563,19 @@ async function updateBusinessStatus(req, res) {
         [status, id, id]
       );
       affected += bResult.affectedRows;
-    } catch (_) {}
-
-    try {
-      const [uResult] = await db.execute(
-        'UPDATE users SET status = ? WHERE id = ? OR business_id = ?',
-        [status, id, id]
-      );
-      affected += uResult.affectedRows;
+      if (affected === 0) {
+        const [uLookup] = await db.execute(
+          'SELECT business_id FROM users WHERE id = ? OR business_id = ? LIMIT 1',
+          [id, id]
+        );
+        if (uLookup.length > 0 && uLookup[0].business_id) {
+          const [bByBiz] = await db.execute(
+            'UPDATE businesses SET status = ? WHERE business_id = ?',
+            [status, uLookup[0].business_id]
+          );
+          affected += bByBiz.affectedRows;
+        }
+      }
     } catch (_) {}
 
     if (affected === 0) {

@@ -10,6 +10,7 @@ const {
   validateLocationIdsForBusiness,
   buildLocationFilterSql,
   buildJunctionLocationFilterSql,
+  buildDefaultOverrideJoinSql,
   hydrateLocationsMap,
   hydrateLocationOverridesMap,
   syncEntityLocations,
@@ -353,25 +354,25 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { r
       ? explicitLocNum
       : (req && req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null);
   const singleLoc = Boolean(readLocId);
+  const cgOvJoin = singleLoc
+    ? {
+        joinSql: 'LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?',
+        params: [readLocId],
+      }
+    : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl_ov', req || {});
 
-  let sql = singleLoc
-    ? `SELECT cg.id, cg.business_id, cg.name, cg.target_type,
-              COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
-              COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
-              COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
-              COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
-              COALESCE(cgl_ov.status, cg.status) AS status,
+  let sql = `SELECT cg.id, cg.business_id, cg.name, cg.target_type,
+              COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+              COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+              COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+              COALESCE(cgl_ov.commission_value, 0.00) AS commission_value,
+              COALESCE(cgl_ov.status, 'Active') AS status,
               cg.created_at,
               GREATEST(cg.updated_at, COALESCE(cgl_ov.updated_at, cg.updated_at)) AS updated_at
          FROM commission_groups cg
-         LEFT JOIN commission_group_locations cgl_ov
-           ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
-        WHERE cg.business_id = ? AND cg.is_deleted = 0`
-    : `SELECT cg.id, cg.business_id, cg.name, cg.target_type, cg.commission_type,
-              cg.minimum_units, cg.minimum_order_amount, cg.commission_value, cg.status, cg.created_at, cg.updated_at
-         FROM commission_groups cg
+         ${cgOvJoin.joinSql}
         WHERE cg.business_id = ? AND cg.is_deleted = 0`;
-  const params = singleLoc ? [readLocId, businessId] : [businessId];
+  const params = [...cgOvJoin.params, businessId];
 
   if (Array.isArray(groupIds) && groupIds.length > 0) {
     const placeholders = groupIds.map(() => '?').join(', ');
@@ -395,13 +396,20 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { r
   const ids = groups.map((g) => g.id);
   const ph = ids.map(() => '?').join(', ');
 
+  const prodOvJoin = singleLoc
+    ? {
+        joinSql: 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?',
+        params: [readLocId],
+      }
+    : buildDefaultOverrideJoinSql('product_locations', 'product_id', 'p', 'pl_ov', req || {});
   const [prodMaps] = await runner.execute(
-    `SELECT cgp.commission_group_id, p.id, p.name, p.price, p.category_id
+    `SELECT cgp.commission_group_id, p.id, p.name, COALESCE(pl_ov.price, 0.00) AS price, p.category_id
        FROM commission_group_products cgp
        INNER JOIN products p ON p.id = cgp.product_id AND p.business_id = cgp.business_id
+       ${prodOvJoin.joinSql}
       WHERE cgp.business_id = ? AND cgp.commission_group_id IN (${ph})
       ORDER BY p.name ASC`,
-    [businessId, ...ids]
+    [...prodOvJoin.params, businessId, ...ids]
   );
 
   const [catMaps] = await runner.execute(
@@ -495,9 +503,13 @@ async function verifyTargetAssignments(
             SELECT 1 FROM commission_group_locations cgl
              WHERE cgl.commission_group_id = cg.id
                AND cgl.location_id IN (${cleanLocIds.map(() => '?').join(', ')})
-               AND COALESCE(cgl.status, cg.status) = 'Active'
+               AND COALESCE(cgl.status, 'Active') = 'Active'
           )`
-      : ` AND cg.status = 'Active'`;
+      : ` AND EXISTS (
+            SELECT 1 FROM commission_group_locations cgl
+             WHERE cgl.commission_group_id = cg.id
+               AND COALESCE(cgl.status, 'Active') = 'Active'
+          )`;
 
   if (targetType === 'Product') {
     const [owned] = await conn.execute(
@@ -693,17 +705,12 @@ async function createGroup(req, res) {
 
     const [insRes] = await conn.execute(
       `INSERT INTO commission_groups
-         (business_id, name, target_type, commission_type, minimum_units, minimum_order_amount, commission_value, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (business_id, name, target_type)
+       VALUES (?, ?, ?)`,
       [
         businessId,
         v.name,
         v.target_type,
-        v.commission_type,
-        v.minimum_units,
-        v.minimum_order_amount,
-        v.commission_value,
-        v.status,
       ]
     );
     const groupId = insRes.insertId;
@@ -884,15 +891,15 @@ async function updateGroup(req, res) {
 
     // Mode A: Assign additional location(s) from the Edit popup
     if (editScopeRaw === 'assign_locations') {
-      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || access.assignedLocIds?.[0] || null;
       let baseRow = masterRow;
       if (sourceLocId) {
         const [srcRows] = await conn.execute(
-          `SELECT COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
-                  COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
-                  COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
-                  COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
-                  COALESCE(cgl_ov.status, cg.status) AS status
+          `SELECT COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                  COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                  COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                  COALESCE(cgl_ov.commission_value, 0.00) AS commission_value,
+                  COALESCE(cgl_ov.status, 'Active') AS status
              FROM commission_groups cg
              LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
             WHERE cg.id = ?`,
@@ -991,11 +998,11 @@ async function updateGroup(req, res) {
       }
 
       const [prevRows] = await conn.execute(
-        `SELECT COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
-                COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
-                COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
-                COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
-                COALESCE(cgl_ov.status, cg.status) AS status
+        `SELECT COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                COALESCE(cgl_ov.commission_value, 0.00) AS commission_value,
+                COALESCE(cgl_ov.status, 'Active') AS status
            FROM commission_groups cg
            LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
           WHERE cg.id = ?`,
@@ -1133,17 +1140,11 @@ async function updateGroup(req, res) {
 
     await conn.execute(
       `UPDATE commission_groups
-          SET name = ?, target_type = ?, commission_type = ?,
-              minimum_units = ?, minimum_order_amount = ?, commission_value = ?, status = ?
+          SET name = ?, target_type = ?
         WHERE id = ? AND business_id = ?`,
       [
         v.name,
         v.target_type,
-        v.commission_type,
-        v.minimum_units,
-        v.minimum_order_amount,
-        v.commission_value,
-        v.status,
         groupId,
         businessId,
       ]
@@ -1288,10 +1289,6 @@ async function updateGroupStatus(req, res) {
       );
     } else {
       await conn.execute(
-        `UPDATE commission_groups SET status = ? WHERE id = ? AND business_id = ?`,
-        [status, groupId, businessId]
-      );
-      await conn.execute(
         `UPDATE commission_group_locations SET status = ? WHERE commission_group_id = ? AND business_id = ?`,
         [status, groupId, businessId]
       );
@@ -1352,7 +1349,7 @@ async function deleteGroup(req, res) {
       [businessId, groupId]
     );
     await conn.execute(
-      `UPDATE commission_groups SET is_deleted = 1, status = 'Inactive' WHERE id = ? AND business_id = ?`,
+      `UPDATE commission_groups SET is_deleted = 1 WHERE id = ? AND business_id = ?`,
       [groupId, businessId]
     );
     await conn.commit();
@@ -1383,8 +1380,16 @@ async function getStaffCommissionSummary(req, res) {
 
     const isCommissionEnabled = await isCommissionEnabledInDb(db, businessId, singleLocId).catch(() => false);
 
+    const reqLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    const ulOvJoin = reqLocId
+      ? {
+          joinSql: 'LEFT JOIN user_locations ul_ov ON ul_ov.user_id = u.id AND ul_ov.location_id = ?',
+          params: [reqLocId],
+        }
+      : buildDefaultOverrideJoinSql('user_locations', 'user_id', 'u', 'ul_ov', req);
+
     let staffWhereLoc = '';
-    const staffParams = [businessId];
+    const staffParams = [...ulOvJoin.params, businessId];
     if (req.locationScope) {
       const jf = buildJunctionLocationFilterSql('user_locations', 'user_id', 'u', req);
       staffWhereLoc = ` AND (u.role = 'Admin' OR ${jf.clause})`;
@@ -1392,8 +1397,13 @@ async function getStaffCommissionSummary(req, res) {
     }
 
     const [staffUsers] = await db.execute(
-      `SELECT u.id, u.username, u.role, u.status, u.sales_commission_percentage, u.commission_mode
+      `SELECT u.id, u.username, u.role,
+              CASE WHEN u.role = 'Admin' THEN COALESCE(b.status, 'Active') ELSE COALESCE(ul_ov.status, 'Active') END AS status,
+              ul_ov.sales_commission_percentage AS sales_commission_percentage,
+              COALESCE(ul_ov.commission_mode, 'none') AS commission_mode
          FROM users u
+         ${ulOvJoin.joinSql}
+         LEFT JOIN businesses b ON b.business_id = u.business_id
         WHERE u.business_id = ?${staffWhereLoc}
         ORDER BY u.role = 'Admin' DESC, u.username ASC`,
       staffParams
@@ -1405,17 +1415,27 @@ async function getStaffCommissionSummary(req, res) {
         const groupLocClause = req.locationScope
           ? buildJunctionLocationFilterSql('commission_group_locations', 'commission_group_id', 'cg', req)
           : { clause: '1 = 1', params: [] };
+        const cglOvJoin = reqLocId
+          ? {
+              joinSql: 'LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?',
+              params: [reqLocId],
+            }
+          : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl_ov', req);
         const [ucgRows] = await db.execute(
-          `SELECT ucg.user_id, cg.id, cg.name, cg.target_type, cg.commission_type,
-                  cg.minimum_units, cg.minimum_order_amount, cg.commission_value
+          `SELECT ucg.user_id, cg.id, cg.name, cg.target_type,
+                  COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                  COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                  COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                  COALESCE(cgl_ov.commission_value, 0.00) AS commission_value
              FROM user_commission_groups ucg
              INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+             ${cglOvJoin.joinSql}
             WHERE ucg.business_id = ?
               AND cg.business_id = ?
               AND cg.is_deleted = 0
               AND ${groupLocClause.clause}
             ORDER BY cg.name ASC`,
-          [businessId, businessId, ...groupLocClause.params]
+          [...cglOvJoin.params, businessId, businessId, ...groupLocClause.params]
         );
         for (const r of ucgRows) {
           const uid = Number(r.user_id);
@@ -1548,11 +1568,23 @@ async function getStaffCommissionDetails(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid user ID.' });
     }
 
+    const reqLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    const ulOvJoin = reqLocId
+      ? {
+          joinSql: 'LEFT JOIN user_locations ul_ov ON ul_ov.user_id = u.id AND ul_ov.location_id = ?',
+          params: [reqLocId],
+        }
+      : buildDefaultOverrideJoinSql('user_locations', 'user_id', 'u', 'ul_ov', req);
     const [userRows] = await db.execute(
-      `SELECT id, username, role, status, sales_commission_percentage, commission_mode
-         FROM users
-        WHERE id = ? AND business_id = ? LIMIT 1`,
-      [userId, businessId]
+      `SELECT u.id, u.username, u.role,
+              CASE WHEN u.role = 'Admin' THEN COALESCE(b.status, 'Active') ELSE COALESCE(ul_ov.status, 'Active') END AS status,
+              ul_ov.sales_commission_percentage AS sales_commission_percentage,
+              COALESCE(ul_ov.commission_mode, 'none') AS commission_mode
+         FROM users u
+         ${ulOvJoin.joinSql}
+         LEFT JOIN businesses b ON b.business_id = u.business_id
+        WHERE u.id = ? AND u.business_id = ? LIMIT 1`,
+      [...ulOvJoin.params, userId, businessId]
     );
     if (userRows.length === 0) {
       return res.status(404).json({ success: false, message: 'Staff member not found.' });
@@ -1578,15 +1610,25 @@ async function getStaffCommissionDetails(req, res) {
       const groupLocClause = req.locationScope
         ? buildJunctionLocationFilterSql('commission_group_locations', 'commission_group_id', 'cg', req)
         : { clause: '1 = 1', params: [] };
+      const cglOvJoin = reqLocId
+        ? {
+            joinSql: 'LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?',
+            params: [reqLocId],
+          }
+        : buildDefaultOverrideJoinSql('commission_group_locations', 'commission_group_id', 'cg', 'cgl_ov', req);
       const [gRows] = await db.execute(
-        `SELECT cg.id, cg.name, cg.target_type, cg.commission_type,
-                cg.minimum_units, cg.minimum_order_amount, cg.commission_value
+        `SELECT cg.id, cg.name, cg.target_type,
+                COALESCE(cgl_ov.commission_type, 'Fixed') AS commission_type,
+                COALESCE(cgl_ov.minimum_units, 0) AS minimum_units,
+                COALESCE(cgl_ov.minimum_order_amount, 0.00) AS minimum_order_amount,
+                COALESCE(cgl_ov.commission_value, 0.00) AS commission_value
            FROM user_commission_groups ucg
            INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+           ${cglOvJoin.joinSql}
           WHERE ucg.business_id = ? AND ucg.user_id = ? AND cg.business_id = ? AND cg.is_deleted = 0
             AND ${groupLocClause.clause}
           ORDER BY cg.name ASC`,
-        [businessId, userId, businessId, ...groupLocClause.params]
+        [...cglOvJoin.params, businessId, userId, businessId, ...groupLocClause.params]
       );
       assignedGroups = gRows.map((g) => ({
         id: Number(g.id),

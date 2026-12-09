@@ -80,16 +80,22 @@ async function main() {
        VALUES (?, 'Excel Test Cafe', 'Tester', 'excel@test.local', '9999999999', 'Active')`,
       [BIZ]
     );
+    const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+    const defLoc = await getDefaultLocationForBusiness(BIZ, db);
     const [c1] = await db.execute(
-      "INSERT INTO categories (business_id, name, status) VALUES (?, 'ExcelSnacks995', 'Active')",
+      "INSERT INTO categories (business_id, name) VALUES (?, 'ExcelSnacks995')",
       [BIZ]
     );
     const [c2] = await db.execute(
-      "INSERT INTO categories (business_id, name, status) VALUES (?, 'ExcelBeverages995', 'Active')",
+      "INSERT INTO categories (business_id, name) VALUES (?, 'ExcelBeverages995')",
       [BIZ]
     );
     const snacksId = c1.insertId;
     const beveragesId = c2.insertId;
+    await db.execute(
+      "INSERT INTO category_locations (business_id, category_id, location_id, status, display_order) VALUES (?, ?, ?, 'Active', 0), (?, ?, ?, 'Active', 0)",
+      [BIZ, snacksId, defLoc.id, BIZ, beveragesId, defLoc.id]
+    );
     seededCatIds = [snacksId, beveragesId];
 
     // 1. Download template validation (reject non-numeric / 0, accept 100 rows)
@@ -186,8 +192,12 @@ async function main() {
     assert.strictEqual(rImp.body.skipped_count, 0);
 
     const [insertedProds] = await db.execute(
-      'SELECT name, category_id, track_stock, label_printer_enabled, stock, status, stock_status, image_url, serving_sequence FROM products WHERE business_id = ? ORDER BY id ASC',
-      [BIZ]
+      `SELECT p.name, p.category_id, pl.track_stock, pl.label_printer_enabled, pl.stock, pl.status, pl.stock_status, p.image_url, pl.serving_sequence
+         FROM products p
+         LEFT JOIN product_locations pl ON pl.product_id = p.id AND pl.location_id = ?
+        WHERE p.business_id = ?
+        ORDER BY p.id ASC`,
+      [defLoc.id, BIZ]
     );
     assert.strictEqual(insertedProds.length, 3);
     assert.strictEqual(insertedProds[0].name, 'Veg Puff');
@@ -243,7 +253,7 @@ async function main() {
     const repeatVegErr = rImpRepeat.body.failed_rows.find((r) => r.product_name === 'Veg Puff');
     assert(repeatVegErr && String(repeatVegErr.error_message).includes('SKU "SKU-VP-1" is already used by "Veg Puff"'));
 
-    // 6. Export failed rows Excel -> verify Error Message column & content (index 13)
+    // 6. Export failed rows Excel -> verify Error Message column & content (index 14)
     const rErrExport = mockRes();
     await exportFailedExcelRows(
       { body: { failed_rows: rImp.body.failed_rows } },
@@ -255,9 +265,9 @@ async function main() {
     const aoaErr = XLSX.utils.sheet_to_json(wbErr.Sheets[wbErr.SheetNames[0]], { header: 1, defval: '' });
     assert.deepStrictEqual(aoaErr[0], ERROR_EXPORT_COLUMNS);
     assert.strictEqual(aoaErr.length, 4); // header + 3 failed
-    assert(String(aoaErr[1][13]).includes('Category not found for product: Ghost Cake'));
-    assert(String(aoaErr[2][13]).includes('Bad Enum Item'));
-    assert(String(aoaErr[3][13]).includes('Broken Item'));
+    assert(String(aoaErr[1][14]).includes('Category not found for product: Ghost Cake'));
+    assert(String(aoaErr[2][14]).includes('Bad Enum Item'));
+    assert(String(aoaErr[3][14]).includes('Broken Item'));
 
     // 7. Large batch test (250 valid rows > BATCH_INSERT_SIZE=100) + indexed duplicate SKU detection
     const batchAoa = [TEMPLATE_COLUMNS];
@@ -422,8 +432,8 @@ async function main() {
         { header: 1, defval: '' }
       );
       assert.strictEqual(errRows.length, 2);
-      assert(String(errRows[1][13]).includes('Category not found for product: HTTP Bad Cat'));
-      assert(String(errRows[1][13]).includes('Sequence "abc" must contain numbers only.'));
+      assert(String(errRows[1][14]).includes('Category not found for product: HTTP Bad Cat'));
+      assert(String(errRows[1][14]).includes('Sequence "abc" must contain numbers only.'));
     } finally {
       await new Promise((resolve) => httpServer.close(resolve));
     }

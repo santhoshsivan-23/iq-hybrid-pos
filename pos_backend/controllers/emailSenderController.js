@@ -152,7 +152,7 @@ async function getAllEmailConfigs(req, res) {
         COALESCE(NULLIF(u.industry, ''), 'Hospitality') AS business_type,
         COALESCE(NULLIF(u.owner_name, ''), u.username) AS owner_name,
         u.email AS business_contact_email,
-        COALESCE(u.status, 'Active') AS business_status,
+        'Active' AS business_status,
         e.id AS email_sender_id,
         e.sender_email,
         e.client_id,

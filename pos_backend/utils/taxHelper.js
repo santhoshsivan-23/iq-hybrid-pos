@@ -1,12 +1,14 @@
 const db = require('../config/db');
 const {
   parseLocationIds,
+  buildDefaultOverrideJoinSql,
   getDefaultLocationForBusiness,
   hydrateLocationsMap,
   hydrateLocationOverridesMap,
 } = require('./locationValidator');
 
 const ACTIVE_TAX_GROUP_KEY = 'active_tax_group_id';
+const TAX_OVERRIDE_COLS = ['percentage', 'status'];
 const TAX_GROUP_OVERRIDE_COLS = ['status', 'is_default'];
 
 async function resolveTaxLocationId(runner, businessId, locationId = null) {
@@ -57,15 +59,31 @@ function normalizeTaxRow(row) {
 /**
  * Queries all (or active) individual taxes for a business (shared at business level).
  */
-async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = false } = {}) {
+async function fetchTaxesForBusiness(
+  runner = db,
+  businessId,
+  { activeOnly = false, locationId = null, allowedLocationIds = null } = {}
+) {
   const bId = String(businessId || '').trim();
   if (!bId) return [];
-  const params = [bId];
-  let sql = `SELECT t.id, t.business_id, t.name, t.percentage, t.status, t.created_at, t.updated_at
+  const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const ovJoin = singleLocId
+    ? {
+        joinSql: 'LEFT JOIN tax_locations tl_ov ON tl_ov.tax_id = t.id AND tl_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('tax_locations', 'tax_id', 't', 'tl_ov', { allowedLocationIds });
+  const params = [...ovJoin.params, bId];
+  let sql = `SELECT t.id, t.business_id, t.name,
+                    COALESCE(tl_ov.percentage, 0.0000) AS percentage,
+                    COALESCE(tl_ov.status, 'Active') AS status,
+                    t.created_at,
+                    COALESCE(tl_ov.updated_at, t.updated_at) AS updated_at
                FROM taxes t
+               ${ovJoin.joinSql}
               WHERE t.business_id = ?`;
   if (activeOnly) {
-    sql += " AND t.status = 'Active'";
+    sql += " AND COALESCE(tl_ov.status, 'Active') = 'Active'";
   }
   sql += ' ORDER BY t.id ASC';
   const [rows] = await runner.execute(sql, params);
@@ -79,34 +97,28 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
   const bId = String(businessId || '').trim();
   if (!bId) return [];
   const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
-  const params = [];
-  let sql;
-  if (singleLocId) {
-    params.push(singleLocId, bId);
-    sql = `SELECT g.id, g.business_id, g.name, g.description,
-                  COALESCE(tgl_ov.status, g.status) AS status,
-                  COALESCE(tgl_ov.is_default, 0) AS is_default,
-                  g.created_at, COALESCE(tgl_ov.updated_at, g.updated_at) AS updated_at
-             FROM tax_groups g
-             INNER JOIN tax_group_locations tgl_ov ON tgl_ov.tax_group_id = g.id AND tgl_ov.location_id = ?
-            WHERE g.business_id = ?`;
-    if (activeOnly) {
-      sql += " AND COALESCE(tgl_ov.status, g.status) = 'Active'";
-    }
-  } else {
-    params.push(bId);
-    sql = `SELECT g.id, g.business_id, g.name, g.description, g.status, 0 AS is_default, g.created_at, g.updated_at
-             FROM tax_groups g
-            WHERE g.business_id = ?`;
-    if (activeOnly) {
-      sql += " AND g.status = 'Active'";
-    }
-    if (Array.isArray(allowedLocationIds)) {
-      const cleanAllowed = parseLocationIds(allowedLocationIds);
-      if (cleanAllowed.length === 0) return [];
-      sql += ` AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
-      params.push(...cleanAllowed);
-    }
+  const grpOvJoin = singleLocId
+    ? {
+        joinSql: 'INNER JOIN tax_group_locations tgl_ov ON tgl_ov.tax_group_id = g.id AND tgl_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('tax_group_locations', 'tax_group_id', 'g', 'tgl_ov', { allowedLocationIds });
+  const params = [...grpOvJoin.params, bId];
+  let sql = `SELECT g.id, g.business_id, g.name, g.description,
+                    COALESCE(tgl_ov.status, 'Active') AS status,
+                    COALESCE(tgl_ov.is_default, 0) AS is_default,
+                    g.created_at, COALESCE(tgl_ov.updated_at, g.updated_at) AS updated_at
+               FROM tax_groups g
+               ${grpOvJoin.joinSql}
+              WHERE g.business_id = ?`;
+  if (activeOnly) {
+    sql += " AND COALESCE(tgl_ov.status, 'Active') = 'Active'";
+  }
+  if (!singleLocId && Array.isArray(allowedLocationIds)) {
+    const cleanAllowed = parseLocationIds(allowedLocationIds);
+    if (cleanAllowed.length === 0) return [];
+    sql += ` AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+    params.push(...cleanAllowed);
   }
   sql += ' ORDER BY g.id ASC';
   const [groupRows] = await runner.execute(sql, params);
@@ -114,17 +126,26 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
 
   const groupIds = groupRows.map((g) => Number(g.id));
   const placeholders = groupIds.map(() => '?').join(',');
-  const taxStatusClause = activeOnly ? " AND t.status = 'Active'" : '';
+  const taxOvJoin = singleLocId
+    ? {
+        joinSql: 'LEFT JOIN tax_locations tl_ov ON tl_ov.tax_id = t.id AND tl_ov.location_id = ?',
+        params: [singleLocId],
+      }
+    : buildDefaultOverrideJoinSql('tax_locations', 'tax_id', 't', 'tl_ov', { allowedLocationIds });
+  const taxStatusClause = activeOnly ? " AND COALESCE(tl_ov.status, 'Active') = 'Active'" : '';
 
   const [itemRows] = await runner.execute(
     `SELECT tgt.tax_group_id, tgt.display_order,
-            t.id, t.business_id, t.name, t.percentage, t.status
+            t.id, t.business_id, t.name,
+            COALESCE(tl_ov.percentage, 0.0000) AS percentage,
+            COALESCE(tl_ov.status, 'Active') AS status
        FROM tax_group_taxes tgt
        JOIN taxes t ON t.id = tgt.tax_id
+       ${taxOvJoin.joinSql}
       WHERE tgt.tax_group_id IN (${placeholders})
         AND t.business_id = ?${taxStatusClause}
       ORDER BY tgt.tax_group_id ASC, tgt.display_order ASC, tgt.id ASC`,
-    [...groupIds, bId]
+    [...taxOvJoin.params, ...groupIds, bId]
   );
 
   const itemsByGroup = new Map();
@@ -354,6 +375,7 @@ async function setBusinessActiveTaxGroup(runner = db, businessId, rawTaxGroupId,
 
 module.exports = {
   ACTIVE_TAX_GROUP_KEY,
+  TAX_OVERRIDE_COLS,
   TAX_GROUP_OVERRIDE_COLS,
   round2,
   roundPct,

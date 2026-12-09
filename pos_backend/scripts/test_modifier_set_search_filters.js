@@ -146,35 +146,50 @@ async function testBackendControllers() {
      VALUES (?, 'Search Test Kitchen', 'Active')`,
     [BIZ]
   );
+  const { getDefaultLocationForBusiness } = require('../utils/locationValidator');
+  const defLoc = await getDefaultLocationForBusiness(BIZ, db);
 
   const [catBurgers] = await db.execute(
-    `INSERT INTO categories (business_id, name, status) VALUES (?, 'Burgers', 'Active')`,
+    `INSERT INTO categories (business_id, name) VALUES (?, 'Burgers')`,
     [BIZ]
   );
   const [catBev] = await db.execute(
-    `INSERT INTO categories (business_id, name, status) VALUES (?, 'Beverages', 'Active')`,
+    `INSERT INTO categories (business_id, name) VALUES (?, 'Beverages')`,
     [BIZ]
+  );
+  await db.execute(
+    `INSERT INTO category_locations (business_id, category_id, location_id, status, display_order)
+     VALUES (?, ?, ?, 'Active', 0), (?, ?, ?, 'Active', 0)`,
+    [BIZ, catBurgers.insertId, defLoc.id, BIZ, catBev.insertId, defLoc.id]
   );
 
   const [pClassic] = await db.execute(
-    `INSERT INTO products (business_id, name, sku, price, category_id, status, product_type)
-     VALUES (?, 'Classic Smash Burger', 'SKU-BRG-01', 120.00, ?, 'Active', 'normal')`,
+    `INSERT INTO products (business_id, name, sku, category_id, product_type)
+     VALUES (?, 'Classic Smash Burger', 'SKU-BRG-01', ?, 'normal')`,
     [BIZ, catBurgers.insertId]
   );
   const [pVeggie] = await db.execute(
-    `INSERT INTO products (business_id, name, sku, price, category_id, status, product_type)
-     VALUES (?, 'Crispy Veggie Burger', 'SKU-VEG-02', 110.00, ?, 'Active', 'normal')`,
+    `INSERT INTO products (business_id, name, sku, category_id, product_type)
+     VALUES (?, 'Crispy Veggie Burger', 'SKU-VEG-02', ?, 'normal')`,
     [BIZ, catBurgers.insertId]
   );
   const [pCola] = await db.execute(
-    `INSERT INTO products (business_id, name, sku, price, category_id, status, product_type)
-     VALUES (?, 'Sparkling Cola', 'SKU-DRK-03', 45.00, ?, 'Active', 'normal')`,
+    `INSERT INTO products (business_id, name, sku, category_id, product_type)
+     VALUES (?, 'Sparkling Cola', 'SKU-DRK-03', ?, 'normal')`,
     [BIZ, catBev.insertId]
   );
-  await db.execute(
-    `INSERT INTO products (business_id, name, sku, price, category_id, status, product_type)
-     VALUES (?, 'Burger Combo Meal', 'SKU-CMB-99', 199.00, ?, 'Active', 'combo')`,
+  const [pCombo] = await db.execute(
+    `INSERT INTO products (business_id, name, sku, category_id, product_type)
+     VALUES (?, 'Burger Combo Meal', 'SKU-CMB-99', ?, 'combo')`,
     [BIZ, catBurgers.insertId]
+  );
+  await db.execute(
+    `INSERT INTO product_locations (business_id, product_id, location_id, price, status)
+     VALUES (?, ?, ?, 120.00, 'Active'),
+            (?, ?, ?, 110.00, 'Active'),
+            (?, ?, ?, 45.00, 'Active'),
+            (?, ?, ?, 199.00, 'Active')`,
+    [BIZ, pClassic.insertId, defLoc.id, BIZ, pVeggie.insertId, defLoc.id, BIZ, pCola.insertId, defLoc.id, BIZ, pCombo.insertId, defLoc.id]
   );
 
   // Name search excluding combo
@@ -318,6 +333,7 @@ async function testPortalModifierSetsScript() {
     'modifier-set-form',
     'status-filter',
     'search',
+    'set_update_master',
   ];
   const elements = {};
   for (const id of elementIds) elements[id] = createMockElement(id);
@@ -360,6 +376,23 @@ async function testPortalModifierSetsScript() {
     closeModal: () => {},
     bindModalDismiss: () => {},
     confirmAction: async () => true,
+    renderLocationBadges: () => '',
+    renderEditingLocationBanner: () => '',
+    getEffectiveValuesForLocation: (rec) => rec || {},
+    LocationPicker: {
+      mount: () => ({
+        getSelectedIds: () => [1],
+        setSelectedIds: () => {},
+        validate: () => null,
+      }),
+    },
+    LocationEditSelector: {
+      open: (opts) => {
+        if (opts && typeof opts.onSelectLocation === 'function') {
+          opts.onSelectLocation({ id: 1, name: 'Main Branch' });
+        }
+      },
+    },
     Api: {
       get: async (url) => {
         apiCalls.push({ method: 'GET', url });
@@ -417,6 +450,9 @@ async function testPortalModifierSetsScript() {
   const sandbox = {
     Portal: PortalMock,
     URLSearchParams,
+    window: {
+      addEventListener: () => {},
+    },
     document: {
       getElementById: (id) => elements[id] || null,
     },
@@ -509,6 +545,8 @@ async function testPortalModifierSetsScript() {
     },
   });
   await new Promise((r) => setTimeout(r, 30));
+  elements['set_update_master'].checked = true;
+  elements['set_update_master'].dispatchEvent({ type: 'change' });
 
   assert.strictEqual(apiCalls.filter((c) => c.url.startsWith('/api/products')).length, 0);
   assert.strictEqual(apiCalls.filter((c) => c.url.startsWith('/api/modifiers')).length, 0);
