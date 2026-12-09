@@ -14,12 +14,13 @@ import {
   FiUserCheck,
   FiUsers,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { AdminPagination, useAdminFeedback } from '../adminUi';
 import './CustomersPage.css';
 
 export default function CustomersPage({ businessId, onNavigate }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion } = useAdminLocation();
 
   const [requirePassword, setRequirePassword] = useState(false);
   const [enableDelivery, setEnableDelivery] = useState(false);
@@ -99,7 +100,7 @@ export default function CustomersPage({ businessId, onNavigate }) {
     loadSettings();
     loadCustomers(1, '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -107,7 +108,7 @@ export default function CustomersPage({ businessId, onNavigate }) {
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search]);
+  }, [page, search, locVersion]);
 
   const handleDeleteCustomer = async (c) => {
     const ok = await confirm({

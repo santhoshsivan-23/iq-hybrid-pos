@@ -15,7 +15,7 @@ import {
   FiAward,
 } from 'react-icons/fi';
 import { MdOutlineTableRestaurant } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { AdminDatePicker, formatMoneyIN, useAdminFeedback } from '../adminUi';
 import './AnalyticsPage.css';
 
@@ -36,6 +36,7 @@ function formatShortDate(str) {
 
 export default function AnalyticsPage() {
   const { toast } = useAdminFeedback();
+  const { version: locVersion } = useAdminLocation();
 
   const [startDate, setStartDate] = useState(() => {
     const end = new Date();
@@ -81,7 +82,8 @@ export default function AnalyticsPage() {
 
   useEffect(() => {
     loadTabData(activeTab, startDate, endDate);
-  }, [activeTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, locVersion]);
 
   const stats = overviewData?.stats || {};
   const allDaily = overviewData?.daily_data || [];

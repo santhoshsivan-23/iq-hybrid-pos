@@ -8,26 +8,34 @@ import {
   FiCheckCircle,
   FiPauseCircle,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import {
+  AdminCheckbox,
   AdminModal,
   AdminPagination,
   AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
   formatMoney,
+  getEffectiveValuesForLocation,
   useAdminFeedback,
 } from '../adminUi';
 import './ModifiersPage.css';
 
-function emptyModifierDraft() {
+function emptyModifierDraft(defaultLocIds = []) {
   return {
     name: '',
     price: '0.00',
     status: 'Active',
+    location_ids: defaultLocIds,
   };
 }
 
 export default function ModifiersPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [modifiers, setModifiers] = useState([]);
   const [stats, setStats] = useState({ total: 0, active: 0, inactive: 0 });
@@ -42,6 +50,9 @@ export default function ModifiersPage() {
   // Add / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
   const [draft, setDraft] = useState(() => emptyModifierDraft());
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
@@ -69,34 +80,52 @@ export default function ModifiersPage() {
   };
 
   useEffect(() => {
-    loadModifiers(1, '', '');
+    setPage(1);
+    loadModifiers(1, search, statusFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locVersion]);
 
-  const openCreateModal = () => {
-    setEditingId(null);
-    setDraft(emptyModifierDraft());
+  const openModifierFormModal = (mod = null, locationObj = null) => {
+    setEditingLoc(locationObj || null);
+    setUpdateMaster(false);
     setFormErr('');
+    if (mod) {
+      const eff = locationObj ? getEffectiveValuesForLocation(mod, locationObj.id) : mod;
+      setEditingId(mod.id);
+      setDraft({
+        name: eff.name || mod.name || '',
+        price: Number(eff.price ?? mod.price ?? 0).toFixed(2),
+        status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+        location_ids: Array.isArray(mod.location_ids)
+          ? mod.location_ids
+          : mod.location_id
+            ? [mod.location_id]
+            : writeLocationId
+              ? [writeLocationId]
+              : [],
+      });
+    } else {
+      setEditingId(null);
+      setDraft(emptyModifierDraft(writeLocationId ? [writeLocationId] : []));
+    }
     setModalOpen(true);
   };
 
+  const openCreateModal = () => {
+    openModifierFormModal(null, null);
+  };
+
   const openEditModal = (mod) => {
-    setEditingId(mod.id);
-    setDraft({
-      name: mod.name || '',
-      price: Number(mod.price || 0).toFixed(2),
-      status: mod.status === 'Inactive' ? 'Inactive' : 'Active',
-    });
-    setFormErr('');
-    setModalOpen(true);
+    setLocEditTarget(mod);
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
     const cleanName = String(draft.name || '').trim();
     const numericPrice = Number(draft.price);
+    const isMasterAllowed = !editingLoc || updateMaster;
 
-    if (!cleanName) {
+    if (isMasterAllowed && !cleanName) {
       setFormErr('Modifier Name is required.');
       return;
     }
@@ -104,17 +133,38 @@ export default function ModifiersPage() {
       setFormErr('Modifier Price must be a valid non-negative number.');
       return;
     }
+    if (!editingLoc && (!Array.isArray(draft.location_ids) || draft.location_ids.length === 0)) {
+      setFormErr('Select at least one business location.');
+      return;
+    }
 
     setSaving(true);
     setFormErr('');
     try {
-      const payload = {
-        name: cleanName,
-        price: Number(numericPrice.toFixed(2)),
-        status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
-      };
+      let payload;
+      let reqOpts;
+      if (editingId && editingLoc) {
+        payload = {
+          edit_scope: 'location',
+          location_id: editingLoc.id,
+          price: Number(numericPrice.toFixed(2)),
+          status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = cleanName;
+        }
+        reqOpts = { locationId: editingLoc.id };
+      } else {
+        payload = {
+          name: cleanName,
+          price: Number(numericPrice.toFixed(2)),
+          status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+          location_ids: draft.location_ids,
+        };
+      }
       if (editingId) {
-        await AdminApi.put(`/api/modifiers/${editingId}`, payload);
+        await AdminApi.put(`/api/modifiers/${editingId}`, payload, reqOpts);
         toast('Modifier updated successfully.', 'success');
       } else {
         await AdminApi.post('/api/modifiers', payload);
@@ -144,7 +194,7 @@ export default function ModifiersPage() {
     if (!ok) return;
 
     try {
-      await AdminApi.delete(`/api/modifiers/${mod.id}`);
+      await AdminApi.del(`/api/modifiers/${mod.id}`);
       toast('Modifier deleted successfully.', 'success');
       await loadModifiers(page, search, statusFilter);
     } catch (err) {
@@ -248,7 +298,14 @@ export default function ModifiersPage() {
               <tbody>
                 {modifiers.map((mod) => (
                   <tr key={mod.id}>
-                    <td><strong>{mod.name}</strong></td>
+                    <td>
+                      <strong>{mod.name}</strong>
+                      {(mod.locations || mod.location_ids) ? (
+                        <div style={{ marginTop: 4 }}>
+                          <LocationBadges item={mod} maxVisible={2} />
+                        </div>
+                      ) : null}
+                    </td>
                     <td>
                       <span className="mod-chip price-chip">+{formatMoney(mod.price)}</span>
                     </td>
@@ -301,7 +358,11 @@ export default function ModifiersPage() {
       <AdminModal
         open={modalOpen}
         onClose={() => !saving && setModalOpen(false)}
-        title={editingId ? 'Edit Modifier' : 'Add Modifier'}
+        title={
+          editingId
+            ? `Edit Modifier${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Add Modifier'
+        }
         subtitle="Modifiers can be reused across multiple Modifier Sets."
         icon={<FiSliders />}
         iconColor="blue"
@@ -330,6 +391,28 @@ export default function ModifiersPage() {
         <form id="modifier-form" onSubmit={handleSave}>
           {formErr ? <div className="mod-error-box">{formErr}</div> : null}
 
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master name across all locations"
+              />
+            </div>
+          ) : (
+            <div style={{ marginBottom: 14 }}>
+              <LocationPicker
+                mode="multi"
+                includeInactive={Boolean(editingId)}
+                selectedIds={draft.location_ids}
+                onChange={(ids) => setDraft((p) => ({ ...p, location_ids: ids }))}
+                label="Visible in Locations *"
+              />
+            </div>
+          )}
+
           <div className="am-form-group" style={{ marginBottom: 14 }}>
             <label className="am-label">Modifier Name *</label>
             <input
@@ -337,9 +420,10 @@ export default function ModifiersPage() {
               className="am-input"
               placeholder="e.g., Extra Cheese"
               maxLength={150}
+              disabled={Boolean(editingLoc) && !updateMaster}
               value={draft.name}
               onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-              autoFocus
+              autoFocus={!editingLoc}
             />
           </div>
 
@@ -369,6 +453,54 @@ export default function ModifiersPage() {
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit Modifier — ${locEditTarget.name || ''}` : ''}
+        record={locEditTarget}
+        fields={[
+          { name: 'price', label: 'Price', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+          { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+        ]}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            price: Number(eff.price || 0).toFixed(2),
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          return `₹${Number(eff.price || 0).toFixed(2)} · ${eff.status || 'Active'}`;
+        }}
+        validateCustomValues={(vals, loc) => {
+          const p = Number(vals.price);
+          if (!Number.isFinite(p) || p < 0) return `${loc.name}: Modifier Price must be a valid non-negative number.`;
+          return null;
+        }}
+        onSelectLocation={async (loc) => {
+          const rec = locEditTarget;
+          setLocEditTarget(null);
+          try {
+            const res = await AdminApi.get(`/api/modifiers/${rec.id}`, { locationId: loc.id });
+            openModifierFormModal(res?.modifier || rec, loc);
+          } catch {
+            openModifierFormModal(rec, loc);
+          }
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const rec = locEditTarget;
+          await AdminApi.put(`/api/modifiers/${rec.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          });
+          toast('Modifier assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await loadModifiers(page, search, statusFilter);
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

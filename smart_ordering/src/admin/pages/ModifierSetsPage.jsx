@@ -9,17 +9,23 @@ import {
   FiCheckCircle,
   FiPauseCircle,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import {
+  AdminCheckbox,
   AdminModal,
   AdminPagination,
   AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
   formatMoney,
+  getEffectiveValuesForLocation,
   useAdminFeedback,
 } from '../adminUi';
 import './ModifiersPage.css';
 
-function emptySetDraft() {
+function emptySetDraft(defaultLocIds = []) {
   return {
     name: '',
     status: 'Active',
@@ -27,6 +33,7 @@ function emptySetDraft() {
     max_selection: '1',
     product_ids: [],
     modifier_ids: [],
+    location_ids: defaultLocIds,
   };
 }
 
@@ -244,6 +251,7 @@ function SelectorSearchBox({
 
 export default function ModifierSetsPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [sets, setSets] = useState([]);
   const [stats, setStats] = useState({ total: 0, active: 0, inactive: 0 });
@@ -262,6 +270,9 @@ export default function ModifierSetsPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
   const [draft, setDraft] = useState(() => emptySetDraft());
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
@@ -289,9 +300,10 @@ export default function ModifierSetsPage() {
   };
 
   useEffect(() => {
-    loadSets(1, '', '');
+    setPage(1);
+    loadSets(1, search, statusFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locVersion]);
 
   const searchProducts = useCallback(async (trimmed) => {
     const qs = new URLSearchParams({
@@ -346,23 +358,30 @@ export default function ModifierSetsPage() {
 
   const closeModal = () => {
     setModalOpen(false);
+    setEditingLoc(null);
+    setUpdateMaster(false);
     resetProductSearch();
     resetModifierSearch();
   };
 
   const openCreateModal = () => {
     setEditingId(null);
-    setDraft(emptySetDraft());
+    setEditingLoc(null);
+    setUpdateMaster(false);
+    setDraft(emptySetDraft(writeLocationId ? [writeLocationId] : []));
     resetProductSearch();
     resetModifierSearch();
     setFormErr('');
     setModalOpen(true);
   };
 
-  const openEditModal = async (ms) => {
+  const openSetFormForLocation = async (ms, loc = null) => {
     let source = ms;
     try {
-      const res = await AdminApi.get(`/api/modifier-sets/${ms.id}`);
+      const res = await AdminApi.get(
+        `/api/modifier-sets/${ms.id}`,
+        loc ? { locationId: loc.id } : undefined
+      );
       if (res && res.modifier_set) source = res.modifier_set;
     } catch {
       // Fall back to row payload already loaded on the table
@@ -375,23 +394,37 @@ export default function ModifierSetsPage() {
       setModifierCache((prev) => mergeItemsById(prev, source.modifiers));
     }
 
+    const eff = loc ? getEffectiveValuesForLocation(source, loc.id) : source;
     setEditingId(source.id);
+    setEditingLoc(loc || null);
+    setUpdateMaster(false);
     setDraft({
-      name: source.name || '',
-      status: source.status === 'Inactive' ? 'Inactive' : 'Active',
-      min_selection: String(source.min_selection ?? 0),
-      max_selection: String(source.max_selection ?? 1),
+      name: eff.name || source.name || '',
+      status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+      min_selection: String(eff.min_selection ?? source.min_selection ?? 0),
+      max_selection: String(eff.max_selection ?? source.max_selection ?? 1),
       product_ids: Array.isArray(source.product_ids)
         ? source.product_ids.map(Number).filter((n) => n > 0)
         : [],
       modifier_ids: Array.isArray(source.modifier_ids)
         ? source.modifier_ids.map(Number).filter((n) => n > 0)
         : [],
+      location_ids: Array.isArray(source.location_ids)
+        ? source.location_ids
+        : source.location_id
+          ? [source.location_id]
+          : writeLocationId
+            ? [writeLocationId]
+            : [],
     });
     resetProductSearch();
     resetModifierSearch();
     setFormErr('');
     setModalOpen(true);
+  };
+
+  const openEditModal = (ms) => {
+    setLocEditTarget(ms);
   };
 
   const toggleDraftId = (field, rawId) => {
@@ -424,8 +457,9 @@ export default function ModifierSetsPage() {
     const maxRaw = String(draft.max_selection ?? '').trim();
     const minVal = Number(minRaw);
     const maxVal = Number(maxRaw);
+    const isMasterAllowed = !editingLoc || updateMaster;
 
-    if (!cleanName) {
+    if (isMasterAllowed && !cleanName) {
       setFormErr('Modifier Set Name is required.');
       return;
     }
@@ -441,24 +475,48 @@ export default function ModifierSetsPage() {
       setFormErr('Minimum Selection cannot be greater than Maximum Selection.');
       return;
     }
-    if (draft.modifier_ids.length === 0) {
+    if (isMasterAllowed && draft.modifier_ids.length === 0) {
       setFormErr('Select at least 1 modifier for this Modifier Set.');
+      return;
+    }
+    if (!editingLoc && (!Array.isArray(draft.location_ids) || draft.location_ids.length === 0)) {
+      setFormErr('Select at least one business location.');
       return;
     }
 
     setSaving(true);
     setFormErr('');
     try {
-      const payload = {
-        name: cleanName,
-        status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
-        min_selection: minVal,
-        max_selection: maxVal,
-        product_ids: draft.product_ids,
-        modifier_ids: draft.modifier_ids,
-      };
+      let payload;
+      let reqOpts;
+      if (editingId && editingLoc) {
+        payload = {
+          edit_scope: 'location',
+          location_id: editingLoc.id,
+          status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+          min_selection: minVal,
+          max_selection: maxVal,
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = cleanName;
+          payload.product_ids = draft.product_ids;
+          payload.modifier_ids = draft.modifier_ids;
+        }
+        reqOpts = { locationId: editingLoc.id };
+      } else {
+        payload = {
+          name: cleanName,
+          status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+          min_selection: minVal,
+          max_selection: maxVal,
+          product_ids: draft.product_ids,
+          modifier_ids: draft.modifier_ids,
+          location_ids: draft.location_ids,
+        };
+      }
       if (editingId) {
-        await AdminApi.put(`/api/modifier-sets/${editingId}`, payload);
+        await AdminApi.put(`/api/modifier-sets/${editingId}`, payload, reqOpts);
         toast('Modifier Set updated successfully.', 'success');
       } else {
         await AdminApi.post('/api/modifier-sets', payload);
@@ -487,7 +545,7 @@ export default function ModifierSetsPage() {
     if (!ok) return;
 
     try {
-      await AdminApi.delete(`/api/modifier-sets/${ms.id}`);
+      await AdminApi.del(`/api/modifier-sets/${ms.id}`);
       toast('Modifier Set deleted successfully.', 'success');
       await loadSets(page, search, statusFilter);
     } catch (err) {
@@ -595,7 +653,14 @@ export default function ModifierSetsPage() {
                   const mods = ms.modifiers || [];
                   return (
                     <tr key={ms.id}>
-                      <td><strong>{ms.name}</strong></td>
+                      <td>
+                        <strong>{ms.name}</strong>
+                        {(ms.locations || ms.location_ids) ? (
+                          <div style={{ marginTop: 4 }}>
+                            <LocationBadges item={ms} maxVisible={2} />
+                          </div>
+                        ) : null}
+                      </td>
                       <td>
                         <span className="mod-badge limit">
                           Min {ms.min_selection} · Max {ms.max_selection}
@@ -676,7 +741,11 @@ export default function ModifierSetsPage() {
       <AdminModal
         open={modalOpen}
         onClose={() => !saving && closeModal()}
-        title={editingId ? 'Edit Modifier Set' : 'Add Modifier Set'}
+        title={
+          editingId
+            ? `Edit Modifier Set${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Add Modifier Set'
+        }
         subtitle="Configure selection rules, modifiers, and assigned products."
         icon={<FiLayers />}
         iconColor="green"
@@ -705,6 +774,28 @@ export default function ModifierSetsPage() {
         <form id="modifier-set-form" onSubmit={handleSave}>
           {formErr ? <div className="mod-error-box">{formErr}</div> : null}
 
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master name & product/modifier links across all locations"
+              />
+            </div>
+          ) : (
+            <div style={{ marginBottom: 14 }}>
+              <LocationPicker
+                mode="multi"
+                includeInactive={Boolean(editingId)}
+                selectedIds={draft.location_ids}
+                onChange={(ids) => setDraft((p) => ({ ...p, location_ids: ids }))}
+                label="Visible in Locations *"
+              />
+            </div>
+          )}
+
           {/* A. Basic Details */}
           <div className="am-form-grid" style={{ marginBottom: 14 }}>
             <div className="am-form-group">
@@ -714,9 +805,10 @@ export default function ModifierSetsPage() {
                 className="am-input"
                 placeholder="e.g., Pizza Toppings, Burger Options"
                 maxLength={150}
+                disabled={Boolean(editingLoc) && !updateMaster}
                 value={draft.name}
                 onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                autoFocus
+                autoFocus={!editingLoc}
               />
             </div>
 
@@ -766,6 +858,7 @@ export default function ModifierSetsPage() {
           </div>
 
           {/* B. Product Selection (on-demand search; never loads all products by default) */}
+          <div style={editingLoc && !updateMaster ? { opacity: 0.55, pointerEvents: 'none' } : undefined}>
           <SelectorSearchBox
             title={`Assign Products (${draft.product_ids.length} selected)`}
             subtitle="Search products to assign them to this Modifier Set on POS."
@@ -834,8 +927,57 @@ export default function ModifierSetsPage() {
               <span className="mod-chip price-chip">+{formatMoney(m.price)}</span>
             )}
           />
+          </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit Modifier Set — ${locEditTarget.name || ''}` : ''}
+        record={locEditTarget}
+        fields={[
+          { name: 'min_selection', label: 'Min Selection', type: 'number', min: 0, step: 1, defaultValue: 0 },
+          { name: 'max_selection', label: 'Max Selection', type: 'number', min: 1, step: 1, defaultValue: 1 },
+          { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+        ]}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            min_selection: eff.min_selection !== undefined ? eff.min_selection : 0,
+            max_selection: eff.max_selection !== undefined ? eff.max_selection : 1,
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          return `Min: ${eff.min_selection ?? 0} / Max: ${eff.max_selection ?? 1} · ${eff.status || 'Active'}`;
+        }}
+        validateCustomValues={(vals, loc) => {
+          const mn = Number(vals.min_selection);
+          const mx = Number(vals.max_selection);
+          if (!Number.isInteger(mn) || mn < 0) return `${loc.name}: Min Selection must be >= 0.`;
+          if (!Number.isInteger(mx) || mx < 1) return `${loc.name}: Max Selection must be >= 1.`;
+          if (mn > mx) return `${loc.name}: Min Selection cannot exceed Max Selection.`;
+          return null;
+        }}
+        onSelectLocation={(loc) => {
+          const rec = locEditTarget;
+          setLocEditTarget(null);
+          openSetFormForLocation(rec, loc);
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const rec = locEditTarget;
+          await AdminApi.put(`/api/modifier-sets/${rec.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          });
+          toast('Modifier Set assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await loadSets(page, search, statusFilter);
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

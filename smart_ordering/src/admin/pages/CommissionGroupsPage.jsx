@@ -16,11 +16,21 @@ import {
   FiTrash2,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './UsersPage.css';
 
-function emptyDraft() {
+function emptyDraft(defaultLocIds = []) {
   return {
     name: '',
     target_type: 'Product',
@@ -31,11 +41,13 @@ function emptyDraft() {
     status: 'Active',
     product_ids: [],
     category_ids: [],
+    location_ids: defaultLocIds,
   };
 }
 
 export default function CommissionGroupsPage({ businessId }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [groups, setGroups] = useState([]);
   const [products, setProducts] = useState([]);
@@ -46,7 +58,10 @@ export default function CommissionGroupsPage({ businessId }) {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [draft, setDraft] = useState(emptyDraft);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
+  const [draft, setDraft] = useState(() => emptyDraft());
   const [pickerSearch, setPickerSearch] = useState('');
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
@@ -74,7 +89,7 @@ export default function CommissionGroupsPage({ businessId }) {
   useEffect(() => {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const filteredGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -97,28 +112,46 @@ export default function CommissionGroupsPage({ businessId }) {
 
   const openCreate = () => {
     setEditingId(null);
-    setDraft(emptyDraft());
+    setEditingLoc(null);
+    setUpdateMaster(false);
+    setDraft(emptyDraft(writeLocationId ? [writeLocationId] : []));
+    setPickerSearch('');
+    setFormErr('');
+    setModalOpen(true);
+  };
+
+  const openEditFormForLocation = (g, loc = null) => {
+    const eff = loc ? getEffectiveValuesForLocation(g, loc.id) : g;
+    setEditingId(g.id);
+    setEditingLoc(loc || null);
+    setUpdateMaster(false);
+    setDraft({
+      name: g.name || '',
+      target_type: g.target_type || 'Product',
+      commission_type: eff.commission_type || g.commission_type || 'Percentage',
+      minimum_units: String(eff.minimum_units ?? g.minimum_units ?? 0),
+      minimum_order_amount: String(
+        eff.minimum_amount ?? eff.minimum_order_amount ?? g.minimum_amount ?? g.minimum_order_amount ?? 0
+      ),
+      commission_value: String(eff.commission_value ?? g.commission_value ?? 0),
+      status: eff.status || 'Active',
+      product_ids: Array.isArray(g.product_ids) ? g.product_ids : [],
+      category_ids: Array.isArray(g.category_ids) ? g.category_ids : [],
+      location_ids: Array.isArray(g.location_ids)
+        ? g.location_ids
+        : g.location_id
+          ? [g.location_id]
+          : writeLocationId
+            ? [writeLocationId]
+            : [],
+    });
     setPickerSearch('');
     setFormErr('');
     setModalOpen(true);
   };
 
   const openEdit = (g) => {
-    setEditingId(g.id);
-    setDraft({
-      name: g.name || '',
-      target_type: g.target_type || 'Product',
-      commission_type: g.commission_type || 'Percentage',
-      minimum_units: String(g.minimum_units ?? 0),
-      minimum_order_amount: String(g.minimum_amount ?? g.minimum_order_amount ?? 0),
-      commission_value: String(g.commission_value ?? 0),
-      status: g.status || 'Active',
-      product_ids: Array.isArray(g.product_ids) ? g.product_ids : [],
-      category_ids: Array.isArray(g.category_ids) ? g.category_ids : [],
-    });
-    setPickerSearch('');
-    setFormErr('');
-    setModalOpen(true);
+    setLocEditTarget(g);
   };
 
   const toggleTargetSelection = (id) => {
@@ -136,8 +169,9 @@ export default function CommissionGroupsPage({ businessId }) {
     e?.preventDefault();
     setFormErr('');
 
+    const isMasterAllowed = !editingLoc || updateMaster;
     const trimmedName = draft.name.trim();
-    if (!trimmedName) return setFormErr('Commission group name is required.');
+    if (isMasterAllowed && !trimmedName) return setFormErr('Commission group name is required.');
 
     const minUnitsRaw = String(draft.minimum_units ?? '').trim();
     const minUnits = minUnitsRaw === '' ? 0 : Number(minUnitsRaw);
@@ -156,33 +190,71 @@ export default function CommissionGroupsPage({ businessId }) {
       return setFormErr('Commission percentage cannot exceed 100%.');
     }
 
-    if (draft.target_type === 'Product' && draft.product_ids.length === 0) {
+    if (isMasterAllowed && draft.target_type === 'Product' && draft.product_ids.length === 0) {
       return setFormErr('Select at least one product for this commission group.');
     }
-    if (draft.target_type === 'Category' && draft.category_ids.length === 0) {
+    if (isMasterAllowed && draft.target_type === 'Category' && draft.category_ids.length === 0) {
       return setFormErr('Select at least one category for this commission group.');
     }
 
-    const body = {
-      business_id: businessId,
-      name: trimmedName,
-      target_type: draft.target_type,
-      commission_type: draft.commission_type,
-      minimum_units: minUnits,
-      minimum_amount: minAmt,
-      minimum_order_amount: minAmt,
-      commission_value: val,
-      status: draft.status,
-      product_ids: draft.target_type === 'Product' ? draft.product_ids : [],
-      category_ids: draft.target_type === 'Category' ? draft.category_ids : [],
-    };
+    let selectedLocIds = Array.isArray(draft.location_ids) ? draft.location_ids : [];
+    if (!editingLoc && selectedLocIds.length === 0) {
+      if (writeLocationId) selectedLocIds = [writeLocationId];
+      else return setFormErr('Please select at least one business location.');
+    }
+
+    let body;
+    let reqOpts;
+    if (editingId && editingLoc) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        commission_type: draft.commission_type,
+        minimum_units: minUnits,
+        minimum_amount: minAmt,
+        minimum_order_amount: minAmt,
+        commission_value: val,
+        status: draft.status,
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.name = trimmedName;
+        body.target_type = draft.target_type;
+        body.product_ids = draft.target_type === 'Product' ? draft.product_ids : [];
+        body.category_ids = draft.target_type === 'Category' ? draft.category_ids : [];
+      }
+      reqOpts = { locationId: editingLoc.id };
+    } else {
+      body = {
+        business_id: businessId,
+        location_ids: selectedLocIds,
+        location_id: selectedLocIds[0],
+        name: trimmedName,
+        target_type: draft.target_type,
+        commission_type: draft.commission_type,
+        minimum_units: minUnits,
+        minimum_amount: minAmt,
+        minimum_order_amount: minAmt,
+        commission_value: val,
+        status: draft.status,
+        product_ids: draft.target_type === 'Product' ? draft.product_ids : [],
+        category_ids: draft.target_type === 'Category' ? draft.category_ids : [],
+      };
+      reqOpts =
+        selectedLocIds.length > 1
+          ? { locationId: 'all' }
+          : selectedLocIds[0]
+            ? { locationId: selectedLocIds[0] }
+            : undefined;
+    }
 
     setSaving(true);
     try {
       const res = editingId
-        ? await AdminApi.put(`/api/sales-commission/groups/${editingId}${bizQuery}`, body)
-        : await AdminApi.post(`/api/sales-commission/groups${bizQuery}`, body);
+        ? await AdminApi.put(`/api/sales-commission/groups/${editingId}${bizQuery}`, body, reqOpts)
+        : await AdminApi.post(`/api/sales-commission/groups${bizQuery}`, body, reqOpts);
       setModalOpen(false);
+      setEditingLoc(null);
       toast(res.message || 'Commission group saved.', 'success');
       await loadAll();
     } catch (err) {
@@ -192,12 +264,19 @@ export default function CommissionGroupsPage({ businessId }) {
     }
   };
 
+  const getGroupLocOpts = (g) => {
+    const gLocId = g.location_id || (Array.isArray(g.location_ids) && g.location_ids[0]);
+    return gLocId ? { locationId: gLocId } : undefined;
+  };
+
   const handleToggleStatus = async (g) => {
     const next = g.status === 'Active' ? 'Inactive' : 'Active';
     try {
-      const res = await AdminApi.patch(`/api/sales-commission/groups/${g.id}/status${bizQuery}`, {
-        status: next,
-      });
+      const res = await AdminApi.patch(
+        `/api/sales-commission/groups/${g.id}/status${bizQuery}`,
+        { status: next },
+        getGroupLocOpts(g)
+      );
       toast(res.message || `Group marked ${next}.`, 'success');
       await loadAll();
     } catch (err) {
@@ -215,7 +294,10 @@ export default function CommissionGroupsPage({ businessId }) {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.del(`/api/sales-commission/groups/${g.id}${bizQuery}`);
+      const res = await AdminApi.del(
+        `/api/sales-commission/groups/${g.id}${bizQuery}`,
+        getGroupLocOpts(g)
+      );
       toast(res.message || 'Commission group deleted.', 'success');
       await loadAll();
     } catch (err) {
@@ -297,6 +379,11 @@ export default function CommissionGroupsPage({ businessId }) {
                     <tr key={g.id}>
                       <td>
                         <div style={{ fontWeight: 700, fontSize: 14, color: '#17213b' }}>{g.name}</div>
+                        {(g.locations || g.location_ids) ? (
+                          <div style={{ marginTop: 4 }}>
+                            <LocationBadges item={g} maxVisible={2} />
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <span className={`adm-badge ${isProd ? 'adm-badge-amber' : 'adm-badge-gray'}`}>
@@ -358,15 +445,29 @@ export default function CommissionGroupsPage({ businessId }) {
 
       <AdminModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit Commission Group' : 'Add Commission Group'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingLoc(null);
+        }}
+        title={
+          editingId
+            ? `Edit Commission Group${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Add Commission Group'
+        }
         subtitle="Configure Product-based or Category-based commission rules."
         icon={<FiLayers />}
         iconColor="purple"
         size="md"
         footer={
           <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingLoc(null);
+              }}
+            >
               <FiX />
               <span>Cancel</span>
             </button>
@@ -380,6 +481,28 @@ export default function CommissionGroupsPage({ businessId }) {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master group name & assigned products/categories across all locations"
+              />
+            </div>
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                selectedIds={draft.location_ids}
+                onChange={(ids) => setDraft((p) => ({ ...p, location_ids: ids }))}
+                label="Assign to Locations *"
+                hint="Select every location where this commission group applies."
+              />
+            </div>
+          )}
+
           <div className="adm-modal-section">
             <div className="adm-modal-section-title">
               <FiLayers /> Group Details
@@ -391,6 +514,7 @@ export default function CommissionGroupsPage({ businessId }) {
                 id="cg-name"
                 className="adm-input"
                 placeholder="e.g., Signature Beverages 10%"
+                disabled={Boolean(editingLoc) && !updateMaster}
                 value={draft.name}
                 onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
                 required
@@ -403,6 +527,7 @@ export default function CommissionGroupsPage({ businessId }) {
                 <AdminSelect
                   id="cg-target"
                   value={draft.target_type}
+                  disabled={Boolean(editingLoc) && !updateMaster}
                   onChange={(val) => {
                     setPickerSearch('');
                     setDraft((p) => ({ ...p, target_type: val }));
@@ -509,7 +634,13 @@ export default function CommissionGroupsPage({ businessId }) {
             </div>
           </div>
 
-          <div className="adm-modal-section" style={{ marginBottom: 0 }}>
+          <div
+            className="adm-modal-section"
+            style={{
+              marginBottom: 0,
+              ...(editingLoc && !updateMaster ? { opacity: 0.55, pointerEvents: 'none' } : {}),
+            }}
+          >
             <div className="adm-modal-section-title">
               {draft.target_type === 'Product' ? <FiPackage /> : <FiFolder />}{' '}
               {draft.target_type === 'Product'
@@ -585,6 +716,65 @@ export default function CommissionGroupsPage({ businessId }) {
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit Commission Group — ${locEditTarget.name || ''}` : ''}
+        record={locEditTarget}
+        fields={[
+          { name: 'commission_type', label: 'Commission Type', type: 'select', options: ['Percentage', 'Fixed'], defaultValue: 'Percentage' },
+          { name: 'commission_value', label: 'Commission Value', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+          { name: 'minimum_units', label: 'Minimum Units', type: 'number', min: 0, step: 1, defaultValue: 0 },
+          { name: 'minimum_order_amount', label: 'Minimum Order Amount', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+          { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+        ]}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            commission_type: eff.commission_type || 'Percentage',
+            commission_value: eff.commission_value != null ? eff.commission_value : 0,
+            minimum_units: eff.minimum_units != null ? eff.minimum_units : 0,
+            minimum_order_amount:
+              eff.minimum_order_amount != null
+                ? eff.minimum_order_amount
+                : eff.minimum_amount != null
+                  ? eff.minimum_amount
+                  : 0,
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          const valStr =
+            eff.commission_type === 'Percentage' ? `${eff.commission_value}%` : `₹${eff.commission_value}`;
+          return `${valStr} · Min Units: ${eff.minimum_units || 0} · ${eff.status || 'Active'}`;
+        }}
+        validateCustomValues={(vals, loc) => {
+          const v = Number(vals.commission_value);
+          if (!Number.isFinite(v) || v < 0) return `${loc.name}: Commission value must be >= 0.`;
+          if (vals.commission_type === 'Percentage' && v > 100) {
+            return `${loc.name}: Commission percentage cannot exceed 100%.`;
+          }
+          return null;
+        }}
+        onSelectLocation={(loc) => {
+          const g = locEditTarget;
+          setLocEditTarget(null);
+          openEditFormForLocation(g, loc);
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const g = locEditTarget;
+          await AdminApi.put(`/api/sales-commission/groups/${g.id}${bizQuery}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          });
+          toast('Commission group assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await loadAll();
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

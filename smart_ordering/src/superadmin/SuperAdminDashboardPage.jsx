@@ -173,7 +173,7 @@ function renewalStatusPillClass(status) {
 }
 
 function formatLocationAddress(loc) {
-  const parts = [loc?.address || loc?.addr_line1, loc?.city, loc?.state, loc?.country]
+  const parts = [loc?.address || loc?.addr_line1, loc?.addr_line2, loc?.city, loc?.state, loc?.postal_code, loc?.country]
     .map((s) => (s || '').trim())
     .filter(Boolean);
   return parts.length > 0 ? parts.join(', ') : '—';
@@ -293,6 +293,8 @@ function LocationConfigCard({ businessId, index, location, onLocationSynced, sho
               <span className="sa-biz-info-value">
                 {location.timezone || 'UTC'} &bull;{' '}
                 <span style={{ color: '#38bdf8' }}>{location.terminal_count || 0} Terminals</span>{' '}
+                &bull;{' '}
+                <span style={{ color: '#34d399' }}>{location.staff_count || 0} Staff</span>{' '}
                 &bull;{' '}
                 <span style={{ color: '#a78bfa' }}>{location.order_count || 0} Orders</span>
               </span>
@@ -803,6 +805,7 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                 <th>Company / Business Name</th>
                 <th>Industry / Type</th>
                 <th>Owner &amp; Contact</th>
+                <th style={{ textAlign: 'center' }}>Locations</th>
                 <th style={{ textAlign: 'center' }}>Terminals</th>
                 <th style={{ textAlign: 'center' }}>Orders</th>
                 <th>Status</th>
@@ -812,21 +815,21 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="sa-empty-state">
+                  <td colSpan={9} className="sa-empty-state">
                     <span className="sa-spinner" />
                     <p style={{ marginTop: 12 }}>Loading live business directory...</p>
                   </td>
                 </tr>
               ) : loadError ? (
                 <tr>
-                  <td colSpan={8} className="sa-empty-state">
+                  <td colSpan={9} className="sa-empty-state">
                     <FaRegFolderOpen style={{ fontSize: 32, color: '#475569', marginBottom: 10 }} />
                     <div>{loadError}</div>
                   </td>
                 </tr>
               ) : filteredBusinesses.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="sa-empty-state">
+                  <td colSpan={9} className="sa-empty-state">
                     <FaRegFolderOpen style={{ fontSize: 32, color: '#475569', marginBottom: 10 }} />
                     <div>No businesses found matching criteria.</div>
                   </td>
@@ -835,6 +838,7 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                 filteredBusinesses.map((b) => {
                   const isActive = b.status === 'Active';
                   const isToggling = String(togglingId) === String(b.id);
+                  const locCount = Array.isArray(b.locations) ? b.locations.length : (b.location_count || 0);
                   return (
                     <tr key={b.id}>
                       <td>
@@ -861,6 +865,14 @@ export default function SuperAdminDashboardPage({ showToast, confirmAction }) {
                             {b.phone ? ` • ${b.phone}` : ''}
                           </div>
                         </div>
+                      </td>
+                      <td style={{ textAlign: 'center' }}>
+                        <span
+                          className="sa-stat-pill"
+                          style={{ justifyContent: 'center', fontWeight: 700, color: '#34d399' }}
+                        >
+                          <FaLocationDot /> {locCount}
+                        </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
                         <span

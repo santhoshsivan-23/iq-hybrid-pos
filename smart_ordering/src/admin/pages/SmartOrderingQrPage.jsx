@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { FiCheck, FiCopy, FiDownload, FiExternalLink, FiInfo, FiPrinter, FiSmartphone } from 'react-icons/fi';
 import { MdQrCode2 } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { useAdminFeedback } from '../adminUi';
 import './SmartOrderingPages.css';
 
 export default function SmartOrderingQrPage({ user, businessId }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
   const [mode, setMode] = useState('signup');
   const [loading, setLoading] = useState(true);
   const [qrData, setQrData] = useState(null);
@@ -17,7 +18,10 @@ export default function SmartOrderingQrPage({ user, businessId }) {
     setLoading(true);
     try {
       const bizQuery = businessId ? `&business_id=${encodeURIComponent(businessId)}` : '';
-      const res = await AdminApi.get(`/api/smart-order/qr?mode=${encodeURIComponent(targetMode)}${bizQuery}`);
+      const res = await AdminApi.get(
+        `/api/smart-order/qr?mode=${encodeURIComponent(targetMode)}${bizQuery}`,
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       setQrData(res);
       if (res.business_name) setBusinessName(res.business_name);
     } catch (err) {
@@ -30,7 +34,7 @@ export default function SmartOrderingQrPage({ user, businessId }) {
   useEffect(() => {
     loadQR(mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, businessId]);
+  }, [mode, businessId, locVersion]);
 
   const isTakeaway = mode === 'takeaway';
 

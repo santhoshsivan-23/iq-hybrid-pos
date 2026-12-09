@@ -18,8 +18,8 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { MdQrCode2, MdTableRestaurant } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, AdminSelect, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import { AdminModal, AdminPagination, AdminSelect, LocationPicker, useAdminFeedback } from '../adminUi';
 import './TablesPage.css';
 
 const CANVAS_W = 1200;
@@ -28,6 +28,7 @@ const GRID_SIZE = 20;
 
 export default function TablesPage({ businessId }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [floors, setFloors] = useState([]);
   const [tables, setTables] = useState([]);
@@ -43,7 +44,9 @@ export default function TablesPage({ businessId }) {
   // Create/Edit modal
   const [tableModalOpen, setTableModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [modalFloors, setModalFloors] = useState([]);
   const [formState, setFormState] = useState({
+    location_id: null,
     floor_id: '',
     table_name: '',
     pax: '',
@@ -52,6 +55,12 @@ export default function TablesPage({ businessId }) {
   });
   const [formErr, setFormErr] = useState('');
   const [savingTable, setSavingTable] = useState(false);
+
+  // Add Floor modal
+  const [floorModalOpen, setFloorModalOpen] = useState(false);
+  const [floorForm, setFloorForm] = useState({ location_id: null, name: '' });
+  const [floorFormErr, setFloorFormErr] = useState('');
+  const [savingFloor, setSavingFloor] = useState(false);
 
   // QR modal
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -91,9 +100,11 @@ export default function TablesPage({ businessId }) {
   };
 
   useEffect(() => {
+    setSelectedFloorId('all');
+    setPage(1);
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const stats = useMemo(() => {
     let avail = 0;
@@ -123,11 +134,42 @@ export default function TablesPage({ businessId }) {
   const pageItems = filteredTables.slice((safePage - 1) * limit, safePage * limit);
   const isStaticQr = Number(qrOrderType) === 1;
 
+  const loadFloorsForModalLocation = async (locId, preserveFloorId = null) => {
+    setFormState((p) => ({
+      ...p,
+      location_id: locId ? Number(locId) : null,
+      floor_id: preserveFloorId ? String(preserveFloorId) : '',
+    }));
+    if (!locId) {
+      setModalFloors([]);
+      return;
+    }
+    try {
+      const res = await AdminApi.get(`/api/floors${bizQuery}`, { locationId: locId });
+      const list = res?.floors || [];
+      setModalFloors(list);
+      setFormState((p) => {
+        const nextFloor =
+          preserveFloorId && list.some((f) => String(f.id) === String(preserveFloorId))
+            ? String(preserveFloorId)
+            : list[0]
+              ? String(list[0].id)
+              : '';
+        return { ...p, floor_id: nextFloor };
+      });
+    } catch {
+      setModalFloors([]);
+    }
+  };
+
   // Create / Edit handlers
   const openAddModal = () => {
     setEditingId(null);
     setFormErr('');
+    const locId = writeLocationId || null;
+    setModalFloors(floors);
     setFormState({
+      location_id: locId,
       floor_id: selectedFloorId !== 'all' ? String(selectedFloorId) : floors[0] ? String(floors[0].id) : '',
       table_name: '',
       pax: '',
@@ -140,7 +182,11 @@ export default function TablesPage({ businessId }) {
   const openEditModal = (t) => {
     setEditingId(t.id);
     setFormErr('');
+    const floorRow = floors.find((f) => String(f.id) === String(t.floor_id));
+    const tableLocId = t.location_id || floorRow?.location_id || writeLocationId || null;
+    setModalFloors(floors);
     setFormState({
+      location_id: tableLocId ? Number(tableLocId) : null,
       floor_id: t.floor_id ? String(t.floor_id) : '',
       table_name: t.table_name || '',
       pax: t.pax !== undefined && t.pax !== null ? String(t.pax) : '0',
@@ -148,13 +194,18 @@ export default function TablesPage({ businessId }) {
       status: t.status || 'Available',
     });
     setTableModalOpen(true);
+    if (tableLocId && writeLocationId && Number(tableLocId) !== Number(writeLocationId)) {
+      loadFloorsForModalLocation(tableLocId, t.floor_id);
+    }
   };
 
   const handleSaveTable = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const selectedLocId = formState.location_id || writeLocationId;
     const fid = parseInt(formState.floor_id, 10);
     const nameVal = formState.table_name.trim();
+    if (!selectedLocId) return setFormErr('Please select a business location.');
     if (!fid || Number.isNaN(fid)) return setFormErr('Please select a floor.');
     if (!nameVal) return setFormErr('Table Name is required.');
 
@@ -167,6 +218,7 @@ export default function TablesPage({ businessId }) {
     }
 
     const payload = {
+      location_id: Number(selectedLocId),
       floor_id: fid,
       table_name: nameVal,
       status: formState.status || 'Available',
@@ -175,13 +227,14 @@ export default function TablesPage({ businessId }) {
       business_id: businessId,
     };
 
+    const reqOpts = { locationId: selectedLocId };
     setSavingTable(true);
     try {
       if (editingId) {
-        await AdminApi.put(`/api/tables/${editingId}`, payload);
+        await AdminApi.put(`/api/tables/${editingId}`, payload, reqOpts);
         toast('Table updated successfully.', 'success');
       } else {
-        await AdminApi.post('/api/tables', payload);
+        await AdminApi.post('/api/tables', payload, reqOpts);
         toast('Table created successfully.', 'success');
       }
       setTableModalOpen(false);
@@ -195,6 +248,36 @@ export default function TablesPage({ businessId }) {
     }
   };
 
+  const openFloorModal = () => {
+    setFloorFormErr('');
+    setFloorForm({ location_id: writeLocationId || null, name: '' });
+    setFloorModalOpen(true);
+  };
+
+  const handleSaveFloor = async (e) => {
+    e?.preventDefault();
+    setFloorFormErr('');
+    const locId = floorForm.location_id || writeLocationId;
+    const name = floorForm.name.trim();
+    if (!locId) return setFloorFormErr('Please select a business location.');
+    if (!name) return setFloorFormErr('Floor name is required.');
+    setSavingFloor(true);
+    try {
+      await AdminApi.post(
+        '/api/floors',
+        { name, location_id: Number(locId), business_id: businessId },
+        { locationId: locId }
+      );
+      setFloorModalOpen(false);
+      toast(`Floor "${name}" created.`, 'success');
+      await loadData();
+    } catch (err) {
+      setFloorFormErr(err.message || 'Failed to create floor.');
+    } finally {
+      setSavingFloor(false);
+    }
+  };
+
   const handleDeleteTable = async (t) => {
     const ok = await confirm({
       title: 'Delete Table?',
@@ -205,7 +288,12 @@ export default function TablesPage({ businessId }) {
     });
     if (!ok) return;
     try {
-      await AdminApi.del(`/api/tables/${t.id}`);
+      const floorRow = floors.find((f) => String(f.id) === String(t.floor_id));
+      const locId = t.location_id || floorRow?.location_id || writeLocationId;
+      await AdminApi.del(
+        `/api/tables/${t.id}`,
+        locId ? { locationId: locId } : undefined
+      );
       toast(`Table "${t.table_name}" deleted successfully.`, 'success');
       await loadData();
     } catch (err) {
@@ -230,7 +318,12 @@ export default function TablesPage({ businessId }) {
     setQrLoading(true);
     setQrModalOpen(true);
     try {
-      const res = await AdminApi.get(`/api/tables/${t.id}/qr${bizQuery}`);
+      const floorRow = floors.find((f) => String(f.id) === String(t.floor_id));
+      const locId = t.location_id || floorRow?.location_id || writeLocationId;
+      const res = await AdminApi.get(
+        `/api/tables/${t.id}/qr${bizQuery}`,
+        locId ? { locationId: locId } : undefined
+      );
       setQrData(res);
     } catch (err) {
       toast(err.message || 'Could not generate QR.', 'error');
@@ -406,19 +499,25 @@ export default function TablesPage({ businessId }) {
     if (!fpFloorId) return;
     setFpSaving(true);
     try {
-      await AdminApi.put(`/api/floors/${fpFloorId}/floor-plan${bizQuery}`, {
-        canvas_width: CANVAS_W,
-        canvas_height: CANVAS_H,
-        business_id: businessId,
-        tables: fpTables.map((t) => ({
-          id: t.id,
-          shape: t.shape,
-          position_x: t.position_x,
-          position_y: t.position_y,
-          width: t.width,
-          height: t.height,
-        })),
-      });
+      const floorRow = floors.find((f) => String(f.id) === String(fpFloorId));
+      const locId = floorRow?.location_id || writeLocationId;
+      await AdminApi.put(
+        `/api/floors/${fpFloorId}/floor-plan${bizQuery}`,
+        {
+          canvas_width: CANVAS_W,
+          canvas_height: CANVAS_H,
+          business_id: businessId,
+          tables: fpTables.map((t) => ({
+            id: t.id,
+            shape: t.shape,
+            position_x: t.position_x,
+            position_y: t.position_y,
+            width: t.width,
+            height: t.height,
+          })),
+        },
+        locId ? { locationId: locId } : undefined
+      );
       toast('Floor plan layout saved successfully.', 'success');
       await loadData();
     } catch (err) {
@@ -443,10 +542,16 @@ export default function TablesPage({ businessId }) {
             <p>Manage dine-in restaurant tables and generate Smart Ordering QR codes.</p>
           </div>
         </div>
-        <button type="button" className="adm-btn adm-btn-primary" onClick={openAddModal}>
-          <FiPlus />
-          <span>Create Table</span>
-        </button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button type="button" className="adm-btn adm-btn-secondary" onClick={openFloorModal}>
+            <FiLayout />
+            <span>Add Floor</span>
+          </button>
+          <button type="button" className="adm-btn adm-btn-primary" onClick={openAddModal}>
+            <FiPlus />
+            <span>Create Table</span>
+          </button>
+        </div>
       </header>
 
       <section className="tbl-stats-grid">
@@ -693,6 +798,13 @@ export default function TablesPage({ businessId }) {
             <div className="adm-modal-section-title">
               <FiLayout /> Location &amp; Identity
             </div>
+            <LocationPicker
+              mode="single"
+              includeInactive={Boolean(editingId)}
+              selectedId={formState.location_id}
+              onChange={(val) => loadFloorsForModalLocation(val, null)}
+              label="Branch Location *"
+            />
             <div className="adm-field">
               <label className="adm-label" htmlFor="tbl-floor">
                 <FiLayout /> Floor *
@@ -702,7 +814,7 @@ export default function TablesPage({ businessId }) {
                 placeholder="Select Floor"
                 value={formState.floor_id}
                 onChange={(val) => setFormState((p) => ({ ...p, floor_id: val }))}
-                options={floors.map((f) => ({ value: String(f.id), label: f.name }))}
+                options={modalFloors.map((f) => ({ value: String(f.id), label: f.name }))}
               />
             </div>
 
@@ -777,6 +889,52 @@ export default function TablesPage({ businessId }) {
                 ]}
               />
             </div>
+          </div>
+        </form>
+      </AdminModal>
+
+      {/* CREATE FLOOR MODAL */}
+      <AdminModal
+        open={floorModalOpen}
+        onClose={() => setFloorModalOpen(false)}
+        title="Add Floor"
+        subtitle="Create a new dining floor under a branch location."
+        icon={<FiLayout />}
+        iconColor="green"
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setFloorModalOpen(false)}>
+              <FiX />
+              <span>Cancel</span>
+            </button>
+            <button type="button" className="adm-btn adm-btn-primary" disabled={savingFloor} onClick={handleSaveFloor}>
+              <FiSave />
+              <span>{savingFloor ? 'Saving…' : 'Create Floor'}</span>
+            </button>
+          </>
+        }
+      >
+        <form onSubmit={handleSaveFloor}>
+          {floorFormErr ? <div className="adm-alert-error">{floorFormErr}</div> : null}
+          <LocationPicker
+            mode="single"
+            selectedId={floorForm.location_id}
+            onChange={(val) => setFloorForm((p) => ({ ...p, location_id: val ? Number(val) : null }))}
+            label="Branch Location *"
+          />
+          <div className="adm-field" style={{ marginBottom: 0 }}>
+            <label className="adm-label" htmlFor="floor-name-input">
+              <FiLayout /> Floor Name *
+            </label>
+            <input
+              id="floor-name-input"
+              className="adm-input"
+              placeholder="e.g. Ground Floor, Rooftop"
+              value={floorForm.name}
+              onChange={(e) => setFloorForm((p) => ({ ...p, name: e.target.value }))}
+              required
+            />
           </div>
         </form>
       </AdminModal>

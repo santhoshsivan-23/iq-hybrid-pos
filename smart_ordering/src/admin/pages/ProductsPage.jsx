@@ -25,7 +25,7 @@ import {
   FiUploadCloud,
   FiX,
 } from 'react-icons/fi';
-import { ADMIN_API_BASE, AdminApi, AdminSession } from '../adminApi';
+import { ADMIN_API_BASE, AdminApi, AdminSession, useAdminLocation } from '../adminApi';
 import {
   AdminCheckbox,
   AdminDatePicker,
@@ -33,6 +33,12 @@ import {
   AdminPagination,
   AdminSelect,
   AdminSwitch,
+  EditingLocationBanner,
+  LocationAddSelectorModal,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
   useAdminFeedback,
 } from '../adminUi';
 import ProductExcelBulkModal from '../components/ProductExcelBulkModal';
@@ -322,6 +328,26 @@ function toProductPayload(d) {
   return body;
 }
 
+function masterFieldsSnapshot(payload = {}) {
+  const comboIds = Array.isArray(payload.combo_item_ids)
+    ? payload.combo_item_ids
+        .map(Number)
+        .filter((n) => !Number.isNaN(n))
+        .sort((a, b) => a - b)
+    : [];
+  return JSON.stringify({
+    name: payload.name || '',
+    subtitle: payload.subtitle || null,
+    category_id: payload.category_id || null,
+    sku: payload.sku || null,
+    brand: payload.brand || null,
+    label_printer_enabled: payload.label_printer_enabled ? 1 : 0,
+    image_url: payload.image_url || null,
+    product_type: payload.product_type === 'combo' ? 'combo' : 'normal',
+    combo_item_ids: comboIds,
+  });
+}
+
 async function uploadProductImageFile(file) {
   const fd = new FormData();
   fd.append('image', file);
@@ -342,6 +368,7 @@ async function uploadProductImageFile(file) {
 
 export default function ProductsPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { locations, activeLocations, version: locVersion, writeLocationId } = useAdminLocation();
 
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -354,9 +381,15 @@ export default function ProductsPage() {
   const [counts, setCounts] = useState({ total: 0, normal: '…', combo: '…' });
   const limit = 20;
 
-  // Single modal
+  // Single modal & multi-location edit/add selectors
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingProductLoc, setEditingProductLoc] = useState(null);
+  const [addingProductLocIds, setAddingProductLocIds] = useState(null);
+  const [locationIds, setLocationIds] = useState([]);
+  const [initialMasterJson, setInitialMasterJson] = useState('');
+  const [addLocSelectorOpen, setAddLocSelectorOpen] = useState(false);
+  const [editLocSelectorProduct, setEditLocSelectorProduct] = useState(null);
   const [draft, setDraft] = useState(() => emptyProduct('normal'));
   const [localPreview, setLocalPreview] = useState('');
   const [modalErrs, setModalErrs] = useState([]);
@@ -370,6 +403,7 @@ export default function ProductsPage() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkType, setBulkType] = useState('normal');
   const [bulkRows, setBulkRows] = useState([]);
+  const [bulkLocationIds, setBulkLocationIds] = useState([]);
   const [bulkUploading, setBulkUploading] = useState(false);
   const [bulkProgress, setBulkProgress] = useState({ show: false, done: 0, total: 0 });
   const [bulkErrModal, setBulkErrModal] = useState({ open: false, problems: [] });
@@ -417,7 +451,7 @@ export default function ProductsPage() {
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, categoryId, search]);
+  }, [page, categoryId, search, locVersion]);
 
   useEffect(() => {
     if (!modalOpen || draft.product_type !== 'combo' || !comboQuery.trim()) {
@@ -425,26 +459,69 @@ export default function ProductsPage() {
       return;
     }
     const t = setTimeout(() => {
-      AdminApi.get(`/api/products?page=1&limit=20&product_type_not=combo&search=${encodeURIComponent(comboQuery.trim())}`)
+      AdminApi.get(
+        `/api/products?page=1&limit=20&product_type_not=combo&search=${encodeURIComponent(comboQuery.trim())}`,
+        editingProductLoc ? { locationId: editingProductLoc.id } : undefined
+      )
         .then((res) => setComboResults(res.products || []))
         .catch(() => {});
     }, 250);
     return () => clearTimeout(t);
-  }, [modalOpen, draft.product_type, comboQuery]);
+  }, [modalOpen, draft.product_type, comboQuery, editingProductLoc]);
 
-  const openSingleModal = (p = null) => {
+  const openProductFormForLocation = (p = null, locationObj = null, preselectedAddLocIds = null) => {
     setModalErrs([]);
     setComboQuery('');
     setComboResults([]);
     setLocalPreview('');
+    const locObj = locationObj || null;
+    const preLocs =
+      !p && !locObj && Array.isArray(preselectedAddLocIds) && preselectedAddLocIds.length > 0
+        ? preselectedAddLocIds.slice()
+        : null;
+    setEditingProductLoc(locObj);
+    setAddingProductLocIds(preLocs);
+
     if (p) {
+      const eff = locObj ? getEffectiveValuesForLocation(p, locObj.id) : p;
+      const nextDraft = fromApiProduct(eff);
+      if (p.combo_items && (!nextDraft.combo_item_ids || nextDraft.combo_item_ids.length === 0)) {
+        const ci = p.combo_items.map((item) => ({
+          id: item.id,
+          name: item.name,
+          price: item.price,
+          category_name: item.category_name || '',
+        }));
+        nextDraft._combo_items = ci;
+        nextDraft.combo_item_ids = ci.map((item) => item.id);
+      }
       setEditingId(p.id);
-      setDraft(fromApiProduct(p));
+      setDraft(nextDraft);
+      setInitialMasterJson(locObj ? masterFieldsSnapshot(toProductPayload(nextDraft)) : '');
+      setLocationIds(
+        Array.isArray(p.location_ids)
+          ? p.location_ids
+          : p.location_id
+            ? [p.location_id]
+            : writeLocationId
+              ? [writeLocationId]
+              : []
+      );
     } else {
       setEditingId(null);
       setDraft(emptyProduct('normal'));
+      setInitialMasterJson('');
+      setLocationIds(preLocs || (writeLocationId ? [writeLocationId] : []));
     }
     setModalOpen(true);
+  };
+
+  const openSingleModal = (p = null) => {
+    if (!p) {
+      setAddLocSelectorOpen(true);
+      return;
+    }
+    setEditLocSelectorProduct(p);
   };
 
   const handleSingleImagePick = async (file) => {
@@ -476,6 +553,10 @@ export default function ProductsPage() {
   const handleSaveSingle = async (e) => {
     e?.preventDefault();
     const errs = validateProductDraft(draft);
+    const chosenLocs = addingProductLocIds?.length ? addingProductLocIds : locationIds;
+    if (!editingProductLoc && (!chosenLocs || chosenLocs.length === 0)) {
+      errs.push('Please select at least one business location.');
+    }
     if (errs.length) {
       setModalErrs(errs);
       return;
@@ -483,15 +564,52 @@ export default function ProductsPage() {
     setModalErrs([]);
     setSaving(true);
     try {
-      const payload = toProductPayload(draft);
+      const fullPayload = toProductPayload(draft);
+      let payload = fullPayload;
+      let reqOpts;
+      if (editingId && editingProductLoc) {
+        if (masterFieldsSnapshot(fullPayload) !== initialMasterJson) {
+          payload = {
+            ...fullPayload,
+            edit_scope: 'location',
+            location_id: editingProductLoc.id,
+            update_master: true,
+          };
+        } else {
+          payload = {
+            edit_scope: 'location',
+            location_id: editingProductLoc.id,
+            price: fullPayload.price,
+            stock: fullPayload.stock,
+            track_stock: fullPayload.track_stock,
+            stock_status: fullPayload.stock_status,
+            status: fullPayload.status,
+            serving_start_date: fullPayload.serving_start_date,
+            serving_end_date: fullPayload.serving_end_date,
+            serving_start_time: fullPayload.serving_start_time,
+            serving_end_time: fullPayload.serving_end_time,
+            serving_days: fullPayload.serving_days,
+            serving_sequence: fullPayload.serving_sequence,
+          };
+        }
+        reqOpts = { locationId: editingProductLoc.id };
+      } else {
+        payload = {
+          ...fullPayload,
+          location_ids: chosenLocs,
+        };
+      }
+
       if (editingId) {
-        await AdminApi.put(`/api/products/${editingId}`, payload);
+        await AdminApi.put(`/api/products/${editingId}`, payload, reqOpts);
         toast('Product updated.', 'success');
       } else {
         await AdminApi.post('/api/products', payload);
         toast('Product created.', 'success');
       }
       setModalOpen(false);
+      setEditingProductLoc(null);
+      setAddingProductLocIds(null);
       await load(page, categoryId, search);
     } catch (err) {
       setModalErrs([err.message || 'Failed to save product.']);
@@ -510,7 +628,11 @@ export default function ProductsPage() {
     });
     if (!ok) return;
     try {
-      await AdminApi.del(`/api/products/${p.id}`);
+      const pLocId = p.location_id || (Array.isArray(p.location_ids) && p.location_ids[0]);
+      await AdminApi.del(
+        `/api/products/${p.id}`,
+        pLocId ? { locationId: pLocId } : undefined
+      );
       toast('Product deleted.', 'success');
       await load(page, categoryId, search);
     } catch (err) {
@@ -522,6 +644,7 @@ export default function ProductsPage() {
   const startBulkGrid = (type) => {
     setBulkType(type);
     setBulkRows([emptyProduct(type), emptyProduct(type), emptyProduct(type)]);
+    setBulkLocationIds(writeLocationId ? [writeLocationId] : []);
     setBulkProgress({ show: false, done: 0, total: 0 });
     setBulkTypeOpen(false);
     setBulkOpen(true);
@@ -530,6 +653,11 @@ export default function ProductsPage() {
   const uploadBulkRows = async () => {
     if (bulkUploading) return;
     if (!bulkRows.length) return toast('Add at least one row before uploading.', 'error');
+    const chosenBulkLocs =
+      bulkLocationIds.length > 0 ? bulkLocationIds : writeLocationId ? [writeLocationId] : [];
+    if (chosenBulkLocs.length === 0) {
+      return toast('Select at least one business location before uploading.', 'error');
+    }
     if (bulkRows.some((r) => (r._uploading || 0) > 0)) {
       return toast('One or more images are still uploading. Wait a moment.', 'error');
     }
@@ -547,7 +675,10 @@ export default function ProductsPage() {
     const totalCount = bulkRows.length;
     setBulkProgress({ show: true, done: 0, total: totalCount });
 
-    const payloads = bulkRows.map((row) => toProductPayload(row));
+    const payloads = bulkRows.map((row) => ({
+      ...toProductPayload(row),
+      location_ids: chosenBulkLocs,
+    }));
     let failedIndices = [];
     let succeededCount = 0;
 
@@ -848,6 +979,11 @@ export default function ProductsPage() {
                           <div>
                             <div style={{ fontWeight: 700, color: '#111827' }}>{p.name}</div>
                             {p.sku ? <div style={{ fontSize: 11, color: '#94a3b8' }}>SKU: {p.sku}</div> : null}
+                            {(p.locations || p.location_ids) ? (
+                              <div style={{ marginTop: 4 }}>
+                                <LocationBadges item={p} maxVisible={2} />
+                              </div>
+                            ) : null}
                           </div>
                         </div>
                       </td>
@@ -937,15 +1073,31 @@ export default function ProductsPage() {
       {/* MODAL 1: ADD / EDIT PRODUCT */}
       <AdminModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit Product' : 'Add Product'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingProductLoc(null);
+          setAddingProductLocIds(null);
+        }}
+        title={
+          editingId
+            ? `Edit Product${editingProductLoc ? ` — ${editingProductLoc.name}` : ''}`
+            : 'Add Product'
+        }
         subtitle="Changes publish to POS & Smart Ordering menus immediately."
         icon={<FiPackage />}
         iconColor="green"
         size="lg"
         footer={
           <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingProductLoc(null);
+                setAddingProductLocIds(null);
+              }}
+            >
               <FiX />
               <span>Cancel</span>
             </button>
@@ -964,6 +1116,57 @@ export default function ProductsPage() {
               ))}
             </div>
           ) : null}
+
+          {addingProductLocIds && addingProductLocIds.length > 0 ? (
+            (() => {
+              const isAll =
+                activeLocations.length > 0 &&
+                activeLocations.every((l) => addingProductLocIds.includes(Number(l.id)));
+              const names = addingProductLocIds
+                .map((id) => {
+                  const found = locations.find((l) => Number(l.id) === Number(id));
+                  return found ? found.name : `Location #${id}`;
+                })
+                .join(', ');
+              const headline =
+                isAll && activeLocations.length > 1
+                  ? `All Locations (${addingProductLocIds.length})`
+                  : names;
+              return (
+                <div className="loc-add-summary-banner">
+                  <div>
+                    <strong>Selected Location{addingProductLocIds.length > 1 ? 's' : ''}:</strong>{' '}
+                    {headline}
+                    {isAll && activeLocations.length > 1 ? (
+                      <div style={{ fontSize: 11.5, color: '#15803d', marginTop: 2 }}>{names}</div>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-secondary adm-btn-sm"
+                    onClick={() => setAddLocSelectorOpen(true)}
+                  >
+                    Change
+                  </button>
+                </div>
+              );
+            })()
+          ) : editingProductLoc ? (
+            <EditingLocationBanner
+              location={editingProductLoc}
+              subtitle="Per-location pricing, stock & schedule save here; name/category/SKU/brand/image sync across assigned branches."
+            />
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                includeInactive={Boolean(editingId)}
+                selectedIds={locationIds}
+                onChange={setLocationIds}
+                label="Visible in Locations *"
+              />
+            </div>
+          )}
 
           <div className="prd-type-grid">
             {PRODUCT_TYPES.map((t) => {
@@ -1531,6 +1734,15 @@ export default function ProductsPage() {
           </div>
         ) : null}
 
+        <div style={{ marginBottom: 12 }}>
+          <LocationPicker
+            mode="multi"
+            selectedIds={bulkLocationIds}
+            onChange={setBulkLocationIds}
+            label="Assign All Uploaded Products to Locations *"
+          />
+        </div>
+
         <div style={{ maxHeight: '55vh', overflowY: 'auto' }}>
           {bulkRows.map((row, idx) => (
             <div key={idx} className="prd-bulk-row">
@@ -1776,6 +1988,256 @@ export default function ProductsPage() {
           setPage(1);
           return load(1, categoryId, search);
         }}
+      />
+
+      <LocationAddSelectorModal
+        open={addLocSelectorOpen}
+        title={
+          modalOpen
+            ? 'Select Location(s) for New Product'
+            : 'Add Product — Select Location(s)'
+        }
+        subtitle="Select All Locations to assign the new product to every branch, or choose specific location(s)."
+        initialSelectedIds={
+          addingProductLocIds && addingProductLocIds.length > 0
+            ? addingProductLocIds
+            : undefined
+        }
+        onClose={() => setAddLocSelectorOpen(false)}
+        onConfirm={({ locationIds: pickedIds }) => {
+          setAddLocSelectorOpen(false);
+          if (modalOpen && !editingId) {
+            setAddingProductLocIds(pickedIds);
+            setLocationIds(pickedIds);
+          } else {
+            openProductFormForLocation(null, null, pickedIds);
+          }
+        }}
+      />
+
+      <LocationEditSelectorModal
+        open={Boolean(editLocSelectorProduct)}
+        entityTitle={
+          editLocSelectorProduct ? `Edit Product — ${editLocSelectorProduct.name || ''}` : ''
+        }
+        record={editLocSelectorProduct}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return fromApiProduct(eff);
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || editLocSelectorProduct || {};
+          const priceTxt = `₹${Number(eff.price || 0).toFixed(2)}`;
+          const stockTxt = eff.track_stock ? `Stock: ${eff.stock ?? 0}` : 'Unlimited';
+          const availTxt = eff.stock_status === 'OutOfStock' ? 'Out of Stock' : 'In Stock';
+          return `${priceTxt} · ${stockTxt} · ${availTxt} · ${eff.status || 'Active'}`;
+        }}
+        renderLocationFields={({ values, onChange }) => {
+          const tracked =
+            values.track_stock === true ||
+            values.track_stock === 1 ||
+            values.track_stock === 'true' ||
+            values.track_stock === '1';
+          const stockStatus = values.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
+          const statusVal = values.status === 'Inactive' ? 'Inactive' : 'Active';
+          const selectedDays = normalizeDaysList(values.serving_days);
+          return (
+            <>
+              <div className="loc-sel-field">
+                <label>Price *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={values.price ?? 0}
+                  onChange={(e) => onChange({ ...values, price: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Status</label>
+                <select
+                  value={statusVal}
+                  onChange={(e) => onChange({ ...values, status: e.target.value })}
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+              <div className="loc-sel-field">
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={tracked}
+                    onChange={(e) =>
+                      onChange({
+                        ...values,
+                        track_stock: e.target.checked ? 'true' : 'false',
+                        stock: e.target.checked ? values.stock || '0' : '',
+                      })
+                    }
+                    style={{ width: 16, height: 16, accentColor: '#2563eb' }}
+                  />
+                  <span>Track Stock Quantity</span>
+                </label>
+              </div>
+              <div className="loc-sel-field">
+                <label>Stock Quantity</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder={tracked ? '0' : 'Unlimited'}
+                  disabled={!tracked}
+                  value={tracked ? (values.stock ?? '') : ''}
+                  onChange={(e) => onChange({ ...values, stock: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Availability Status</label>
+                <select
+                  value={stockStatus}
+                  onChange={(e) => onChange({ ...values, stock_status: e.target.value })}
+                >
+                  <option value="InStock">In Stock</option>
+                  <option value="OutOfStock">Out of Stock</option>
+                </select>
+              </div>
+              <div className="loc-sel-field">
+                <label>Serving Sequence</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="Optional"
+                  value={values.serving_sequence ?? ''}
+                  onChange={(e) => onChange({ ...values, serving_sequence: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Serving Start Date</label>
+                <input
+                  type="date"
+                  value={(values.serving_start_date || '').slice(0, 10)}
+                  onChange={(e) => onChange({ ...values, serving_start_date: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Serving End Date</label>
+                <input
+                  type="date"
+                  value={(values.serving_end_date || '').slice(0, 10)}
+                  onChange={(e) => onChange({ ...values, serving_end_date: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Serving Start Time</label>
+                <input
+                  type="time"
+                  value={String(values.serving_start_time || '').slice(0, 5)}
+                  onChange={(e) => onChange({ ...values, serving_start_time: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field">
+                <label>Serving End Time</label>
+                <input
+                  type="time"
+                  value={String(values.serving_end_time || '').slice(0, 5)}
+                  onChange={(e) => onChange({ ...values, serving_end_time: e.target.value })}
+                />
+              </div>
+              <div className="loc-sel-field full-span">
+                <label>Serving Days (Optional)</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {WEEKDAYS.map((day) => {
+                    const checked = selectedDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        className={`prd-day-chip ${checked ? 'on' : ''}`}
+                        onClick={() => {
+                          const set = new Set(selectedDays);
+                          if (set.has(day)) set.delete(day);
+                          else set.add(day);
+                          const nextList = WEEKDAYS.filter((d) => set.has(d));
+                          onChange({ ...values, serving_days: nextList.join(',') });
+                        }}
+                      >
+                        {day}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          );
+        }}
+        validateCustomValues={(vals, loc) => {
+          const price = Number(vals.price);
+          if (!Number.isFinite(price) || price < 0) {
+            return `${loc.name}: Valid non-negative price is required.`;
+          }
+          const tracked =
+            vals.track_stock === true ||
+            vals.track_stock === 1 ||
+            vals.track_stock === 'true' ||
+            vals.track_stock === '1';
+          if (tracked && (!Number.isInteger(Number(vals.stock)) || Number(vals.stock) < 0)) {
+            return `${loc.name}: Stock quantity must be 0 or greater.`;
+          }
+          return null;
+        }}
+        onSelectLocation={async (loc) => {
+          const rec = editLocSelectorProduct;
+          setEditLocSelectorProduct(null);
+          try {
+            const res = await AdminApi.get(`/api/products/${rec.id}`, { locationId: loc.id });
+            openProductFormForLocation(res?.product || rec, loc);
+          } catch {
+            openProductFormForLocation(rec, loc);
+          }
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const rec = editLocSelectorProduct;
+          const normalized = assignments.map((a) => {
+            if (a.mode === 'custom' && a.values) {
+              const v = a.values;
+              const tracked =
+                v.track_stock === true ||
+                v.track_stock === 1 ||
+                v.track_stock === 'true' ||
+                v.track_stock === '1';
+              const seqRaw = String(v.serving_sequence ?? '').trim();
+              return {
+                location_id: a.location_id,
+                mode: 'custom',
+                values: {
+                  price: Number(v.price),
+                  track_stock: tracked,
+                  stock: tracked ? parseInt(v.stock, 10) || 0 : 0,
+                  stock_status: v.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock',
+                  status: v.status === 'Inactive' ? 'Inactive' : 'Active',
+                  serving_start_date: String(v.serving_start_date || '').trim() || null,
+                  serving_end_date: String(v.serving_end_date || '').trim() || null,
+                  serving_start_time: String(v.serving_start_time || '').trim() || null,
+                  serving_end_time: String(v.serving_end_time || '').trim() || null,
+                  serving_days: normalizeDaysCsv(v.serving_days),
+                  serving_sequence: seqRaw === '' ? null : parseInt(seqRaw, 10),
+                },
+              };
+            }
+            return a;
+          });
+          await AdminApi.put(`/api/products/${rec.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: normalized,
+          });
+          toast('Product assigned to selected location(s).', 'success');
+          setEditLocSelectorProduct(null);
+          await load(page, categoryId, search);
+        }}
+        onClose={() => setEditLocSelectorProduct(null)}
       />
     </div>
   );

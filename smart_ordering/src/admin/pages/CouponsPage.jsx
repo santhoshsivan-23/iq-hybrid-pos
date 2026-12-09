@@ -20,8 +20,19 @@ import {
   FiX,
   FiZap,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminDatePicker, AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminDatePicker,
+  AdminModal,
+  AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './CouponsPage.css';
 
 function pad2(n) {
@@ -74,6 +85,7 @@ function parseTimeSeconds(timeStr) {
 
 export default function CouponsPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [coupons, setCoupons] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -86,9 +98,13 @@ export default function CouponsPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCoupon, setEditingCoupon] = useState(null);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
   const [saving, setSaving] = useState(false);
   const [formErr, setFormErr] = useState('');
   const [form, setForm] = useState({
+    location_ids: [],
     coupon_name: '',
     coupon_code: '',
     coupon_type: 'Discount',
@@ -119,7 +135,7 @@ export default function CouponsPage() {
 
   useEffect(() => {
     loadCoupons();
-  }, []);
+  }, [locVersion]);
 
   const stats = useMemo(() => {
     let active = 0;
@@ -148,8 +164,11 @@ export default function CouponsPage() {
   const openCreateModal = () => {
     const now = new Date();
     setEditingCoupon(null);
+    setEditingLoc(null);
+    setUpdateMaster(false);
     setFormErr('');
     setForm({
+      location_ids: writeLocationId ? [writeLocationId] : [],
       coupon_name: '',
       coupon_code: '',
       coupon_type: 'Discount',
@@ -167,26 +186,40 @@ export default function CouponsPage() {
     setModalOpen(true);
   };
 
-  const openEditModal = (c) => {
+  const openCouponFormForLocation = (c, loc = null) => {
     const today = localYmd(new Date());
+    const eff = loc ? getEffectiveValuesForLocation(c, loc.id) : c;
     setEditingCoupon(c);
+    setEditingLoc(loc || null);
+    setUpdateMaster(false);
     setFormErr('');
     setForm({
-      coupon_name: c.coupon_name || '',
-      coupon_code: String(c.coupon_code || '').toUpperCase(),
-      coupon_type: c.coupon_type || 'Discount',
-      status: c.status || 'Active',
-      discount_type: c.discount_type || 'fixed',
-      discount_value: c.discount_value != null ? String(c.discount_value) : '',
-      min_purchase_amount: c.min_purchase_amount != null ? String(c.min_purchase_amount) : '0',
-      min_quantity: c.min_quantity != null ? String(c.min_quantity) : '1',
-      total_quantity: c.total_quantity != null ? String(c.total_quantity) : '1',
-      start_date: c.start_date || today,
-      end_date: c.end_date || today,
-      start_time: c.start_time ? String(c.start_time).slice(0, 5) : '00:00',
-      end_time: c.end_time ? String(c.end_time).slice(0, 5) : '23:59',
+      location_ids: Array.isArray(c.location_ids)
+        ? c.location_ids
+        : c.location_id
+          ? [c.location_id]
+          : writeLocationId
+            ? [writeLocationId]
+            : [],
+      coupon_name: eff.coupon_name || c.coupon_name || '',
+      coupon_code: String(eff.coupon_code || c.coupon_code || '').toUpperCase(),
+      coupon_type: eff.coupon_type || c.coupon_type || 'Discount',
+      status: eff.status || 'Active',
+      discount_type: eff.discount_type || 'fixed',
+      discount_value: eff.discount_value != null ? String(eff.discount_value) : '',
+      min_purchase_amount: eff.min_purchase_amount != null ? String(eff.min_purchase_amount) : '0',
+      min_quantity: eff.min_quantity != null ? String(eff.min_quantity) : '1',
+      total_quantity: eff.total_quantity != null ? String(eff.total_quantity) : '1',
+      start_date: eff.start_date || today,
+      end_date: eff.end_date || today,
+      start_time: eff.start_time ? String(eff.start_time).slice(0, 5) : '00:00',
+      end_time: eff.end_time ? String(eff.end_time).slice(0, 5) : '23:59',
     });
     setModalOpen(true);
+  };
+
+  const openEditModal = (c) => {
+    setLocEditTarget(c);
   };
 
   const generateCode = () => {
@@ -211,11 +244,12 @@ export default function CouponsPage() {
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const isMasterAllowed = !editingLoc || updateMaster;
     const couponName = form.coupon_name.trim();
     const couponCode = form.coupon_code.trim().toUpperCase();
-    if (!couponName) return setFormErr('Coupon Name is required.');
-    if (!couponCode) return setFormErr('Coupon Code is required.');
-    if (!/^[A-Z0-9_-]{2,64}$/.test(couponCode)) {
+    if (isMasterAllowed && !couponName) return setFormErr('Coupon Name is required.');
+    if (isMasterAllowed && !couponCode) return setFormErr('Coupon Code is required.');
+    if (isMasterAllowed && !/^[A-Z0-9_-]{2,64}$/.test(couponCode)) {
       return setFormErr('Coupon Code must be 2–64 characters using only letters, numbers, "-" or "_".');
     }
 
@@ -242,7 +276,10 @@ export default function CouponsPage() {
       return setFormErr('Coupon Quantity must be a whole number of at least 1.');
     }
     if (editingCoupon) {
-      const redeemedQty = parseInt(editingCoupon.redeemed_quantity, 10) || 0;
+      const effCompare = editingLoc
+        ? getEffectiveValuesForLocation(editingCoupon, editingLoc.id)
+        : editingCoupon;
+      const redeemedQty = parseInt(effCompare.redeemed_quantity, 10) || 0;
       if (totalQuantity < redeemedQty) {
         return setFormErr(`Coupon Quantity (${totalQuantity}) cannot be less than already redeemed (${redeemedQty}).`);
       }
@@ -258,28 +295,60 @@ export default function CouponsPage() {
     if (!endTime) return setFormErr('Valid End Time is required.');
     if (endTime.seconds <= startTime.seconds) return setFormErr('End Time must be later than Start Time.');
 
-    const payload = {
-      coupon_name: couponName,
-      coupon_code: couponCode,
-      coupon_type: form.coupon_type,
-      discount_type: form.discount_type,
-      discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
-      min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
-      min_quantity: minQuantity,
-      total_quantity: totalQuantity,
-      start_date: form.start_date,
-      end_date: form.end_date,
-      start_time: startTime.hms,
-      end_time: endTime.hms,
-      status: form.status,
-    };
+    if (!editingLoc && (!Array.isArray(form.location_ids) || form.location_ids.length === 0)) {
+      return setFormErr('Select at least one business location.');
+    }
+
+    let payload;
+    let reqOpts;
+    if (editingCoupon && editingLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        discount_type: form.discount_type,
+        discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
+        min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
+        min_quantity: minQuantity,
+        total_quantity: totalQuantity,
+        start_date: form.start_date,
+        end_date: form.end_date,
+        start_time: startTime.hms,
+        end_time: endTime.hms,
+        status: form.status,
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.coupon_name = couponName;
+        payload.coupon_code = couponCode;
+        payload.coupon_type = form.coupon_type;
+      }
+      reqOpts = { locationId: editingLoc.id };
+    } else {
+      payload = {
+        coupon_name: couponName,
+        coupon_code: couponCode,
+        coupon_type: form.coupon_type,
+        discount_type: form.discount_type,
+        discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
+        min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
+        min_quantity: minQuantity,
+        total_quantity: totalQuantity,
+        start_date: form.start_date,
+        end_date: form.end_date,
+        start_time: startTime.hms,
+        end_time: endTime.hms,
+        status: form.status,
+        location_ids: form.location_ids,
+      };
+    }
 
     setSaving(true);
     try {
       const res = editingCoupon
-        ? await AdminApi.put(`/api/coupons/${editingCoupon.id}`, payload)
+        ? await AdminApi.put(`/api/coupons/${editingCoupon.id}`, payload, reqOpts)
         : await AdminApi.post('/api/coupons', payload);
       setModalOpen(false);
+      setEditingLoc(null);
       toast(res.message || (editingCoupon ? 'Coupon updated.' : 'Coupon created.'), 'success');
       await loadCoupons();
     } catch (err) {
@@ -472,6 +541,11 @@ export default function CouponsPage() {
                       <td>
                         <div style={{ fontWeight: 700, color: '#111827' }}>{c.coupon_name}</div>
                         <div style={{ fontSize: 11.5, color: '#94a3b8' }}>ID #{c.id}</div>
+                        {(c.locations || c.location_ids) ? (
+                          <div style={{ marginTop: 4 }}>
+                            <LocationBadges item={c} maxVisible={2} />
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <span className="cpn-code">{c.coupon_code}</span>
@@ -564,15 +638,29 @@ export default function CouponsPage() {
       {/* CREATE / EDIT COUPON MODAL */}
       <AdminModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingCoupon ? 'Edit Coupon' : 'Create Coupon'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingLoc(null);
+        }}
+        title={
+          editingCoupon
+            ? `Edit Coupon${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Create Coupon'
+        }
         subtitle="Configure coupon code, GST deduction phase, minimum conditions, and validity dates."
         icon={<FiPercent />}
         iconColor="green"
         size="lg"
         footer={
           <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingLoc(null);
+              }}
+            >
               <FiX />
               <span>Cancel</span>
             </button>
@@ -585,6 +673,27 @@ export default function CouponsPage() {
       >
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
+
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master coupon name, code & type across all locations"
+              />
+            </div>
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                selectedIds={form.location_ids}
+                onChange={(ids) => setForm((p) => ({ ...p, location_ids: ids }))}
+                label="Valid in Locations *"
+              />
+            </div>
+          )}
 
           <div className="adm-modal-section">
             <div className="adm-modal-section-title">
@@ -601,6 +710,7 @@ export default function CouponsPage() {
                   className="adm-input"
                   placeholder="e.g. Diwali Discount"
                   value={form.coupon_name}
+                  disabled={Boolean(editingLoc) && !updateMaster}
                   onChange={(e) => setForm((p) => ({ ...p, coupon_name: e.target.value }))}
                   required
                 />
@@ -617,6 +727,7 @@ export default function CouponsPage() {
                     style={{ fontFamily: 'monospace', fontWeight: 700, minWidth: 0, flex: 1 }}
                     placeholder="DIWALI-2026"
                     value={form.coupon_code}
+                    disabled={Boolean(editingLoc) && !updateMaster}
                     onChange={(e) =>
                       setForm((p) => ({
                         ...p,
@@ -625,7 +736,13 @@ export default function CouponsPage() {
                     }
                     required
                   />
-                  <button type="button" className="adm-btn adm-btn-secondary adm-btn-sm" style={{ flexShrink: 0, height: 38 }} onClick={generateCode}>
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-secondary adm-btn-sm"
+                    style={{ flexShrink: 0, height: 38 }}
+                    disabled={Boolean(editingLoc) && !updateMaster}
+                    onClick={generateCode}
+                  >
                     <FiRefreshCw color="#16a34a" /> Auto
                   </button>
                 </div>
@@ -640,6 +757,7 @@ export default function CouponsPage() {
                 <AdminSelect
                   id="cpn-type"
                   value={form.coupon_type}
+                  disabled={Boolean(editingLoc) && !updateMaster}
                   onChange={(val) => setForm((p) => ({ ...p, coupon_type: val }))}
                   options={[
                     { value: 'Discount', label: 'Discount (Before GST)' },
@@ -842,6 +960,103 @@ export default function CouponsPage() {
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={
+          locEditTarget
+            ? `Edit Coupon — ${locEditTarget.coupon_name || locEditTarget.coupon_code || ''}`
+            : ''
+        }
+        record={locEditTarget}
+        fields={[
+          {
+            name: 'discount_type',
+            label: 'Discount Type',
+            type: 'select',
+            options: [
+              { value: 'fixed', label: 'Fixed Amount (₹)' },
+              { value: 'percentage', label: 'Percentage (%)' },
+            ],
+            defaultValue: 'fixed',
+          },
+          { name: 'discount_value', label: 'Discount Value', type: 'number', min: 0.01, step: '0.01' },
+          { name: 'min_purchase_amount', label: 'Min Purchase (₹)', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+          { name: 'min_quantity', label: 'Min Quantity', type: 'number', min: 1, step: 1, defaultValue: 1 },
+          { name: 'total_quantity', label: 'Total Coupon Quantity', type: 'number', min: 1, step: 1, defaultValue: 100 },
+          { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+          { name: 'start_date', label: 'Start Date', type: 'date' },
+          { name: 'end_date', label: 'End Date', type: 'date' },
+          { name: 'start_time', label: 'Start Time', type: 'time' },
+          { name: 'end_time', label: 'End Time', type: 'time' },
+        ]}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            discount_type: eff.discount_type || 'fixed',
+            discount_value: eff.discount_value != null ? eff.discount_value : '',
+            min_purchase_amount: eff.min_purchase_amount != null ? eff.min_purchase_amount : 0,
+            min_quantity: eff.min_quantity != null ? eff.min_quantity : 1,
+            total_quantity: eff.total_quantity != null ? eff.total_quantity : 100,
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+            start_date: eff.start_date || today,
+            end_date: eff.end_date || today,
+            start_time: eff.start_time ? String(eff.start_time).slice(0, 5) : '00:00',
+            end_time: eff.end_time ? String(eff.end_time).slice(0, 5) : '23:59',
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          const dv = eff.discount_type === 'percentage' ? `${eff.discount_value}%` : `₹${eff.discount_value}`;
+          return `${dv} · Qty: ${eff.redeemed_quantity || 0}/${eff.total_quantity || 0} · ${eff.status || 'Active'}`;
+        }}
+        validateCustomValues={(vals, loc) => {
+          const val = Number(vals.discount_value);
+          if (!Number.isFinite(val) || val <= 0) return `${loc.name}: Discount Value must be greater than 0.`;
+          if (vals.discount_type === 'percentage' && val > 100) return `${loc.name}: Percentage cannot exceed 100%.`;
+          if (!Number.isInteger(Number(vals.total_quantity)) || Number(vals.total_quantity) < 1) {
+            return `${loc.name}: Coupon Quantity must be at least 1.`;
+          }
+          if (vals.end_date < vals.start_date) return `${loc.name}: End Date cannot be earlier than Start Date.`;
+          const st = parseTimeSeconds(vals.start_time);
+          const et = parseTimeSeconds(vals.end_time);
+          if (!st || !et || et.seconds <= st.seconds) return `${loc.name}: End Time must be later than Start Time.`;
+          return null;
+        }}
+        onSelectLocation={(loc) => {
+          const rec = locEditTarget;
+          setLocEditTarget(null);
+          openCouponFormForLocation(rec, loc);
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const rec = locEditTarget;
+          const normalizedAssignments = assignments.map((a) => {
+            if (a.mode === 'custom' && a.values) {
+              const stP = parseTimeSeconds(a.values.start_time);
+              const etP = parseTimeSeconds(a.values.end_time);
+              return {
+                location_id: a.location_id,
+                mode: 'custom',
+                values: {
+                  ...a.values,
+                  start_time: stP ? stP.hms : a.values.start_time,
+                  end_time: etP ? etP.hms : a.values.end_time,
+                },
+              };
+            }
+            return a;
+          });
+          await AdminApi.put(`/api/coupons/${rec.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: normalizedAssignments,
+          });
+          toast('Coupon assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await loadCoupons();
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

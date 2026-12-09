@@ -26,6 +26,7 @@ export function resolveAdminRouteKey(pathname = '') {
     'view-reports': 'view-reports',
     analytics: 'analytics',
     'business-details': 'business-details',
+    locations: 'locations',
     'business-settings': 'business-settings',
     'customer-settings': 'customer-settings',
     tables: 'tables',
@@ -83,6 +84,7 @@ export function resolveAdminRouteKey(pathname = '') {
     'view-reports': { title: 'View Reports', backendRoute: 'portal/reports.html' },
     analytics: { title: 'Analytics Dashboard', backendRoute: 'portal/analytics.html' },
     'business-details': { title: 'Business Details', backendRoute: 'portal/business-details.html' },
+    locations: { title: 'Business Locations', backendRoute: 'portal/locations.html' },
     'business-settings': { title: 'Business Settings', backendRoute: 'portal/business-settings.html' },
     'customer-settings': { title: 'Customer Settings', backendRoute: 'portal/customer-settings.html' },
     tables: { title: 'Tables & QR Codes', backendRoute: 'portal/tables.html' },
@@ -104,3 +106,15 @@ export function resolveAdminRouteKey(pathname = '') {
     users: { title: 'Users', backendRoute: 'portal/users.html' },
     payments: { title: 'Payments', backendRoute: 'portal/payments.html' },
   };
+
+  export const SINGLE_ONLY_ADMIN_KEYS = new Set([
+    'business-details',
+    'business-settings',
+    'payments',
+    'customer-settings',
+    'tables',
+    'smart-ordering',
+    'smart-ordering-qr',
+    'smart-ordering-config',
+    'sales-commission',
+  ]);

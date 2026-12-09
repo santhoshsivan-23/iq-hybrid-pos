@@ -10,7 +10,7 @@ import {
   FiSliders,
   FiUsers,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { useAdminFeedback } from '../adminUi';
 import './CustomersPage.css';
 
@@ -26,6 +26,7 @@ function parseBool(raw, fallback = false) {
 
 export default function CustomerSettingsPage({ businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [requirePassword, setRequirePassword] = useState(false);
   const [enableDelivery, setEnableDelivery] = useState(false);
@@ -68,7 +69,7 @@ export default function CustomerSettingsPage({ businessId, onNavigate }) {
   useEffect(() => {
     loadSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const persistSettings = async ({
     nextPass = requirePassword,
@@ -78,16 +79,21 @@ export default function CustomerSettingsPage({ businessId, onNavigate }) {
   } = {}) => {
     setSaving(true);
     try {
-      await AdminApi.post(`/api/settings${bizQuery}`, {
-        business_id: businessId,
-        settings: {
-          register_with_password: nextPass ? 'true' : 'false',
-          phone_only: !nextPass ? 'true' : 'false',
-          enable_delivery_module: nextDelivery ? 'true' : 'false',
-          customer_credits_enabled: nextCredits ? 'true' : 'false',
-          customer_points_enabled: nextPoints ? 'true' : 'false',
+      await AdminApi.post(
+        `/api/settings${bizQuery}`,
+        {
+          business_id: businessId,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+          settings: {
+            register_with_password: nextPass ? 'true' : 'false',
+            phone_only: !nextPass ? 'true' : 'false',
+            enable_delivery_module: nextDelivery ? 'true' : 'false',
+            customer_credits_enabled: nextCredits ? 'true' : 'false',
+            customer_points_enabled: nextPoints ? 'true' : 'false',
+          },
         },
-      });
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       toast('Customer settings saved successfully.', 'success');
     } catch (err) {
       toast(err.message || 'Failed to save customer settings.', 'error');

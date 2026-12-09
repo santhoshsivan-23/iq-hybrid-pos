@@ -14,12 +14,22 @@ import {
   FiTrash2,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminCheckbox, AdminModal, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './PrinterGroupsPage.css';
 
 export default function PrinterGroupsPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [groups, setGroups] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -31,6 +41,10 @@ export default function PrinterGroupsPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
+  const [locationIds, setLocationIds] = useState([]);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [assignmentType, setAssignmentType] = useState('Category');
@@ -62,7 +76,7 @@ export default function PrinterGroupsPage() {
   useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locVersion]);
 
   const stats = useMemo(() => {
     let categoryBased = 0;
@@ -94,6 +108,9 @@ export default function PrinterGroupsPage() {
 
   const openAddModal = () => {
     setEditingId(null);
+    setEditingLoc(null);
+    setUpdateMaster(false);
+    setLocationIds(writeLocationId ? [writeLocationId] : []);
     setName('');
     setDescription('');
     setAssignmentType('Category');
@@ -105,38 +122,88 @@ export default function PrinterGroupsPage() {
     setModalOpen(true);
   };
 
-  const openEditModal = (g) => {
+  const openEditFormForLocation = (g, loc = null) => {
+    const eff = loc ? getEffectiveValuesForLocation(g, loc.id) : g;
     setEditingId(g.id);
+    setEditingLoc(loc || null);
+    setUpdateMaster(false);
+    setLocationIds(
+      Array.isArray(g.location_ids)
+        ? g.location_ids
+        : g.location_id
+          ? [g.location_id]
+          : writeLocationId
+            ? [writeLocationId]
+            : []
+    );
     setName(g.name || '');
     setDescription(g.description || '');
-    setAssignmentType(g.assignment_type === 'Product' ? 'Product' : 'Category');
-    setSelectedCatIds(g.category_ids || []);
-    setSelectedProdIds(g.product_ids || []);
+    setAssignmentType(eff.assignment_type === 'Product' ? 'Product' : 'Category');
+    setSelectedCatIds(Array.isArray(eff.category_ids) ? eff.category_ids : []);
+    setSelectedProdIds(Array.isArray(eff.product_ids) ? eff.product_ids : []);
     setCatSearch('');
     setProdSearch('');
     setFormErr('');
     setModalOpen(true);
   };
 
+  const openEditModal = (g) => {
+    setLocEditTarget(g);
+  };
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
     setFormErr('');
-    if (!name.trim()) return setFormErr('Please enter a printer group name.');
+    const isMasterAllowed = !editingLoc || updateMaster;
+    if (isMasterAllowed && !name.trim()) return setFormErr('Please enter a printer group name.');
 
-    const payload = {
-      name: name.trim(),
-      description: description.trim() || null,
-      assignment_type: assignmentType,
-      category_ids: assignmentType === 'Category' ? selectedCatIds : [],
-      product_ids: assignmentType === 'Product' ? selectedProdIds : [],
-    };
+    let selectedLocIds = Array.isArray(locationIds) ? locationIds : [];
+    if (!editingLoc && selectedLocIds.length === 0) {
+      if (writeLocationId) selectedLocIds = [writeLocationId];
+      else return setFormErr('Please select at least one business location.');
+    }
+
+    let payload;
+    let reqOpts;
+    if (editingId && editingLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        assignment_type: assignmentType,
+        category_ids: assignmentType === 'Category' ? selectedCatIds : [],
+        product_ids: assignmentType === 'Product' ? selectedProdIds : [],
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.name = name.trim();
+        payload.description = description.trim() || null;
+      }
+      reqOpts = { locationId: editingLoc.id };
+    } else {
+      payload = {
+        name: name.trim(),
+        description: description.trim() || null,
+        assignment_type: assignmentType,
+        location_ids: selectedLocIds,
+        location_id: selectedLocIds[0],
+        category_ids: assignmentType === 'Category' ? selectedCatIds : [],
+        product_ids: assignmentType === 'Product' ? selectedProdIds : [],
+      };
+      reqOpts =
+        selectedLocIds.length > 1
+          ? { locationId: 'all' }
+          : selectedLocIds[0]
+            ? { locationId: selectedLocIds[0] }
+            : undefined;
+    }
 
     setSaving(true);
     try {
       const res = editingId
-        ? await AdminApi.put(`/api/printer-groups/${editingId}`, payload)
-        : await AdminApi.post('/api/printer-groups', payload);
+        ? await AdminApi.put(`/api/printer-groups/${editingId}`, payload, reqOpts)
+        : await AdminApi.post('/api/printer-groups', payload, reqOpts);
       setModalOpen(false);
+      setEditingLoc(null);
       toast(res.message || 'Printer group saved successfully.', 'success');
       await loadData();
     } catch (err) {
@@ -156,7 +223,11 @@ export default function PrinterGroupsPage() {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.del(`/api/printer-groups/${g.id}`);
+      const gLocId = g.location_id || (Array.isArray(g.location_ids) && g.location_ids[0]);
+      const res = await AdminApi.del(
+        `/api/printer-groups/${g.id}`,
+        gLocId ? { locationId: gLocId } : undefined
+      );
       toast(res.message || 'Printer group deleted.', 'success');
       await loadData();
     } catch (err) {
@@ -309,6 +380,11 @@ export default function PrinterGroupsPage() {
                             {g.description ? (
                               <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{g.description}</div>
                             ) : null}
+                            {(g.locations || g.location_ids) ? (
+                              <div style={{ marginTop: 4 }}>
+                                <LocationBadges item={g} maxVisible={2} />
+                              </div>
+                            ) : null}
                           </div>
                         </div>
                       </td>
@@ -401,15 +477,29 @@ export default function PrinterGroupsPage() {
       {/* ADD / EDIT PRINTER GROUP MODAL */}
       <AdminModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit Printer Group' : 'Add Printer Group'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingLoc(null);
+        }}
+        title={
+          editingId
+            ? `Edit Printer Group${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Add Printer Group'
+        }
         subtitle="Route specific menu categories or individual products to this group."
         icon={<FiLayers />}
         iconColor="green"
         size="lg"
         footer={
           <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingLoc(null);
+              }}
+            >
               <FiX />
               <span>Cancel</span>
             </button>
@@ -422,6 +512,28 @@ export default function PrinterGroupsPage() {
       >
         <form onSubmit={handleSubmit}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
+
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master group name & description across all locations"
+              />
+            </div>
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                selectedIds={locationIds}
+                onChange={setLocationIds}
+                label="Assign to Locations *"
+                hint="Select every location where this printer group can be attached to printers."
+              />
+            </div>
+          )}
 
           <div className="adm-modal-section">
             <div className="adm-modal-section-title">
@@ -436,6 +548,7 @@ export default function PrinterGroupsPage() {
                   className="adm-input"
                   placeholder="e.g. Kitchen Hot Meals, Bar Drinks"
                   value={name}
+                  disabled={Boolean(editingLoc) && !updateMaster}
                   onChange={(e) => setName(e.target.value)}
                   required
                 />
@@ -448,6 +561,7 @@ export default function PrinterGroupsPage() {
                   className="adm-input"
                   placeholder="e.g. Routes all appetizers and gravies to kitchen line"
                   value={description}
+                  disabled={Boolean(editingLoc) && !updateMaster}
                   onChange={(e) => setDescription(e.target.value)}
                 />
               </div>
@@ -685,6 +799,131 @@ export default function PrinterGroupsPage() {
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit Printer Group — ${locEditTarget.name || ''}` : ''}
+        record={locEditTarget}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            assignment_type: eff.assignment_type === 'Product' ? 'Product' : 'Category',
+            category_ids: Array.isArray(eff.category_ids) ? eff.category_ids : [],
+            product_ids: Array.isArray(eff.product_ids) ? eff.product_ids : [],
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          const t = eff.assignment_type === 'Product' ? 'Product' : 'Category';
+          const cnt =
+            t === 'Product'
+              ? Array.isArray(eff.product_ids)
+                ? eff.product_ids.length
+                : 0
+              : Array.isArray(eff.category_ids)
+                ? eff.category_ids.length
+                : 0;
+          return `${t} (${cnt} selected)`;
+        }}
+        renderLocationFields={({ location, values, onChange }) => {
+          const assignType = values.assignment_type === 'Product' ? 'Product' : 'Category';
+          const catIds = Array.isArray(values.category_ids) ? values.category_ids.map(Number) : [];
+          const prodIds = Array.isArray(values.product_ids) ? values.product_ids.map(Number) : [];
+          return (
+            <>
+              <div className="loc-sel-field full-span">
+                <label>Assignment Type</label>
+                <select
+                  value={assignType}
+                  onChange={(e) =>
+                    onChange({
+                      ...values,
+                      assignment_type: e.target.value === 'Product' ? 'Product' : 'Category',
+                    })
+                  }
+                >
+                  <option value="Category">Category Based</option>
+                  <option value="Product">Product Based</option>
+                </select>
+              </div>
+              {assignType === 'Category' ? (
+                <div className="loc-sel-field full-span">
+                  <label>Select Categories for {location.name}</label>
+                  <div className="loc-sel-checkgrid">
+                    {!categories.length ? (
+                      <span className="loc-sel-hint">No categories available</span>
+                    ) : (
+                      categories.map((c) => {
+                        const checked = catIds.includes(Number(c.id));
+                        return (
+                          <label key={c.id}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked
+                                  ? catIds.filter((x) => x !== Number(c.id))
+                                  : [...catIds, Number(c.id)];
+                                onChange({ ...values, category_ids: next });
+                              }}
+                            />
+                            <span>{c.name}</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="loc-sel-field full-span">
+                  <label>Select Products for {location.name}</label>
+                  <div className="loc-sel-checkgrid">
+                    {!products.length ? (
+                      <span className="loc-sel-hint">No products available</span>
+                    ) : (
+                      products.map((p) => {
+                        const checked = prodIds.includes(Number(p.id));
+                        return (
+                          <label key={p.id}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked
+                                  ? prodIds.filter((x) => x !== Number(p.id))
+                                  : [...prodIds, Number(p.id)];
+                                onChange({ ...values, product_ids: next });
+                              }}
+                            />
+                            <span>{p.name}</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        }}
+        onSelectLocation={(loc) => {
+          const g = locEditTarget;
+          setLocEditTarget(null);
+          openEditFormForLocation(g, loc);
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const g = locEditTarget;
+          await AdminApi.put(`/api/printer-groups/${g.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          });
+          toast('Printer group assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await loadData();
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

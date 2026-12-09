@@ -16,12 +16,13 @@ import {
   FiTrash2,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminSelect, formatDate, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import { AdminModal, AdminSelect, LocationBadges, LocationPicker, formatDate, useAdminFeedback } from '../adminUi';
 import './TerminalsPage.css';
 
 export default function TerminalsPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [terminals, setTerminals] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -31,6 +32,7 @@ export default function TerminalsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({
+    location_id: null,
     terminal_name: '',
     terminal_code: '',
     terminal_type: 'Sub',
@@ -54,7 +56,7 @@ export default function TerminalsPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locVersion]);
 
   const stats = useMemo(() => {
     const active = terminals.filter((t) => t.status === 'Active').length;
@@ -80,7 +82,13 @@ export default function TerminalsPage() {
   const openCreate = () => {
     setEditingId(null);
     setFormErr('');
-    setForm({ terminal_name: '', terminal_code: '', terminal_type: 'Sub', status: 'Active' });
+    setForm({
+      location_id: writeLocationId || null,
+      terminal_name: '',
+      terminal_code: '',
+      terminal_type: 'Sub',
+      status: 'Active',
+    });
     setModalOpen(true);
   };
 
@@ -88,6 +96,7 @@ export default function TerminalsPage() {
     setEditingId(t.id);
     setFormErr('');
     setForm({
+      location_id: t.location_id || writeLocationId || null,
       terminal_name: t.terminal_name || '',
       terminal_code: t.terminal_code || '',
       terminal_type: t.terminal_type || 'Sub',
@@ -99,7 +108,10 @@ export default function TerminalsPage() {
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const locId = form.location_id || writeLocationId;
+    if (!locId) return setFormErr('Please select a business location.');
     const body = {
+      location_id: Number(locId),
       terminal_name: form.terminal_name.trim(),
       terminal_code: form.terminal_code.trim(),
       terminal_type: form.terminal_type,
@@ -108,11 +120,12 @@ export default function TerminalsPage() {
     if (!body.terminal_name) return setFormErr('Terminal name is required.');
     if (!body.terminal_code) return setFormErr('Terminal code is required.');
 
+    const reqOpts = { locationId: locId };
     setSaving(true);
     try {
       const res = editingId
-        ? await AdminApi.put(`/api/terminals/${editingId}`, body)
-        : await AdminApi.post('/api/terminals', body);
+        ? await AdminApi.put(`/api/terminals/${editingId}`, body, reqOpts)
+        : await AdminApi.post('/api/terminals', body, reqOpts);
       setModalOpen(false);
       toast(res.message || 'Terminal saved.', 'success');
       await load();
@@ -137,7 +150,11 @@ export default function TerminalsPage() {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.patch(`/api/terminals/${t.id}/status`, { status: next });
+      const res = await AdminApi.patch(
+        `/api/terminals/${t.id}/status`,
+        { status: next },
+        t.location_id ? { locationId: t.location_id } : undefined
+      );
       toast(res.message || 'Terminal updated.', 'success');
       await load();
     } catch (err) {
@@ -155,7 +172,10 @@ export default function TerminalsPage() {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.del(`/api/terminals/${t.id}`);
+      const res = await AdminApi.del(
+        `/api/terminals/${t.id}`,
+        t.location_id ? { locationId: t.location_id } : undefined
+      );
       toast(res.message || 'Terminal deleted.', 'success');
       await load();
     } catch (err) {
@@ -163,7 +183,12 @@ export default function TerminalsPage() {
     }
   };
 
-  const otherPrimaryExists = terminals.some((t) => t.terminal_type === 'Primary' && t.id !== editingId);
+  const otherPrimaryExists = terminals.some(
+    (t) =>
+      t.terminal_type === 'Primary' &&
+      t.id !== editingId &&
+      (!form.location_id || Number(t.location_id) === Number(form.location_id))
+  );
 
   return (
     <div className="trm-page">
@@ -265,6 +290,7 @@ export default function TerminalsPage() {
               <thead>
                 <tr>
                   <th>Terminal</th>
+                  <th>Location</th>
                   <th>Code</th>
                   <th>Type</th>
                   <th>Status</th>
@@ -287,6 +313,9 @@ export default function TerminalsPage() {
                           </div>
                         </div>
                       </div>
+                    </td>
+                    <td>
+                      <LocationBadges item={t} maxVisible={1} />
                     </td>
                     <td>
                       <span className="trm-code">{t.terminal_code}</span>
@@ -363,6 +392,16 @@ export default function TerminalsPage() {
       >
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
+
+          <div className="adm-modal-section">
+            <LocationPicker
+              mode="single"
+              selectedId={form.location_id}
+              onChange={(val) => setForm((p) => ({ ...p, location_id: val ? Number(val) : null }))}
+              label="Business Location *"
+              hint="Assign this terminal to one location. Only 1 Primary terminal is allowed per location."
+            />
+          </div>
 
           <div className="adm-modal-section">
             <div className="adm-modal-section-title">

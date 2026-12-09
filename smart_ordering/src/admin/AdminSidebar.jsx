@@ -42,6 +42,13 @@ function SidebarIcon({ id }) {
           <path d="M8 6h2m4 0h2M8 10h2m4 0h2M8 14h2m4 0h2M10 22v-4h4v4" />
         </svg>
       );
+    case 'location':
+      return (
+        <svg viewBox="0 0 24 24">
+          <path d="M12 21s-7-5.7-7-11a7 7 0 1 1 14 0c0 5.3-7 11-7 11z" />
+          <circle cx="12" cy="10" r="2.5" />
+        </svg>
+      );
     case 'settings':
       return (
         <svg viewBox="0 0 24 24">
@@ -184,6 +191,7 @@ const SIDEBAR_ITEMS = [
   { key: 'reports', label: 'Reports', icon: 'reports', color: 'icon-purple' },
   { key: 'analytics', label: 'Analytics Dashboard', icon: 'analytics', color: 'icon-blue' },
   { key: 'business-details', label: 'Business Details', icon: 'building', color: 'icon-blue' },
+  { key: 'locations', label: 'Business Locations', icon: 'location', color: 'icon-green' },
   {
     key: 'business-settings',
     label: 'Business Settings',

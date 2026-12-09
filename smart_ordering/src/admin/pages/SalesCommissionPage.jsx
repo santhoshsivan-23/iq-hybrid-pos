@@ -8,12 +8,13 @@ import {
   FiSave,
   FiSliders,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { AdminSelect, useAdminFeedback } from '../adminUi';
 import './CustomersPage.css';
 
 export default function SalesCommissionPage({ businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [isModuleEnabled, setIsModuleEnabled] = useState(true);
   const [isCommissionEnabled, setIsCommissionEnabled] = useState(false);
@@ -30,7 +31,10 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
   const loadConfig = async () => {
     setLoading(true);
     try {
-      const res = await AdminApi.get(`/api/sales-commission/config${bizQuery}`);
+      const res = await AdminApi.get(
+        `/api/sales-commission/config${bizQuery}`,
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       const c = res?.config || {};
       const modEnabled = c.module_enabled !== false;
       setIsModuleEnabled(modEnabled);
@@ -50,7 +54,7 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
   useEffect(() => {
     loadConfig();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const handleSave = async (e) => {
     e?.preventDefault();
@@ -65,10 +69,15 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
     if (!isCommissionEnabled) {
       setSaving(true);
       try {
-        await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
-          business_id: businessId,
-          is_commission_enabled: false,
-        });
+        await AdminApi.put(
+          `/api/sales-commission/config${bizQuery}`,
+          {
+            business_id: businessId,
+            ...(writeLocationId ? { location_id: writeLocationId } : {}),
+            is_commission_enabled: false,
+          },
+          writeLocationId ? { locationId: writeLocationId } : undefined
+        );
         toast('Sales commission turned OFF for this business.', 'success');
         await loadConfig();
       } catch (err) {
@@ -95,15 +104,20 @@ export default function SalesCommissionPage({ businessId, onNavigate }) {
 
     setSaving(true);
     try {
-      await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
-        business_id: businessId,
-        is_commission_enabled: true,
-        commission_type: commissionType,
-        minimum_order_amount: minVal,
-        fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
-        commission_percentage: commissionType === 'Percentage' ? pctVal : 0,
-        status,
-      });
+      await AdminApi.put(
+        `/api/sales-commission/config${bizQuery}`,
+        {
+          business_id: businessId,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+          is_commission_enabled: true,
+          commission_type: commissionType,
+          minimum_order_amount: minVal,
+          fixed_commission_amount: commissionType === 'Fixed' ? fixedVal : 0,
+          commission_percentage: commissionType === 'Percentage' ? pctVal : 0,
+          status,
+        },
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       toast('Business Sales Commission Configuration saved.', 'success');
       await loadConfig();
     } catch (err) {

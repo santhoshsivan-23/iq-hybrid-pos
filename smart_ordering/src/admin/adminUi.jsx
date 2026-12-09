@@ -11,7 +11,10 @@ import {
   FiTrash2,
   FiCheck,
   FiChevronDown,
+  FiMapPin,
+  FiArrowRight,
 } from 'react-icons/fi';
+import { AdminLocation, useAdminLocation } from './adminApi';
 import './AdminShared.css';
 
 const AdminFeedbackContext =
@@ -750,4 +753,934 @@ export function formatDateTime(val) {
     minute: '2-digit',
     hour12: true,
   });
+}
+
+// ── Multi-Location UI Helpers & Pickers ──────────────────────────────────────
+
+export function getEffectiveValuesForLocation(record, locationId) {
+  const base = { ...(record || {}) };
+  if (!record || !locationId) return base;
+  const ovList = Array.isArray(record.location_overrides) ? record.location_overrides : [];
+  const found = ovList.find((ov) => Number(ov.location_id) === Number(locationId));
+  if (!found) return base;
+  Object.keys(found).forEach((key) => {
+    if (key === 'id' || key === 'location_id' || key === 'updated_at') return;
+    if (found[key] !== null && found[key] !== undefined) {
+      base[key] = found[key];
+    }
+  });
+  return base;
+}
+
+export function LocationBadges({ item, maxVisible = 2 }) {
+  const { activeLocations } = useAdminLocation();
+
+  const locs = useMemo(() => {
+    if (Array.isArray(item)) return item;
+    if (item && Array.isArray(item.locations) && item.locations.length > 0) {
+      return item.locations;
+    }
+    if (item && Array.isArray(item.location_ids) && item.location_ids.length > 0) {
+      return item.location_ids.map((id) => AdminLocation.getById(id) || { id, name: `Loc #${id}` });
+    }
+    if (item && (item.location_name || item.location_id)) {
+      const found = !item.location_name ? AdminLocation.getById(item.location_id) : null;
+      return [
+        {
+          id: item.location_id,
+          name: item.location_name || (found ? found.name : `Loc #${item.location_id}`),
+          location_code: item.location_code || found?.location_code,
+        },
+      ];
+    }
+    return [];
+  }, [item]);
+
+  if (!locs.length) return <span className="loc-badge muted">—</span>;
+
+  const totalAvailable = activeLocations.length;
+  if (
+    totalAvailable > 1 &&
+    locs.length >= totalAvailable &&
+    locs.every((l) => l.status !== 'Inactive')
+  ) {
+    return (
+      <span
+        className="loc-badge loc-badge-all"
+        title={locs.map((l) => l.name).join(', ')}
+      >
+        All Locations ({locs.length})
+      </span>
+    );
+  }
+
+  const shown = locs.slice(0, maxVisible);
+  const extraCount = locs.length - shown.length;
+  return (
+    <div className="loc-badges-wrap">
+      {shown.map((l, idx) => (
+        <span key={l.id ?? `${l.name}-${idx}`} className="loc-badge">
+          {l.name || l.location_code || `#${l.id}`}
+        </span>
+      ))}
+      {extraCount > 0 ? (
+        <span
+          className="loc-badge loc-badge-more"
+          title={locs.slice(maxVisible).map((l) => l.name).join(', ')}
+        >
+          +{extraCount}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function EditingLocationBanner({ location, subtitle }) {
+  if (!location) return null;
+  const locName = location.name || `Location #${location.id}`;
+  return (
+    <div className="loc-edit-banner">
+      <div>
+        <div>
+          <strong>Editing Location: {locName}</strong>
+          {location.location_code ? (
+            <>
+              {' '}
+              <span className="loc-picker-code">{location.location_code}</span>
+            </>
+          ) : null}
+        </div>
+        <div className="loc-edit-banner-sub">
+          {subtitle ||
+            'Changes made here apply only to this location. Master ID stays shared across locations.'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function LocationPicker({
+  mode = 'multi',
+  selectedIds,
+  selectedId,
+  onChange,
+  label,
+  hint,
+  includeInactive = false,
+  disabled = false,
+}) {
+  const { locations: allLocs } = useAdminLocation();
+
+  const currentIds = useMemo(() => {
+    if (mode === 'single') {
+      const n = Number(selectedId);
+      return Number.isFinite(n) && n > 0 ? [n] : [];
+    }
+    return Array.isArray(selectedIds)
+      ? selectedIds.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+  }, [mode, selectedId, selectedIds]);
+
+  const filteredLocs = useMemo(() => {
+    return allLocs.filter(
+      (l) => includeInactive || l.status === 'Active' || currentIds.includes(Number(l.id))
+    );
+  }, [allLocs, includeInactive, currentIds]);
+
+  const resolvedLabel =
+    label || (mode === 'single' ? 'Business Location *' : 'Visible in Locations');
+  const resolvedHint =
+    hint !== undefined
+      ? hint
+      : mode === 'single'
+        ? 'Select the specific branch for this resource.'
+        : 'Select one or more branches where this item is available.';
+
+  if (mode === 'single') {
+    const val = currentIds[0] ? String(currentIds[0]) : '';
+    const options = filteredLocs.map((l) => {
+      let lbl = `${l.name}${l.location_code ? ` (${l.location_code})` : ''}`;
+      if (l.is_default) lbl += ' ★';
+      if (l.status !== 'Active') lbl += ' [Inactive]';
+      return { value: String(l.id), label: lbl };
+    });
+
+    return (
+      <div className="loc-picker-field">
+        <label className="loc-picker-main-label">{resolvedLabel}</label>
+        <AdminSelect
+          value={val}
+          disabled={disabled || options.length === 0}
+          placeholder={options.length === 0 ? 'No active locations found' : 'Select location...'}
+          options={options}
+          onChange={(nextVal) => {
+            const parsed = parseInt(nextVal, 10);
+            if (onChange) onChange(Number.isFinite(parsed) && parsed > 0 ? parsed : null);
+          }}
+        />
+        {resolvedHint ? <span className="loc-picker-hint">{resolvedHint}</span> : null}
+      </div>
+    );
+  }
+
+  const allChecked =
+    filteredLocs.length > 0 && filteredLocs.every((l) => currentIds.includes(Number(l.id)));
+
+  const toggleAll = (checked) => {
+    if (disabled) return;
+    const next = checked ? filteredLocs.map((l) => Number(l.id)) : [];
+    if (onChange) onChange(next);
+  };
+
+  const toggleOne = (locId, checked) => {
+    if (disabled) return;
+    const idNum = Number(locId);
+    const next = checked
+      ? [...new Set([...currentIds, idNum])]
+      : currentIds.filter((id) => id !== idNum);
+    if (onChange) onChange(next);
+  };
+
+  return (
+    <div className="loc-picker-field">
+      <div className="loc-picker-head">
+        <label className="loc-picker-main-label" style={{ marginBottom: 0 }}>
+          {resolvedLabel}{' '}
+          <span className="loc-picker-count">
+            ({currentIds.length}/{filteredLocs.length})
+          </span>
+        </label>
+        {filteredLocs.length > 1 ? (
+          <label className="loc-picker-select-all">
+            <input
+              type="checkbox"
+              checked={allChecked}
+              disabled={disabled}
+              onChange={(e) => toggleAll(e.target.checked)}
+            />
+            <span>Select All Locations ({filteredLocs.length})</span>
+          </label>
+        ) : null}
+      </div>
+
+      <div className="loc-picker-list">
+        {filteredLocs.length === 0 ? (
+          <div className="loc-picker-hint" style={{ padding: 6 }}>
+            No locations available.
+          </div>
+        ) : (
+          filteredLocs.map((l) => {
+            const checked = currentIds.includes(Number(l.id));
+            return (
+              <label key={l.id} className={`loc-picker-item ${checked ? 'checked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={disabled}
+                  onChange={(e) => toggleOne(l.id, e.target.checked)}
+                />
+                <span className="loc-picker-name">{l.name}</span>
+                {l.location_code ? (
+                  <span className="loc-picker-code">{l.location_code}</span>
+                ) : null}
+                {l.is_default ? <span className="loc-picker-tag">Default</span> : null}
+                {l.status !== 'Active' ? (
+                  <span className="loc-picker-tag inactive">Inactive</span>
+                ) : null}
+              </label>
+            );
+          })
+        )}
+      </div>
+
+      {resolvedHint ? <span className="loc-picker-hint">{resolvedHint}</span> : null}
+    </div>
+  );
+}
+
+export function LocationAddSelectorModal({
+  open,
+  title = 'Select Location(s)',
+  subtitle = 'Choose All Locations or select specific location(s).',
+  initialSelectedIds,
+  includeInactive = false,
+  onClose,
+  onConfirm,
+}) {
+  const { locations: allLocs } = useAdminLocation();
+
+  const locs = useMemo(() => {
+    const filtered = allLocs.filter((l) => includeInactive || l.status === 'Active');
+    return filtered.length > 0 ? filtered : allLocs;
+  }, [allLocs, includeInactive]);
+
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (Array.isArray(initialSelectedIds) && initialSelectedIds.length > 0) {
+      const validSet = new Set(locs.map((l) => Number(l.id)));
+      const clean = initialSelectedIds.map(Number).filter((n) => validSet.has(n));
+      if (clean.length > 0) {
+        setSelectedIds(clean);
+        return;
+      }
+    }
+    const defId = AdminLocation.resolveForWrite();
+    if (defId && locs.some((l) => Number(l.id) === Number(defId))) {
+      setSelectedIds([Number(defId)]);
+    } else if (locs[0]) {
+      setSelectedIds([Number(locs[0].id)]);
+    } else {
+      setSelectedIds([]);
+    }
+  }, [open, initialSelectedIds, locs]);
+
+  if (!open) return null;
+
+  const allSelected =
+    locs.length > 0 && locs.every((l) => selectedIds.includes(Number(l.id)));
+
+  let continueLabel = 'Continue';
+  if (allSelected && locs.length > 1) {
+    continueLabel = `Continue — All Locations (${locs.length})`;
+  } else if (selectedIds.length === 1) {
+    const one = locs.find((l) => Number(l.id) === Number(selectedIds[0]));
+    continueLabel = `Continue — ${one ? one.name : '1 Location'}`;
+  } else if (selectedIds.length > 1) {
+    continueLabel = `Continue (${selectedIds.length} Locations)`;
+  }
+
+  return (
+    <AdminModal
+      open={open}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      icon={<FiMapPin />}
+      maxWidth={540}
+      footer={
+        <>
+          <button type="button" className="adm-btn adm-btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="adm-btn adm-btn-primary"
+            disabled={selectedIds.length === 0}
+            onClick={() => {
+              if (selectedIds.length === 0) return;
+              onConfirm?.({ locationIds: selectedIds.slice(), allLocations: allSelected });
+            }}
+          >
+            <span>{continueLabel}</span>
+          </button>
+        </>
+      }
+    >
+      <label className={`loc-add-all-card ${allSelected ? 'active' : ''}`}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onChange={(e) =>
+              setSelectedIds(e.target.checked ? locs.map((l) => Number(l.id)) : [])
+            }
+          />
+          <div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: '#0f172a' }}>All Locations</div>
+            <div style={{ fontSize: 11.5, color: '#64748b' }}>
+              Create and assign identical data to all {locs.length} location(s)
+            </div>
+          </div>
+        </div>
+        <span className="loc-picker-tag">{locs.length} total</span>
+      </label>
+
+      <div className="loc-picker-hint" style={{ marginBottom: 8, fontWeight: 600, color: '#475569' }}>
+        Or select specific location(s):
+      </div>
+
+      <div className="loc-add-list">
+        {locs.length === 0 ? (
+          <div className="loc-picker-hint" style={{ padding: 8 }}>
+            No locations available.
+          </div>
+        ) : (
+          locs.map((loc) => {
+            const checked = selectedIds.includes(Number(loc.id));
+            return (
+              <label key={loc.id} className={`loc-picker-item ${checked ? 'checked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => {
+                    const idNum = Number(loc.id);
+                    setSelectedIds((prev) =>
+                      e.target.checked
+                        ? [...new Set([...prev, idNum])]
+                        : prev.filter((x) => x !== idNum)
+                    );
+                  }}
+                />
+                <span className="loc-picker-name" style={{ fontWeight: 600 }}>
+                  {loc.name}
+                </span>
+                {loc.location_code ? (
+                  <span className="loc-picker-code">{loc.location_code}</span>
+                ) : null}
+                {loc.is_default ? <span className="loc-picker-tag">Default</span> : null}
+              </label>
+            );
+          })
+        )}
+      </div>
+    </AdminModal>
+  );
+}
+
+function summarizeLocationOverride(ov, fields) {
+  if (!ov) return 'Uses master defaults';
+  const parts = [];
+  const specs = Array.isArray(fields) ? fields.slice(0, 3) : [];
+  for (const sp of specs) {
+    const v = ov[sp.name];
+    if (v === null || v === undefined || v === '') continue;
+    if (sp.type === 'checkbox') parts.push(`${sp.label}: ${v ? 'Yes' : 'No'}`);
+    else if (sp.type === 'multiselect') parts.push(`${sp.label}: ${Array.isArray(v) ? v.length : 0}`);
+    else parts.push(`${sp.label}: ${v}`);
+  }
+  return parts.length > 0 ? parts.join(' • ') : 'Custom override saved';
+}
+
+export function LocationEditSelectorModal({
+  open,
+  entityTitle = 'Select Location to Edit',
+  subtitle = 'Choose a location to edit its configuration, or add another location.',
+  record,
+  fields = [],
+  renderLocationFields,
+  getBaseValues,
+  getLocationSummary,
+  validateCustomValues,
+  onSelectLocation,
+  onAssignLocations,
+  onClose,
+}) {
+  const { locations: allLocs } = useAdminLocation();
+
+  const { assignedLocs, unassignedLocs, ovByLoc } = useMemo(() => {
+    if (!record) return { assignedLocs: [], unassignedLocs: [], ovByLoc: {} };
+    const assignedIds =
+      Array.isArray(record.location_ids) && record.location_ids.length > 0
+        ? record.location_ids.map(Number)
+        : Array.isArray(record.locations)
+          ? record.locations.map((l) => Number(l.id))
+          : [];
+    const assigned = [];
+    const unassigned = [];
+    for (const l of allLocs) {
+      if (assignedIds.includes(Number(l.id))) assigned.push(l);
+      else if (l.status === 'Active') unassigned.push(l);
+    }
+    if (assigned.length === 0 && Array.isArray(record.locations) && record.locations.length > 0) {
+      assigned.push(...record.locations);
+    }
+    const map = {};
+    if (Array.isArray(record.location_overrides)) {
+      for (const ov of record.location_overrides) {
+        map[Number(ov.location_id)] = ov;
+      }
+    }
+    return { assignedLocs: assigned, unassignedLocs: unassigned, ovByLoc: map };
+  }, [allLocs, record]);
+
+  const [showAddPanel, setShowAddPanel] = useState(false);
+  const [selectedNewIds, setSelectedNewIds] = useState([]);
+  const [assignMode, setAssignMode] = useState('same'); // 'same' | 'custom'
+  const [sourceLocId, setSourceLocId] = useState(null);
+  const [draftByLocId, setDraftByLocId] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open || !record) return;
+    setShowAddPanel(assignedLocs.length === 0);
+    setSelectedNewIds([]);
+    setAssignMode('same');
+    setSourceLocId(assignedLocs[0] ? Number(assignedLocs[0].id) : null);
+    setDraftByLocId({});
+    setSaving(false);
+    setError('');
+  }, [open, record, assignedLocs]);
+
+  if (!open || !record) return null;
+
+  const computeBaseValues = () => {
+    if (typeof getBaseValues === 'function') {
+      return getBaseValues(record, sourceLocId);
+    }
+    return getEffectiveValuesForLocation(record, sourceLocId);
+  };
+
+  const getDraftForLoc = (locId) => {
+    return draftByLocId[locId] ?? computeBaseValues();
+  };
+
+  const patchDraftField = (locId, fieldName, fieldVal) => {
+    setDraftByLocId((prev) => ({
+      ...prev,
+      [locId]: {
+        ...(prev[locId] ?? computeBaseValues()),
+        [fieldName]: fieldVal,
+      },
+    }));
+  };
+
+  const sourceLocObj =
+    assignedLocs.find((al) => Number(al.id) === Number(sourceLocId)) || assignedLocs[0] || null;
+  const sourceLocName = sourceLocObj ? sourceLocObj.name : 'existing location';
+  const selectedNewNames = selectedNewIds
+    .map((nid) => {
+      const u = unassignedLocs.find((l) => Number(l.id) === Number(nid));
+      return u ? u.name : `Location #${nid}`;
+    })
+    .join(', ');
+
+  const handleConfirmYes = async () => {
+    if (selectedNewIds.length === 0) return;
+    setAssignMode('same');
+    const sameAssignments = selectedNewIds.map((lid) => ({ location_id: lid, mode: 'same' }));
+    if (typeof onAssignLocations === 'function') {
+      setSaving(true);
+      setError('');
+      try {
+        await onAssignLocations(sameAssignments, sourceLocId);
+        onClose?.();
+      } catch (err) {
+        setSaving(false);
+        setError(err?.message || 'Failed to assign locations.');
+      }
+    } else {
+      onClose?.();
+    }
+  };
+
+  const handleConfirmCustom = async () => {
+    if (selectedNewIds.length === 0) return;
+    const assignments = [];
+    for (const lid of selectedNewIds) {
+      const locObj = unassignedLocs.find((u) => Number(u.id) === Number(lid)) || { id: lid };
+      const vals = getDraftForLoc(lid);
+      if (typeof validateCustomValues === 'function') {
+        const errMsg = validateCustomValues(vals, locObj);
+        if (errMsg) {
+          setError(errMsg);
+          return;
+        }
+      }
+      assignments.push({ location_id: lid, mode: 'custom', values: vals });
+    }
+    if (typeof onAssignLocations === 'function') {
+      setSaving(true);
+      setError('');
+      try {
+        await onAssignLocations(assignments, sourceLocId);
+        onClose?.();
+      } catch (err) {
+        setSaving(false);
+        setError(err?.message || 'Failed to assign locations.');
+      }
+    } else {
+      onClose?.();
+    }
+  };
+
+  return (
+    <AdminModal
+      open={open}
+      onClose={saving ? undefined : onClose}
+      title={entityTitle}
+      subtitle={subtitle}
+      icon={<FiMapPin />}
+      maxWidth={assignMode === 'custom' && selectedNewIds.length > 0 ? 700 : 580}
+      footer={
+        <button
+          type="button"
+          className="adm-btn adm-btn-secondary"
+          disabled={saving}
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      }
+    >
+      {assignedLocs.length > 0 ? (
+        <div className="loc-sel-section">
+          <div className="loc-sel-section-head">
+            <h4>Assigned Locations ({assignedLocs.length})</h4>
+          </div>
+          <div className="loc-sel-assigned-list">
+            {assignedLocs.map((loc) => {
+              const ov = ovByLoc[Number(loc.id)] || null;
+              const summary =
+                typeof getLocationSummary === 'function'
+                  ? getLocationSummary(loc, ov, record)
+                  : summarizeLocationOverride(ov, fields);
+              return (
+                <button
+                  key={loc.id}
+                  type="button"
+                  className="loc-sel-card-btn"
+                  disabled={saving}
+                  onClick={() => {
+                    onClose?.();
+                    onSelectLocation?.(loc, ov);
+                  }}
+                >
+                  <div className="loc-sel-card-main">
+                    <div className="loc-sel-card-title">
+                      <span>{loc.name}</span>
+                      {loc.location_code ? (
+                        <span className="loc-picker-code">{loc.location_code}</span>
+                      ) : null}
+                      {loc.is_default ? <span className="loc-picker-tag">Default</span> : null}
+                      {loc.status !== 'Active' ? (
+                        <span className="loc-picker-tag inactive">Inactive</span>
+                      ) : null}
+                    </div>
+                    <div className="loc-sel-card-meta">{summary}</div>
+                  </div>
+                  <span className="loc-sel-edit-pill">
+                    Edit Location <FiArrowRight />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {unassignedLocs.length > 0 ? (
+        <div className="loc-sel-section">
+          <div className="loc-sel-section-head">
+            <h4>Add / Assign Another Location ({unassignedLocs.length} available)</h4>
+            {assignedLocs.length > 0 ? (
+              <button
+                type="button"
+                className="adm-btn adm-btn-secondary adm-btn-sm"
+                disabled={saving}
+                onClick={() => {
+                  setShowAddPanel((prev) => !prev);
+                  setError('');
+                }}
+              >
+                {showAddPanel ? 'Hide' : '+ Add Another Location'}
+              </button>
+            ) : null}
+          </div>
+
+          {showAddPanel ? (
+            <div className="loc-sel-add-box">
+              <div className="loc-picker-hint" style={{ marginBottom: 6 }}>
+                Select location(s) to assign this item to:
+              </div>
+              <div className="loc-sel-unassigned-list">
+                {unassignedLocs.map((loc) => {
+                  const checked = selectedNewIds.includes(Number(loc.id));
+                  return (
+                    <label key={loc.id} className={`loc-picker-item ${checked ? 'checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={saving}
+                        onChange={(e) => {
+                          const idNum = Number(loc.id);
+                          setSelectedNewIds((prev) =>
+                            e.target.checked
+                              ? [...new Set([...prev, idNum])]
+                              : prev.filter((x) => x !== idNum)
+                          );
+                          setError('');
+                        }}
+                      />
+                      <span className="loc-picker-name">{loc.name}</span>
+                      {loc.location_code ? (
+                        <span className="loc-picker-code">{loc.location_code}</span>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </div>
+
+              {selectedNewIds.length > 0 ? (
+                <>
+                  {assignedLocs.length > 1 ? (
+                    <div style={{ marginBottom: 10 }}>
+                      <label className="loc-picker-main-label">Copy Values From</label>
+                      <AdminSelect
+                        value={sourceLocId ? String(sourceLocId) : ''}
+                        disabled={saving}
+                        options={assignedLocs.map((al) => ({
+                          value: String(al.id),
+                          label: al.name,
+                        }))}
+                        onChange={(val) => {
+                          setSourceLocId(parseInt(val, 10) || null);
+                          setDraftByLocId({});
+                        }}
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="loc-sel-confirm-box">
+                    <div className="loc-sel-confirm-title">
+                      Do you also want to update the exact same details to {selectedNewNames}?
+                    </div>
+                    <div className="loc-sel-confirm-sub">
+                      Click <strong>Yes</strong> to copy data from{' '}
+                      <strong>{sourceLocName}</strong>, or click <strong>Update Data</strong> to
+                      enter different values.
+                    </div>
+                    <div className="loc-sel-mode-row" style={{ margin: 0 }}>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-primary adm-btn-sm"
+                        disabled={saving}
+                        onClick={handleConfirmYes}
+                      >
+                        {saving && assignMode === 'same' ? 'Saving...' : 'Yes'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`adm-btn adm-btn-sm ${
+                          assignMode === 'custom' ? 'adm-btn-primary' : 'adm-btn-secondary'
+                        }`}
+                        disabled={saving}
+                        onClick={() => {
+                          setAssignMode('custom');
+                          setError('');
+                        }}
+                      >
+                        Update Data
+                      </button>
+                    </div>
+                  </div>
+
+                  {assignMode === 'custom' ? (
+                    <>
+                      <div className="loc-custom-cards-wrap">
+                        {selectedNewIds.map((lid) => {
+                          const locObj =
+                            unassignedLocs.find((u) => Number(u.id) === Number(lid)) || { id: lid };
+                          const vals = getDraftForLoc(lid);
+                          return (
+                            <div key={lid} className="loc-custom-card">
+                              <div className="loc-custom-card-head">
+                                <span className="loc-card-title">
+                                  {locObj.name}{' '}
+                                  {locObj.location_code ? (
+                                    <span className="loc-picker-code">{locObj.location_code}</span>
+                                  ) : null}
+                                </span>
+                                <span className="loc-picker-tag">Custom Values</span>
+                              </div>
+                              <div className="loc-custom-card-body">
+                                {typeof renderLocationFields === 'function'
+                                  ? renderLocationFields({
+                                      location: locObj,
+                                      values: vals,
+                                      onChange: (field, value) => patchDraftField(lid, field, value),
+                                    })
+                                  : fields.map((spec) => {
+                                      const val =
+                                        vals && vals[spec.name] !== undefined && vals[spec.name] !== null
+                                          ? vals[spec.name]
+                                          : spec.defaultValue !== undefined
+                                            ? spec.defaultValue
+                                            : '';
+                                      if (spec.type === 'checkbox') {
+                                        const isChk =
+                                          val === true || val === 1 || val === '1' || val === 'true';
+                                        return (
+                                          <div
+                                            key={spec.name}
+                                            className={`loc-custom-field ${
+                                              spec.fullWidth ? 'full-span' : ''
+                                            }`}
+                                          >
+                                            <label className="loc-custom-cb-label">
+                                              <input
+                                                type="checkbox"
+                                                checked={isChk}
+                                                disabled={saving}
+                                                onChange={(e) =>
+                                                  patchDraftField(
+                                                    lid,
+                                                    spec.name,
+                                                    spec.valueType === 'int'
+                                                      ? e.target.checked
+                                                        ? 1
+                                                        : 0
+                                                      : e.target.checked
+                                                  )
+                                                }
+                                              />
+                                              <span>{spec.label}</span>
+                                            </label>
+                                          </div>
+                                        );
+                                      }
+                                      if (spec.type === 'select') {
+                                        const optsList = (spec.options || []).map((o) =>
+                                          typeof o === 'object'
+                                            ? { value: String(o.value), label: o.label }
+                                            : { value: String(o), label: String(o) }
+                                        );
+                                        return (
+                                          <div
+                                            key={spec.name}
+                                            className={`loc-custom-field ${
+                                              spec.fullWidth ? 'full-span' : ''
+                                            }`}
+                                          >
+                                            <label>{spec.label}</label>
+                                            <AdminSelect
+                                              value={String(val)}
+                                              disabled={saving}
+                                              options={optsList}
+                                              onChange={(nextV) => patchDraftField(lid, spec.name, nextV)}
+                                            />
+                                          </div>
+                                        );
+                                      }
+                                      if (spec.type === 'multiselect') {
+                                        const selArr = Array.isArray(val) ? val.map(String) : [];
+                                        const optsList = spec.options || [];
+                                        return (
+                                          <div key={spec.name} className="loc-custom-field full-span">
+                                            <label>{spec.label}</label>
+                                            <div className="loc-sel-checkgrid">
+                                              {optsList.length === 0 ? (
+                                                <span className="loc-picker-hint">None available</span>
+                                              ) : (
+                                                optsList.map((opt) => {
+                                                  const oVal = String(
+                                                    typeof opt === 'object' ? opt.value : opt
+                                                  );
+                                                  const oLbl = String(
+                                                    typeof opt === 'object' ? opt.label : opt
+                                                  );
+                                                  const chk = selArr.includes(oVal);
+                                                  return (
+                                                    <label key={oVal}>
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={chk}
+                                                        disabled={saving}
+                                                        onChange={(e) => {
+                                                          const nextArr = e.target.checked
+                                                            ? [...new Set([...selArr, oVal])]
+                                                            : selArr.filter((x) => x !== oVal);
+                                                          const parsed =
+                                                            spec.valueType === 'string'
+                                                              ? nextArr
+                                                              : nextArr.map((x) => {
+                                                                  const n = parseInt(x, 10);
+                                                                  return Number.isNaN(n) ? x : n;
+                                                                });
+                                                          patchDraftField(lid, spec.name, parsed);
+                                                        }}
+                                                      />
+                                                      <span>{oLbl}</span>
+                                                    </label>
+                                                  );
+                                                })
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      }
+                                      return (
+                                        <div
+                                          key={spec.name}
+                                          className={`loc-custom-field ${
+                                            spec.fullWidth ? 'full-span' : ''
+                                          }`}
+                                        >
+                                          <label>{spec.label}</label>
+                                          <input
+                                            type={spec.type || 'text'}
+                                            step={
+                                              spec.step !== undefined
+                                                ? spec.step
+                                                : spec.type === 'number'
+                                                  ? 'any'
+                                                  : undefined
+                                            }
+                                            min={spec.min}
+                                            max={spec.max}
+                                            placeholder={spec.placeholder}
+                                            disabled={saving}
+                                            value={val}
+                                            onChange={(e) => {
+                                              const v = e.target.value;
+                                              if (spec.type === 'number') {
+                                                const trimV = v.trim();
+                                                patchDraftField(
+                                                  lid,
+                                                  spec.name,
+                                                  trimV === ''
+                                                    ? spec.nullable
+                                                      ? null
+                                                      : ''
+                                                    : Number(trimV)
+                                                );
+                                              } else {
+                                                patchDraftField(lid, spec.name, v);
+                                              }
+                                            }}
+                                          />
+                                        </div>
+                                      );
+                                    })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'flex-end',
+                          gap: 8,
+                          marginTop: 12,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="adm-btn adm-btn-primary adm-btn-sm"
+                          disabled={saving}
+                          onClick={handleConfirmCustom}
+                        >
+                          {saving ? 'Saving...' : `Save / Done (${selectedNewIds.length})`}
+                        </button>
+                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+
+              {error ? <div className="loc-sel-error">{error}</div> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="loc-picker-hint" style={{ marginTop: 6 }}>
+          This item is already assigned to all active locations.
+        </div>
+      )}
+    </AdminModal>
+  );
 }

@@ -10,7 +10,7 @@ import {
   FiSliders,
   FiTrendingUp,
 } from 'react-icons/fi';
-import { ADMIN_API_BASE, AdminApi } from '../adminApi';
+import { ADMIN_API_BASE, AdminApi, useAdminLocation } from '../adminApi';
 import { useAdminFeedback } from '../adminUi';
 import './SmartOrderingPages.css';
 
@@ -23,6 +23,7 @@ function isValidHex(hex) {
 
 export default function SmartOrderingConfigPage({ businessId }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [heading1, setHeading1] = useState('Good Food,');
   const [color1, setColor1] = useState('#111827');
@@ -50,13 +51,14 @@ export default function SmartOrderingConfigPage({ businessId }) {
   };
 
   useEffect(() => {
-    AdminApi.get(`/api/smart-order/config${bizQuery}`)
+    const reqOpts = writeLocationId ? { locationId: writeLocationId } : undefined;
+    AdminApi.get(`/api/smart-order/config${bizQuery}`, reqOpts)
       .then((res) => {
         if (res?.config) applyConfigValues(res.config);
       })
       .catch((err) => toast(`Failed to load headline configuration: ${err.message}`, 'error'));
 
-    AdminApi.get(`/api/smart-order/recommended-config${bizQuery}`)
+    AdminApi.get(`/api/smart-order/recommended-config${bizQuery}`, reqOpts)
       .then((res) => {
         if (res) {
           setRecEnabled(Boolean(res.enabled));
@@ -65,7 +67,7 @@ export default function SmartOrderingConfigPage({ businessId }) {
       })
       .catch(() => setRecEnabled(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const handleSaveConfig = async (e) => {
     e.preventDefault();
@@ -74,15 +76,20 @@ export default function SmartOrderingConfigPage({ businessId }) {
 
     setSavingConfig(true);
     try {
-      const res = await AdminApi.post(`/api/smart-order/config${bizQuery}`, {
-        business_id: businessId,
-        heading_1: heading1.trim() || 'Good Food,',
-        color_1: color1.trim() || '#111827',
-        heading_2: heading2.trim() || 'Great Mood',
-        color_2: color2.trim() || '#16a34a',
-        product_layout: productLayout,
-        order_type: orderType,
-      });
+      const res = await AdminApi.post(
+        `/api/smart-order/config${bizQuery}`,
+        {
+          business_id: businessId,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+          heading_1: heading1.trim() || 'Good Food,',
+          color_1: color1.trim() || '#111827',
+          heading_2: heading2.trim() || 'Great Mood',
+          color_2: color2.trim() || '#16a34a',
+          product_layout: productLayout,
+          order_type: orderType,
+        },
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       if (res.config) applyConfigValues(res.config);
       toast(res.message || 'Smart Ordering configuration saved successfully.', 'success');
     } catch (err) {
@@ -95,7 +102,14 @@ export default function SmartOrderingConfigPage({ businessId }) {
   const handleSaveRec = async () => {
     setSavingRec(true);
     try {
-      const res = await AdminApi.post('/api/smart-order/recommended-config', { enabled: recEnabled });
+      const res = await AdminApi.post(
+        `/api/smart-order/recommended-config${bizQuery}`,
+        {
+          enabled: recEnabled,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+        },
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       setRecProducts(res.products || []);
       setRecEnabled(Boolean(res.enabled));
       toast(res.message || 'Recommended Products setting saved successfully.', 'success');

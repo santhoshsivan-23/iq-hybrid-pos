@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { FiList } from 'react-icons/fi';
+import { FiList, FiMapPin } from 'react-icons/fi';
 import './AdminPortal.css';
 import './AdminShared.css';
 import AdminSidebar from './AdminSidebar';
@@ -7,12 +7,15 @@ import AdminLogin from './AdminLogin';
 import { AdminFeedbackProvider } from './adminUi';
 import {
   AdminApi,
+  AdminLocation,
   AdminSession,
   readUrlBusinessId,
   setAdminUnauthorizedHandler,
+  useAdminLocation,
 } from './adminApi';
 import {
   ADMIN_ROUTE_META,
+  SINGLE_ONLY_ADMIN_KEYS,
   buildAdminUrl,
   resolveAdminRouteKey,
 } from './adminRoutes';
@@ -23,6 +26,7 @@ import ReportsPage from './pages/ReportsPage';
 import ViewReportsPage from './pages/ViewReportsPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import BusinessDetailsPage from './pages/BusinessDetailsPage';
+import LocationsPage from './pages/LocationsPage';
 import BusinessSettingsPage from './pages/BusinessSettingsPage';
 import CustomerSettingsPage from './pages/CustomerSettingsPage';
 import TablesPage from './pages/TablesPage';
@@ -87,12 +91,15 @@ export default function AdminPortalApp() {
     return () => setAdminUnauthorizedHandler(null);
   }, []);
 
-  // Load business company name if business_id is present
+  // Load business company name and branch locations when signed in
   useEffect(() => {
     const biz = businessId || user?.business_id;
     if (!biz || !user) return;
     let cancelled = false;
-    AdminApi.get(`/api/account/modules?business_id=${encodeURIComponent(biz)}`)
+    AdminLocation.load(true);
+    AdminApi.get(`/api/account/modules?business_id=${encodeURIComponent(biz)}`, {
+      skipLocationHeader: true,
+    })
       .then((res) => {
         if (!cancelled && res?.business?.company_name) {
           setBusinessName(res.business.company_name);
@@ -105,6 +112,14 @@ export default function AdminPortalApp() {
       cancelled = true;
     };
   }, [businessId, user]);
+
+  // Keep AdminLocation single-location restriction synced to active page
+  const isSingleOnlyRoute = SINGLE_ONLY_ADMIN_KEYS.has(activeKey);
+  useEffect(() => {
+    AdminLocation.setSingleOnly(isSingleOnlyRoute);
+  }, [isSingleOnlyRoute]);
+
+  const { locations: adminLocations, selected: selectedLocationVal } = useAdminLocation();
 
   // Browser back/forward navigation sync
   useEffect(() => {
@@ -149,6 +164,7 @@ export default function AdminPortalApp() {
 
   const handleLogout = () => {
     AdminSession.clear();
+    AdminLocation.reset();
     setUser(null);
     setMobileSidebarOpen(false);
   };
@@ -208,6 +224,8 @@ export default function AdminPortalApp() {
         return <AnalyticsPage user={user} businessId={effectiveBizId} />;
       case 'business-details':
         return <BusinessDetailsPage user={user} businessId={effectiveBizId} />;
+      case 'locations':
+        return <LocationsPage user={user} businessId={effectiveBizId} />;
       case 'business-settings':
       case 'payments':
         return <BusinessSettingsPage user={user} businessId={effectiveBizId} onNavigate={navigateAdmin} />;
@@ -318,6 +336,43 @@ export default function AdminPortalApp() {
                       </div>
 
                             <div className="admin-topbar-right">
+                              {activeKey !== 'locations' ? (
+                                <div className="admin-loc-switcher" id="portal-location-wrap">
+                                  <span className="admin-loc-switcher-icon" aria-hidden="true">
+                                    <FiMapPin />
+                                  </span>
+                                  <span className="admin-loc-switcher-lbl">
+                                    {isSingleOnlyRoute ? 'Location' : 'Branch View'}
+                                  </span>
+                                  <select
+                                    id="portal-location-select"
+                                    className="admin-loc-switcher-select"
+                                    aria-label="Select Business Location"
+                                    value={selectedLocationVal || ''}
+                                    onChange={(e) => AdminLocation.setSelected(e.target.value)}
+                                  >
+                                    {!isSingleOnlyRoute && adminLocations.length > 1 ? (
+                                      <option value="all">
+                                        All Locations ({adminLocations.length})
+                                      </option>
+                                    ) : null}
+                                    {adminLocations.length === 0 ? (
+                                      <option value="">Main Location</option>
+                                    ) : (
+                                      adminLocations.map((l) => {
+                                        let label = `${l.name}${l.location_code ? ` (${l.location_code})` : ''}`;
+                                        if (l.is_default) label += ' ★';
+                                        if (l.status !== 'Active') label += ' [Inactive]';
+                                        return (
+                                          <option key={l.id} value={String(l.id)}>
+                                            {label}
+                                          </option>
+                                        );
+                                      })
+                                    )}
+                                  </select>
+                                </div>
+                              ) : null}
                               {effectiveBizId && (
                                 <span className="admin-biz-pill">
                                   Business {effectiveBizId}

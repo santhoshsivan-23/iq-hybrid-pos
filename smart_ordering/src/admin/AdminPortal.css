@@ -82,6 +82,45 @@
   gap: 10px;
 }
 
+.admin-loc-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+}
+
+.admin-loc-switcher-icon {
+  color: #16a34a;
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.admin-loc-switcher-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.admin-loc-switcher-select {
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  outline: none;
+  cursor: pointer;
+  max-width: 190px;
+  padding-right: 4px;
+}
+
 .admin-biz-pill {
   padding: 4px 10px;
   border-radius: 999px;
@@ -327,6 +366,20 @@
     display: none;
   }
 
+  .admin-loc-switcher {
+    padding: 3px 8px;
+    gap: 5px;
+  }
+
+  .admin-loc-switcher-label {
+    display: none;
+  }
+
+  .admin-loc-switcher-select {
+    max-width: 135px;
+    font-size: 12px;
+  }
+
   .admin-user-pill {
     padding: 2px;
     border-radius: 50%;
@@ -350,6 +403,10 @@
 @media (max-width: 480px) {
   .admin-topbar {
     padding: 0 12px;
+  }
+
+  .admin-loc-switcher-select {
+    max-width: 105px;
   }
 
   .admin-content {

@@ -17,7 +17,7 @@ import {
   FiPackage,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import {
   AdminCheckbox,
   AdminDatePicker,
@@ -25,6 +25,7 @@ import {
   AdminModal,
   AdminPagination,
   AdminSelect,
+  LocationBadges,
   formatDateTime,
   formatMoney,
   useAdminFeedback,
@@ -62,6 +63,7 @@ function RefundPill({ refundStatus }) {
 
 export default function SalesPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion } = useAdminLocation();
   const toastRef = useRef(toast);
 
   useEffect(() => {
@@ -137,7 +139,15 @@ export default function SalesPage() {
   useEffect(() => {
     loadStats();
     fetchOrders(1, appliedFilters);
-  }, [loadStats, fetchOrders, appliedFilters]);
+  }, [loadStats, fetchOrders, appliedFilters, locVersion]);
+
+  const getOrderLocOpts = (orderId) => {
+    const known =
+      drawerOrder && Number(drawerOrder.id) === Number(orderId)
+        ? drawerOrder
+        : orders.find((o) => Number(o.id) === Number(orderId));
+    return known?.location_id ? { locationId: known.location_id } : undefined;
+  };
 
   const handleCardSelect = (st) => {
     setSelectedStatus(st);
@@ -158,12 +168,13 @@ export default function SalesPage() {
     setPage(1);
   };
 
-  const openSaleDrawer = async (orderId) => {
+  const openSaleDrawer = async (orderId, locOptsOverride) => {
     setDrawerOrderId(orderId);
     setDrawerOrder(null);
     setDrawerLoading(true);
     try {
-      const res = await AdminApi.get(`/api/orders/${orderId}`);
+      const locOpts = locOptsOverride !== undefined ? locOptsOverride : getOrderLocOpts(orderId);
+      const res = await AdminApi.get(`/api/orders/${orderId}`, locOpts);
       if (!res?.order) throw new Error('Order data not found.');
       setDrawerOrder(res.order);
     } catch (err) {
@@ -185,7 +196,7 @@ export default function SalesPage() {
     if (!ok) return;
 
     try {
-      await AdminApi.del(`/api/orders/${orderId}`);
+      await AdminApi.del(`/api/orders/${orderId}`, getOrderLocOpts(orderId));
       toast(`Sale #${displayNum} deleted.`);
       if (drawerOrderId === orderId) {
         setDrawerOrderId(null);
@@ -209,9 +220,10 @@ export default function SalesPage() {
     setRefundRestock(true);
 
     try {
+      const locOpts = getOrderLocOpts(orderId);
       const [orderRes, pmRes] = await Promise.all([
-        AdminApi.get(`/api/orders/${orderId}/refundable`),
-        AdminApi.get('/api/payment-methods?enabled_only=true&channel=pos').catch(() => null),
+        AdminApi.get(`/api/orders/${orderId}/refundable`, locOpts),
+        AdminApi.get('/api/payment-methods?enabled_only=true&channel=pos', locOpts).catch(() => null),
       ]);
 
       if (!orderRes?.order) throw new Error(orderRes?.message || 'Order not found.');
@@ -312,12 +324,15 @@ export default function SalesPage() {
         })),
         restock: refundRestock,
       };
-      const res = await AdminApi.post(`/api/orders/${refundOrder.id}/refund`, payload);
+      const refundLocOpts = refundOrder.location_id
+        ? { locationId: refundOrder.location_id }
+        : undefined;
+      const res = await AdminApi.post(`/api/orders/${refundOrder.id}/refund`, payload, refundLocOpts);
       const refNum = res?.refund?.refund_number || 'Completed';
       toast(`Refund ${refNum} processed successfully.`);
       setConfirmOpen(false);
       setRefundOpen(false);
-      openSaleDrawer(refundOrder.id);
+      openSaleDrawer(refundOrder.id, refundLocOpts);
       loadStats();
       fetchOrders(page, appliedFilters);
     } catch (err) {
@@ -540,6 +555,11 @@ export default function SalesPage() {
                         >
                           #{orderNum}
                         </button>
+                        {(ord.location_name || ord.location_id) ? (
+                          <div style={{ marginTop: 3 }}>
+                            <LocationBadges item={ord} maxVisible={1} />
+                          </div>
+                        ) : null}
                       </td>
                       <td style={{ color: '#64748b', fontSize: '13px' }}>
                         {formatDateTime(ord.created_at)}

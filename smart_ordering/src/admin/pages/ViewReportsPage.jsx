@@ -14,8 +14,8 @@ import {
   FiChevronRight,
   FiArrowLeft,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import { LocationBadges, useAdminFeedback } from '../adminUi';
 import './ReportsPage.css';
 
 function formatInt(val) {
@@ -39,6 +39,7 @@ function formatCreatedAt(val) {
 
 export default function ViewReportsPage({ user, businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion } = useAdminLocation();
   const effectiveBizId = businessId || user?.business_id || '';
 
   const [generatedJobs, setGeneratedJobs] = useState([]);
@@ -128,7 +129,7 @@ export default function ViewReportsPage({ user, businessId, onNavigate }) {
     return () => {
       active = false;
     };
-  }, [jobsPage, jobsTypeFilter, fetchGeneratedReports]);
+  }, [jobsPage, jobsTypeFilter, fetchGeneratedReports, locVersion]);
 
   const hasPendingOrProcessing =
     activeJobs.length > 0 ||
@@ -155,7 +156,8 @@ export default function ViewReportsPage({ user, businessId, onNavigate }) {
     setViewingJobId(job.id);
     try {
       const { blob, filename } = await AdminApi.fetchBlob(
-        `/api/reports/today/generated/${job.id}/view`
+        `/api/reports/today/generated/${job.id}/view`,
+        job.location_id ? { locationId: job.location_id } : undefined
       );
       if (previewBlobUrlRef.current) {
         URL.revokeObjectURL(previewBlobUrlRef.current);
@@ -179,7 +181,8 @@ export default function ViewReportsPage({ user, businessId, onNavigate }) {
     setDownloadingJobId(job.id);
     try {
       const { blob, filename } = await AdminApi.fetchBlob(
-        `/api/reports/today/generated/${job.id}/download`
+        `/api/reports/today/generated/${job.id}/download`,
+        job.location_id ? { locationId: job.location_id } : undefined
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -364,7 +367,14 @@ export default function ViewReportsPage({ user, businessId, onNavigate }) {
                     return (
                       <tr key={job.id}>
                         <td>
-                          <strong>{job.report_name}</strong>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong>{job.report_name}</strong>
+                            {job.location_name || job.location_id ? (
+                              <LocationBadges item={job} maxVisible={1} />
+                            ) : (
+                              <span className="loc-badge loc-badge-all">All Locations</span>
+                            )}
+                          </div>
                           <div style={{ fontSize: 11.5, color: '#64748b' }}>
                             #{job.id}
                           </div>

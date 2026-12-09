@@ -16,7 +16,7 @@ import {
   FiLoader,
   FiFilter,
 } from 'react-icons/fi';
-import { AdminApi, ADMIN_API_BASE } from '../adminApi';
+import { AdminApi, ADMIN_API_BASE, useAdminLocation } from '../adminApi';
 import { AdminDatePicker, formatMoneyIN, useAdminFeedback } from '../adminUi';
 import {
   buildAndDownloadDirectPdf,
@@ -87,6 +87,7 @@ const OVER_TEN_DAYS_POPUP_MESSAGE =
 
 export default function ReportsPage({ user, businessId, onNavigate }) {
   const { toast } = useAdminFeedback();
+  const { selected, isAll, version: locVersion } = useAdminLocation();
   const effectiveBizId = businessId || user?.business_id || '';
 
   const [reportType, setReportType] = useState('today');
@@ -110,7 +111,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
         if (res?.business) setBusinessInfo(res.business);
       })
       .catch(() => {});
-  }, []);
+  }, [locVersion]);
 
   const fetchReport = useCallback(
     async (type = reportType, sDate = startDate, eDate = endDate) => {
@@ -156,8 +157,26 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
     setEndDate(formatLocalDate(e));
   };
 
+  const activeLocLabel =
+    !isAll && selected
+      ? `${selected.name}${selected.location_code ? ` (${selected.location_code})` : ''}`
+      : 'All Locations';
+
   const bizDisplayName =
     businessInfo?.company_name || user?.company_name || 'IQ Restaurant POS';
+
+  const bizDisplayWithLoc = `${bizDisplayName} — ${activeLocLabel}`;
+
+  useEffect(() => {
+    if (reportType === 'hourly') {
+      fetchReport('hourly', hourlyDate, hourlyDate);
+    } else if (appliedRange) {
+      fetchReport(reportType, appliedRange.startDate, appliedRange.endDate);
+    } else if (reportData) {
+      fetchReport(reportType, startDate, endDate);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locVersion]);
 
   const generatedByDisplay =
     user?.username || user?.owner_name || 'Admin';
@@ -279,6 +298,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
         reportType,
         reportData,
         bizDisplayName,
+        activeLocLabel,
         startDate,
         endDate,
         activeRangeLabel: formatRangeDisplay(startDate, endDate),
@@ -509,7 +529,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           {reportType === 'today' && (
             <TodayReportView
               res={reportData}
-              bizName={bizDisplayName}
+              bizName={bizDisplayWithLoc}
               rangeLabel={formatRangeDisplay(
                 appliedRange?.startDate || startDate,
                 appliedRange?.endDate || endDate
@@ -519,7 +539,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           {reportType === 'products' && (
             <ProductReportView
               res={reportData}
-              bizName={bizDisplayName}
+              bizName={bizDisplayWithLoc}
               rangeLabel={formatRangeDisplay(
                 appliedRange?.startDate || startDate,
                 appliedRange?.endDate || endDate
@@ -529,7 +549,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           {reportType === 'category' && (
             <CategoryReportView
               res={reportData}
-              bizName={bizDisplayName}
+              bizName={bizDisplayWithLoc}
               rangeLabel={formatRangeDisplay(
                 appliedRange?.startDate || startDate,
                 appliedRange?.endDate || endDate
@@ -539,7 +559,7 @@ export default function ReportsPage({ user, businessId, onNavigate }) {
           {reportType === 'hourly' && (
             <HourlyReportView
               res={reportData}
-              bizName={bizDisplayName}
+              bizName={bizDisplayWithLoc}
               rangeLabel={formatDisplayDate(hourlyDate)}
             />
           )}

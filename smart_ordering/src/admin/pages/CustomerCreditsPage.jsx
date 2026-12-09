@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FiArrowLeft, FiCreditCard, FiDollarSign, FiPhone, FiRefreshCw, FiSearch } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import { AdminPagination, useAdminFeedback } from '../adminUi';
 import './CustomersPage.css';
 
@@ -27,6 +27,7 @@ function formatDateTimeIN(isoString) {
 
 export default function CustomerCreditsPage({ onNavigate }) {
   const { toast } = useAdminFeedback();
+  const { version: locVersion } = useAdminLocation();
 
   const [search, setSearch] = useState(() => {
     try {
@@ -68,7 +69,7 @@ export default function CustomerCreditsPage({ onNavigate }) {
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search]);
+  }, [page, search, locVersion]);
 
   return (
     <div className="cus-page">
@@ -182,7 +183,12 @@ export default function CustomerCreditsPage({ onNavigate }) {
                     <tr key={item.id || idx}>
                       <td>
                         <strong style={{ color: '#111827', fontSize: 14 }}>{customerName}</strong>
-                        <div style={{ fontSize: 11.5, color: '#64748b' }}>ID: #{item.customer_id}</div>
+                        <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                          ID: #{item.customer_id}
+                          {item.location_name || item.location_id
+                            ? ` · ${item.location_name || `Loc #${item.location_id}`}`
+                            : ''}
+                        </div>
                       </td>
                       <td>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

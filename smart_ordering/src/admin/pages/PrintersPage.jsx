@@ -23,8 +23,16 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { MdKitchen } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
-import { AdminCheckbox, AdminModal, AdminSelect, AdminSwitch, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  AdminSelect,
+  AdminSwitch,
+  LocationBadges,
+  LocationPicker,
+  useAdminFeedback,
+} from '../adminUi';
 import './PrintersPage.css';
 
 function normalizePrinterGroupIds(rawIds, fallbackSingleId) {
@@ -71,6 +79,7 @@ function resolvePrinterGroups(printer, allGroups = []) {
 }
 
 const EMPTY_FORM = {
+  location_id: null,
   printer_name: '',
   connection_type: 'lan',
   paper_size: 'mm80',
@@ -93,6 +102,7 @@ const EMPTY_FORM = {
 
 export default function PrintersPage({ businessId }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [printers, setPrinters] = useState([]);
   const [groups, setGroups] = useState([]);
@@ -130,7 +140,19 @@ export default function PrintersPage({ businessId }) {
   useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
+
+  const groupMatchesLocation = (group, locId) => {
+    if (!locId) return true;
+    const numLoc = Number(locId);
+    if (Array.isArray(group.location_ids) && group.location_ids.length > 0) {
+      return group.location_ids.some((id) => Number(id) === numLoc);
+    }
+    if (group.location_id != null) {
+      return Number(group.location_id) === numLoc;
+    }
+    return true;
+  };
 
   const stats = useMemo(() => {
     let enabled = 0;
@@ -171,7 +193,7 @@ export default function PrintersPage({ businessId }) {
     setEditingId(null);
     setFormErr('');
     setGroupSearch('');
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, location_id: writeLocationId || null });
     setModalOpen(true);
   };
 
@@ -180,6 +202,7 @@ export default function PrintersPage({ businessId }) {
     setFormErr('');
     setGroupSearch('');
     setForm({
+      location_id: p.location_id || writeLocationId || null,
       printer_name: p.printer_name || '',
       connection_type: p.connection_type || 'lan',
       paper_size: p.paper_size || 'mm80',
@@ -202,13 +225,34 @@ export default function PrintersPage({ businessId }) {
     setModalOpen(true);
   };
 
+  const handleModalLocationChange = (nextLocId) => {
+    const parsedLoc = nextLocId ? Number(nextLocId) : null;
+    setForm((prev) => {
+      const validIds = new Set(
+        groups
+          .filter((g) => groupMatchesLocation(g, parsedLoc))
+          .map((g) => g.id)
+      );
+      const nextGroupIds = Array.isArray(prev.printer_group_ids)
+        ? prev.printer_group_ids.filter((gid) => validIds.has(gid))
+        : [];
+      return {
+        ...prev,
+        location_id: parsedLoc,
+        printer_group_ids: nextGroupIds,
+      };
+    });
+  };
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
     setFormErr('');
     const name = form.printer_name.trim();
     const conn = form.connection_type;
     const ip = form.ip_address.trim();
+    const selectedLocId = form.location_id || writeLocationId;
     if (!name) return setFormErr('Printer name is required.');
+    if (!selectedLocId) return setFormErr('Please select a business location.');
     if ((conn === 'lan' || conn === 'wifi') && !ip) {
       return setFormErr('IP address is required for LAN/Wi-Fi printers.');
     }
@@ -218,6 +262,7 @@ export default function PrintersPage({ businessId }) {
 
     const payload = {
       business_id: businessId,
+      location_id: Number(selectedLocId),
       printer_name: name,
       connection_type: conn,
       paper_size: form.paper_size,
@@ -239,13 +284,14 @@ export default function PrintersPage({ businessId }) {
       store_logo_path: form.store_logo_path.trim() || null,
     };
 
+    const reqOpts = { locationId: selectedLocId };
     setSaving(true);
     try {
       if (editingId) {
-        await AdminApi.put(`/api/printers/${editingId}`, payload);
+        await AdminApi.put(`/api/printers/${editingId}`, payload, reqOpts);
         toast('Printer updated successfully.', 'success');
       } else {
-        await AdminApi.post('/api/printers', payload);
+        await AdminApi.post('/api/printers', payload, reqOpts);
         toast('Printer added successfully.', 'success');
       }
       setModalOpen(false);
@@ -261,28 +307,33 @@ export default function PrintersPage({ businessId }) {
     const nextStatus = p.is_enabled ? 0 : 1;
     const preservedGroupIds = normalizePrinterGroupIds(p.printer_group_ids, p.printer_group_id);
     try {
-      await AdminApi.put(`/api/printers/${p.id}`, {
-        business_id: businessId,
-        printer_name: p.printer_name,
-        connection_type: p.connection_type,
-        ip_address: p.ip_address,
-        port: p.port,
-        paper_size: p.paper_size,
-        is_enabled: nextStatus,
-        is_default: p.is_default ? 1 : 0,
-        order_receipt_enabled: p.order_receipt_enabled ? 1 : 0,
-        kitchen_receipt_enabled: p.kitchen_receipt_enabled ? 1 : 0,
-        print_reports: p.print_reports ? 1 : 0,
-        printer_group_id: preservedGroupIds[0] || null,
-        printer_group_ids: preservedGroupIds,
-        business_name: p.business_name,
-        phone_number: p.phone_number,
-        addr_line1: p.addr_line1,
-        addr_line2: p.addr_line2,
-        addr_line3: p.addr_line3,
-        addr_line4: p.addr_line4,
-        store_logo_path: p.store_logo_path,
-      });
+      await AdminApi.put(
+        `/api/printers/${p.id}`,
+        {
+          business_id: businessId,
+          location_id: p.location_id,
+          printer_name: p.printer_name,
+          connection_type: p.connection_type,
+          ip_address: p.ip_address,
+          port: p.port,
+          paper_size: p.paper_size,
+          is_enabled: nextStatus,
+          is_default: p.is_default ? 1 : 0,
+          order_receipt_enabled: p.order_receipt_enabled ? 1 : 0,
+          kitchen_receipt_enabled: p.kitchen_receipt_enabled ? 1 : 0,
+          print_reports: p.print_reports ? 1 : 0,
+          printer_group_id: preservedGroupIds[0] || null,
+          printer_group_ids: preservedGroupIds,
+          business_name: p.business_name,
+          phone_number: p.phone_number,
+          addr_line1: p.addr_line1,
+          addr_line2: p.addr_line2,
+          addr_line3: p.addr_line3,
+          addr_line4: p.addr_line4,
+          store_logo_path: p.store_logo_path,
+        },
+        p.location_id ? { locationId: p.location_id } : undefined
+      );
       toast(`Printer ${nextStatus ? 'enabled' : 'disabled'} successfully.`, 'success');
       await loadData();
     } catch (err) {
@@ -300,7 +351,10 @@ export default function PrintersPage({ businessId }) {
     });
     if (!ok) return;
     try {
-      await AdminApi.del(`/api/printers/${p.id}?business_id=${bizParam}`);
+      await AdminApi.del(
+        `/api/printers/${p.id}?business_id=${bizParam}`,
+        p.location_id ? { locationId: p.location_id } : undefined
+      );
       toast('Printer deleted successfully.', 'success');
       await loadData();
     } catch (err) {
@@ -427,6 +481,7 @@ export default function PrintersPage({ businessId }) {
               <thead>
                 <tr>
                   <th>Printer Name</th>
+                  <th>Location</th>
                   <th>Connection &amp; IP</th>
                   <th>Paper</th>
                   <th>Routing Roles</th>
@@ -456,6 +511,10 @@ export default function PrintersPage({ businessId }) {
                             ) : null}
                           </div>
                         </div>
+                      </td>
+
+                      <td>
+                        <LocationBadges item={p} maxVisible={1} />
                       </td>
 
                       <td>
@@ -576,6 +635,16 @@ export default function PrintersPage({ businessId }) {
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
           <div className="adm-modal-section">
+            <LocationPicker
+              mode="single"
+              selectedId={form.location_id}
+              onChange={handleModalLocationChange}
+              label="Business Location *"
+              hint="Assign this printer to one physical branch/location. Available Printer Groups update for the selected location."
+            />
+          </div>
+
+          <div className="adm-modal-section">
             <div className="adm-modal-section-title">
               <FiWifi /> Device &amp; Connection Details
             </div>
@@ -660,7 +729,9 @@ export default function PrintersPage({ businessId }) {
 
             {(() => {
               const q = groupSearch.trim().toLowerCase();
-              const visibleGroups = groups.filter(
+              const activeLoc = form.location_id || writeLocationId;
+              const locGroups = groups.filter((g) => groupMatchesLocation(g, activeLoc));
+              const visibleGroups = locGroups.filter(
                 (g) =>
                   !q ||
                   (g.name && g.name.toLowerCase().includes(q)) ||
@@ -724,9 +795,9 @@ export default function PrintersPage({ businessId }) {
                     </div>
 
                     <div className="prn-group-picker-list">
-                      {!groups.length ? (
+                      {!locGroups.length ? (
                         <div style={{ padding: 12, textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>
-                          No printer groups configured. Prints all items by default.
+                          No printer groups configured for this location. Prints all items by default.
                         </div>
                       ) : !visibleGroups.length ? (
                         <div style={{ padding: 12, textAlign: 'center', fontSize: 12.5, color: '#64748b' }}>

@@ -12,9 +12,10 @@ import {
   FiBriefcase,
   FiCreditCard,
   FiTrendingUp,
+  FiMapPin,
 } from 'react-icons/fi';
 import { MdOutlineTableRestaurant } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
+import { AdminApi, useAdminLocation } from '../adminApi';
 import './DashboardPage.css';
 
 const MODULES = [
@@ -57,6 +58,14 @@ const MODULES = [
     action: 'Open business details',
     icon: <FiBriefcase />,
     color: 'blue',
+  },
+  {
+    key: 'locations',
+    title: 'Business Locations',
+    body: 'Manage branches, set your default location, and inspect branch terminals, staff, and tables.',
+    action: 'Open business locations',
+    icon: <FiMapPin />,
+    color: 'green',
   },
   {
     key: 'business-settings',
@@ -109,6 +118,7 @@ const MODULES = [
 ];
 
 export default function DashboardPage({ user, businessId, onNavigate }) {
+  const { version: locVersion } = useAdminLocation();
   const [counts, setCounts] = useState({
     tables: '—',
     customers: '—',
@@ -156,7 +166,7 @@ export default function DashboardPage({ user, businessId, onNavigate }) {
     return () => {
       cancelled = true;
     };
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const statItems = [
     { key: 'tables', label: 'Tables', value: counts.tables, icon: <MdOutlineTableRestaurant />, color: 'green' },

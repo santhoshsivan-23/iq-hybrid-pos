@@ -345,6 +345,7 @@ export function buildAndDownloadDirectPdf({
   reportType,
   reportData,
   bizDisplayName,
+  activeLocLabel,
   startDate,
   endDate,
   activeRangeLabel,
@@ -361,11 +362,14 @@ export function buildAndDownloadDirectPdf({
     hourly: 'HOURLY REPORT',
   };
   const reportTitleText = titleMap[reportType] || `${reportType.toUpperCase()} REPORT`;
+  const pdfTitleLine = activeLocLabel
+    ? `${bizDisplayName || 'IQ Restaurant POS'} — ${activeLocLabel}`
+    : (bizDisplayName || 'IQ Restaurant POS');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text(bizDisplayName || 'IQ Restaurant POS', 40, 38);
+  doc.text(pdfTitleLine, 40, 38);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);

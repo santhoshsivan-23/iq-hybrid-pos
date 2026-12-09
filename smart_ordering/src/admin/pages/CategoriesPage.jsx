@@ -13,12 +13,24 @@ import {
   FiTrash2,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, AdminSelect, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  AdminPagination,
+  AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './CategoriesPage.css';
 
 export default function CategoriesPage() {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [categories, setCategories] = useState([]);
   const [total, setTotal] = useState(0);
@@ -31,7 +43,16 @@ export default function CategoriesPage() {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [form, setForm] = useState({ name: '', description: '', status: 'Active' });
+  const [editingLocation, setEditingLocation] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
+  const [form, setForm] = useState({
+    name: '',
+    description: '',
+    status: 'Active',
+    display_order: '0',
+    location_ids: [],
+  });
   const [formErr, setFormErr] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -58,38 +79,88 @@ export default function CategoriesPage() {
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search]);
+  }, [page, search, locVersion]);
 
-  const openModal = (cat = null) => {
+  const openCategoryFormModal = (cat = null, locationObj = null) => {
     setFormErr('');
+    setEditingLocation(locationObj || null);
+    setUpdateMaster(false);
     if (cat) {
+      const eff = locationObj ? getEffectiveValuesForLocation(cat, locationObj.id) : cat;
       setEditingId(cat.id);
       setForm({
-        name: cat.name || '',
-        description: cat.description || '',
-        status: cat.status === 'Inactive' ? 'Inactive' : 'Active',
+        name: eff.name || cat.name || '',
+        description: eff.description ?? cat.description ?? '',
+        status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+        display_order: String(eff.display_order ?? 0),
+        location_ids: Array.isArray(cat.location_ids)
+          ? cat.location_ids
+          : cat.location_id
+            ? [cat.location_id]
+            : writeLocationId
+              ? [writeLocationId]
+              : [],
       });
     } else {
       setEditingId(null);
-      setForm({ name: '', description: '', status: 'Active' });
+      setForm({
+        name: '',
+        description: '',
+        status: 'Active',
+        display_order: '0',
+        location_ids: writeLocationId ? [writeLocationId] : [],
+      });
     }
     setModalOpen(true);
+  };
+
+  const openModal = (cat = null) => {
+    if (!cat) {
+      openCategoryFormModal(null, null);
+      return;
+    }
+    setLocEditTarget(cat);
   };
 
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
-    if (!form.name.trim()) return setFormErr('Category name is required.');
+    const isMasterAllowed = !editingLocation || updateMaster;
+    if (isMasterAllowed && !form.name.trim()) return setFormErr('Category name is required.');
+    if (!editingLocation && (!Array.isArray(form.location_ids) || form.location_ids.length === 0)) {
+      return setFormErr('Select at least one business location.');
+    }
+
+    const parsedOrder = Math.max(0, parseInt(form.display_order, 10) || 0);
+    let body;
+    let reqOpts;
+    if (editingId && editingLocation) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingLocation.id,
+        status: form.status === 'Inactive' ? 'Inactive' : 'Active',
+        display_order: parsedOrder,
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.name = form.name.trim();
+        body.description = form.description.trim() || null;
+      }
+      reqOpts = { locationId: editingLocation.id };
+    } else {
+      body = {
+        name: form.name.trim(),
+        description: form.description.trim() || null,
+        status: form.status === 'Inactive' ? 'Inactive' : 'Active',
+        display_order: parsedOrder,
+        location_ids: form.location_ids,
+      };
+    }
 
     setSaving(true);
-    const body = {
-      name: form.name.trim(),
-      description: form.description.trim() || null,
-      status: form.status === 'Inactive' ? 'Inactive' : 'Active',
-    };
     try {
       if (editingId) {
-        await AdminApi.put(`/api/categories/${editingId}`, body);
+        await AdminApi.put(`/api/categories/${editingId}`, body, reqOpts);
         toast('Category updated.', 'success');
       } else {
         await AdminApi.post('/api/categories', body);
@@ -227,7 +298,14 @@ export default function CategoriesPage() {
                           <div className={`cat-icon-box t${idx % 5}`}>
                             <FiTag />
                           </div>
-                          <strong style={{ fontSize: 14, color: '#111827' }}>{c.name}</strong>
+                          <div>
+                            <strong style={{ fontSize: 14, color: '#111827' }}>{c.name}</strong>
+                            {(c.locations || c.location_ids) ? (
+                              <div style={{ marginTop: 4 }}>
+                                <LocationBadges item={c} maxVisible={2} />
+                              </div>
+                            ) : null}
+                          </div>
                         </div>
                       </td>
                       <td>
@@ -279,7 +357,11 @@ export default function CategoriesPage() {
       <AdminModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit Category' : 'Add Category'}
+        title={
+          editingId
+            ? `Edit Category${editingLocation ? ` — ${editingLocation.name}` : ''}`
+            : 'Add Category'
+        }
         subtitle="Categories appear on POS menu tabs immediately after saving."
         icon={<FiFolder />}
         iconColor="green"
@@ -300,6 +382,28 @@ export default function CategoriesPage() {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
+          <EditingLocationBanner location={editingLocation} />
+
+          {editingLocation ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master name & description across all locations"
+              />
+            </div>
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                includeInactive={Boolean(editingId)}
+                selectedIds={form.location_ids}
+                onChange={(ids) => setForm((p) => ({ ...p, location_ids: ids }))}
+                label="Visible in Locations *"
+              />
+            </div>
+          )}
+
           <div className="adm-modal-section" style={{ marginBottom: 0 }}>
             <div className="adm-modal-section-title">
               <FiFolder /> Category Details
@@ -314,6 +418,7 @@ export default function CategoriesPage() {
                 className="adm-input"
                 placeholder="e.g. Fast Food, Beverages"
                 value={form.name}
+                disabled={Boolean(editingLocation) && !updateMaster}
                 onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                 required
               />
@@ -328,27 +433,83 @@ export default function CategoriesPage() {
                 className="adm-input"
                 placeholder="Short description for staff"
                 value={form.description}
+                disabled={Boolean(editingLocation) && !updateMaster}
                 onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
               />
             </div>
 
-            <div className="adm-field" style={{ marginBottom: 0 }}>
-              <label className="adm-label" htmlFor="cat-form-status">
-                <FiCheckCircle /> Status
-              </label>
-              <AdminSelect
-                id="cat-form-status"
-                value={form.status}
-                onChange={(val) => setForm((p) => ({ ...p, status: val }))}
-                options={[
-                  { value: 'Active', label: 'Active' },
-                  { value: 'Inactive', label: 'Inactive' },
-                ]}
-              />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cat-form-status">
+                  <FiCheckCircle /> Status
+                </label>
+                <AdminSelect
+                  id="cat-form-status"
+                  value={form.status}
+                  onChange={(val) => setForm((p) => ({ ...p, status: val }))}
+                  options={[
+                    { value: 'Active', label: 'Active' },
+                    { value: 'Inactive', label: 'Inactive' },
+                  ]}
+                />
+              </div>
+
+              <div className="adm-field" style={{ marginBottom: 0 }}>
+                <label className="adm-label" htmlFor="cat-form-order">
+                  Display Order
+                </label>
+                <input
+                  id="cat-form-order"
+                  className="adm-input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={form.display_order}
+                  onChange={(e) => setForm((p) => ({ ...p, display_order: e.target.value }))}
+                />
+              </div>
             </div>
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit Category — ${locEditTarget.name || ''}` : ''}
+        record={locEditTarget}
+        fields={[
+          { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+          { name: 'display_order', label: 'Display Order', type: 'number', min: 0, step: 1, defaultValue: 0 },
+        ]}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          const st = eff.status || 'Active';
+          const ord = eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 0;
+          return `${st} · Display Order: ${ord}`;
+        }}
+        onSelectLocation={async (loc) => {
+          const rec = locEditTarget;
+          setLocEditTarget(null);
+          try {
+            const res = await AdminApi.get(`/api/categories/${rec.id}`, { locationId: loc.id });
+            openCategoryFormModal(res?.category || rec, loc);
+          } catch {
+            openCategoryFormModal(rec, loc);
+          }
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const rec = locEditTarget;
+          await AdminApi.put(`/api/categories/${rec.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          });
+          toast('Category assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await load(page, search);
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

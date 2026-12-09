@@ -20,12 +20,25 @@ import {
   FiX,
   FiXCircle,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, AdminSelect, formatDate, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  AdminPagination,
+  AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  formatDate,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './UsersPage.css';
 
 export default function UsersPage({ user: currentUser, businessId }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [users, setUsers] = useState([]);
   const [commissionGroups, setCommissionGroups] = useState([]);
@@ -41,7 +54,11 @@ export default function UsersPage({ user: currentUser, businessId }) {
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [editingLoc, setEditingLoc] = useState(null);
+  const [updateMaster, setUpdateMaster] = useState(false);
+  const [locEditTarget, setLocEditTarget] = useState(null);
   const [form, setForm] = useState({
+    location_ids: [],
     username: '',
     email: '',
     password: '',
@@ -54,6 +71,18 @@ export default function UsersPage({ user: currentUser, businessId }) {
   const [saving, setSaving] = useState(false);
 
   const bizQuery = businessId ? `?business_id=${encodeURIComponent(businessId)}` : '';
+
+  const groupMatchesUserLocations = (group, selectedLocIds) => {
+    if (!Array.isArray(selectedLocIds) || selectedLocIds.length === 0) return true;
+    const locSet = new Set(selectedLocIds.map(Number));
+    if (Array.isArray(group.location_ids) && group.location_ids.length > 0) {
+      return group.location_ids.some((id) => locSet.has(Number(id)));
+    }
+    if (group.location_id != null) {
+      return locSet.has(Number(group.location_id));
+    }
+    return true;
+  };
 
   const loadGroups = async () => {
     try {
@@ -85,7 +114,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
   useEffect(() => {
     loadGroups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -93,13 +122,16 @@ export default function UsersPage({ user: currentUser, businessId }) {
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search]);
+  }, [page, search, locVersion]);
 
   const openCreate = () => {
     setEditingId(null);
+    setEditingLoc(null);
+    setUpdateMaster(false);
     setFormErr('');
     setGroupSearch('');
     setForm({
+      location_ids: writeLocationId ? [writeLocationId] : [],
       username: '',
       email: '',
       password: '',
@@ -111,24 +143,51 @@ export default function UsersPage({ user: currentUser, businessId }) {
     setModalOpen(true);
   };
 
-  const openEdit = (u) => {
+  const openUserFormForLocation = (u, loc = null) => {
+    const eff = loc ? getEffectiveValuesForLocation(u, loc.id) : u;
     setEditingId(u.id);
+    setEditingLoc(loc || null);
+    setUpdateMaster(false);
     setFormErr('');
     setGroupSearch('');
-    const mode = u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'business');
+    const mode = eff.commission_mode || (eff.sales_commission_percentage != null ? 'user' : 'business');
     setForm({
+      location_ids: Array.isArray(u.location_ids)
+        ? u.location_ids
+        : u.location_id
+          ? [u.location_id]
+          : writeLocationId
+            ? [writeLocationId]
+            : [],
       username: u.username || '',
       email: u.email || '',
       password: '',
-      status: u.status || 'Active',
+      status: eff.status || 'Active',
       commission_mode: mode,
       sales_commission_percentage:
-        u.sales_commission_percentage !== null && u.sales_commission_percentage !== undefined
-          ? String(u.sales_commission_percentage)
+        eff.sales_commission_percentage !== null && eff.sales_commission_percentage !== undefined
+          ? String(eff.sales_commission_percentage)
           : '',
-      commission_group_ids: Array.isArray(u.commission_group_ids) ? u.commission_group_ids : [],
+      commission_group_ids: Array.isArray(eff.commission_group_ids) ? eff.commission_group_ids : [],
     });
     setModalOpen(true);
+  };
+
+  const openEdit = (u) => {
+    setLocEditTarget(u);
+  };
+
+  const handleModalLocationsChange = (nextLocIds) => {
+    const validIds = new Set(
+      commissionGroups
+        .filter((g) => groupMatchesUserLocations(g, nextLocIds))
+        .map((g) => Number(g.id))
+    );
+    setForm((prev) => ({
+      ...prev,
+      location_ids: nextLocIds,
+      commission_group_ids: prev.commission_group_ids.filter((id) => validIds.has(Number(id))),
+    }));
   };
 
   const toggleGroupSelection = (gid) => {
@@ -146,6 +205,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
   const handleSave = async (e) => {
     e?.preventDefault();
     setFormErr('');
+    const isMasterAllowed = !editingLoc || updateMaster;
     const allowsUserRules = form.commission_mode === 'user' || form.commission_mode === 'both';
     const rawPct = String(form.sales_commission_percentage ?? '').trim();
     let parsedPct = null;
@@ -157,29 +217,66 @@ export default function UsersPage({ user: currentUser, businessId }) {
       parsedPct = Math.round(n * 100) / 100;
     }
 
-    const body = {
-      username: form.username.trim(),
-      email: form.email.trim(),
-      status: form.status,
-      commission_mode: form.commission_mode,
-      sales_commission_percentage: allowsUserRules ? parsedPct : null,
-      commission_group_ids: allowsUserRules ? form.commission_group_ids : [],
-    };
-    if (!body.username) return setFormErr('Username is required.');
-    if (!body.email) return setFormErr('Email address is required.');
-    if (editingId) {
-      if (form.password) body.password = form.password;
+    let selectedLocIds = Array.isArray(form.location_ids) ? form.location_ids : [];
+    if (!editingLoc && selectedLocIds.length === 0) {
+      if (writeLocationId) selectedLocIds = [writeLocationId];
+      else return setFormErr('Please select at least one business location.');
+    }
+
+    let body;
+    let reqOpts;
+    if (editingId && editingLoc) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        status: form.status,
+        commission_mode: form.commission_mode,
+        sales_commission_percentage: allowsUserRules ? parsedPct : null,
+        commission_group_ids: allowsUserRules ? form.commission_group_ids : [],
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.username = form.username.trim();
+        body.email = form.email.trim();
+        if (!body.username) return setFormErr('Username is required.');
+        if (!body.email) return setFormErr('Email address is required.');
+        if (form.password) body.password = form.password;
+      }
+      reqOpts = { locationId: editingLoc.id };
     } else {
-      if (!form.password) return setFormErr('Password is required for a new user.');
-      body.password = form.password;
+      body = {
+        username: form.username.trim(),
+        email: form.email.trim(),
+        status: form.status,
+        location_ids: selectedLocIds,
+        location_id: selectedLocIds[0],
+        commission_mode: form.commission_mode,
+        sales_commission_percentage: allowsUserRules ? parsedPct : null,
+        commission_group_ids: allowsUserRules ? form.commission_group_ids : [],
+      };
+      if (!body.username) return setFormErr('Username is required.');
+      if (!body.email) return setFormErr('Email address is required.');
+      if (editingId) {
+        if (form.password) body.password = form.password;
+      } else {
+        if (!form.password) return setFormErr('Password is required for a new user.');
+        body.password = form.password;
+      }
+      reqOpts =
+        selectedLocIds.length > 1
+          ? { locationId: 'all' }
+          : selectedLocIds[0]
+            ? { locationId: selectedLocIds[0] }
+            : undefined;
     }
 
     setSaving(true);
     try {
       const res = editingId
-        ? await AdminApi.put(`/api/users/${editingId}`, body)
-        : await AdminApi.post('/api/users', body);
+        ? await AdminApi.put(`/api/users/${editingId}`, body, reqOpts)
+        : await AdminApi.post('/api/users', body, reqOpts);
       setModalOpen(false);
+      setEditingLoc(null);
       toast(res.message || 'User saved.', 'success');
       await load(page, search);
     } catch (err) {
@@ -187,6 +284,11 @@ export default function UsersPage({ user: currentUser, businessId }) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const getUserLocOpts = (u) => {
+    const uLocId = u.location_id || (Array.isArray(u.location_ids) && u.location_ids[0]);
+    return uLocId ? { locationId: uLocId } : undefined;
   };
 
   const handleToggle = async (u) => {
@@ -202,7 +304,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.patch(`/api/users/${u.id}/status`, { status: next });
+      const res = await AdminApi.patch(`/api/users/${u.id}/status`, { status: next }, getUserLocOpts(u));
       toast(res.message || 'User status updated.', 'success');
       await load(page, search);
     } catch (err) {
@@ -220,7 +322,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
     });
     if (!ok) return;
     try {
-      const res = await AdminApi.del(`/api/users/${u.id}`);
+      const res = await AdminApi.del(`/api/users/${u.id}`, getUserLocOpts(u));
       toast(res.message || 'User deleted.', 'success');
       await load(page, search);
     } catch (err) {
@@ -351,6 +453,11 @@ export default function UsersPage({ user: currentUser, businessId }) {
                             {isSelf ? (
                               <div style={{ fontSize: 12, color: '#8794aa' }}>That&apos;s you</div>
                             ) : null}
+                            {(u.locations || u.location_ids) ? (
+                              <div style={{ marginTop: 4 }}>
+                                <LocationBadges item={u} maxVisible={2} />
+                              </div>
+                            ) : null}
                           </div>
                         </div>
                       </td>
@@ -477,15 +584,29 @@ export default function UsersPage({ user: currentUser, businessId }) {
       {/* ADD / EDIT USER MODAL */}
       <AdminModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title={editingId ? 'Edit User' : 'Add User'}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingLoc(null);
+        }}
+        title={
+          editingId
+            ? `Edit User${editingLoc ? ` — ${editingLoc.name}` : ''}`
+            : 'Add User'
+        }
         subtitle="Manage POS staff login credentials and active status."
         icon={<FiUser />}
         iconColor="green"
         size="sm"
         footer={
           <>
-            <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setModalOpen(false)}>
+            <button
+              type="button"
+              className="adm-btn adm-btn-secondary"
+              onClick={() => {
+                setModalOpen(false);
+                setEditingLoc(null);
+              }}
+            >
               <FiX />
               <span>Cancel</span>
             </button>
@@ -499,6 +620,28 @@ export default function UsersPage({ user: currentUser, businessId }) {
         <form onSubmit={handleSave}>
           {formErr ? <div className="adm-alert-error">{formErr}</div> : null}
 
+          <EditingLocationBanner location={editingLoc} />
+
+          {editingLoc ? (
+            <div style={{ marginBottom: 14 }}>
+              <AdminCheckbox
+                checked={updateMaster}
+                onChange={setUpdateMaster}
+                label="Update master username, email & password across all locations"
+              />
+            </div>
+          ) : (
+            <div className="adm-modal-section">
+              <LocationPicker
+                mode="multi"
+                selectedIds={form.location_ids}
+                onChange={handleModalLocationsChange}
+                label="Assigned Locations *"
+                hint="Select every location where this staff user can sign in and access orders."
+              />
+            </div>
+          )}
+
           <div className="adm-modal-section">
             <div className="adm-modal-section-title">
               <FiUser /> Account Details
@@ -511,6 +654,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
                 className="adm-input"
                 placeholder="waiter01"
                 autoComplete="off"
+                disabled={Boolean(editingLoc) && !updateMaster}
                 value={form.username}
                 onChange={(e) => setForm((p) => ({ ...p, username: e.target.value }))}
                 required
@@ -525,6 +669,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
                 type="email"
                 placeholder="waiter01@business.com"
                 autoComplete="off"
+                disabled={Boolean(editingLoc) && !updateMaster}
                 value={form.email}
                 onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
                 required
@@ -547,6 +692,7 @@ export default function UsersPage({ user: currentUser, businessId }) {
                 type="password"
                 placeholder={editingId ? 'Leave blank to keep current password' : 'At least 8 characters'}
                 autoComplete="new-password"
+                disabled={Boolean(editingLoc) && !updateMaster}
                 value={form.password}
                 onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))}
               />
@@ -635,7 +781,14 @@ export default function UsersPage({ user: currentUser, businessId }) {
                     </div>
                     <div style={{ maxHeight: 180, overflowY: 'auto', padding: 6 }}>
                       {commissionGroups
-                        .filter((g) => !groupSearch.trim() || (g.name || '').toLowerCase().includes(groupSearch.trim().toLowerCase()))
+                        .filter((g) => {
+                          const targetLocs = editingLoc ? [editingLoc.id] : form.location_ids;
+                          if (!groupMatchesUserLocations(g, targetLocs)) return false;
+                          return (
+                            !groupSearch.trim() ||
+                            (g.name || '').toLowerCase().includes(groupSearch.trim().toLowerCase())
+                          );
+                        })
                         .map((g) => {
                           const checked = form.commission_group_ids.includes(g.id);
                           const rateText =
@@ -704,6 +857,160 @@ export default function UsersPage({ user: currentUser, businessId }) {
           </div>
         </form>
       </AdminModal>
+
+      <LocationEditSelectorModal
+        open={Boolean(locEditTarget)}
+        entityTitle={locEditTarget ? `Edit User — ${locEditTarget.username || ''}` : ''}
+        record={locEditTarget}
+        getBaseValues={(rec, srcLocId) => {
+          const eff = getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+            commission_mode:
+              eff.commission_mode || (eff.sales_commission_percentage != null ? 'user' : 'business'),
+            sales_commission_percentage:
+              eff.sales_commission_percentage != null ? String(eff.sales_commission_percentage) : '',
+            commission_group_ids: Array.isArray(eff.commission_group_ids) ? eff.commission_group_ids : [],
+          };
+        }}
+        getLocationSummary={(_loc, ov) => {
+          const eff = ov || locEditTarget || {};
+          const st = eff.status || 'Active';
+          const mode = eff.commission_mode || 'business';
+          const pct =
+            eff.sales_commission_percentage != null ? ` · ${eff.sales_commission_percentage}%` : '';
+          return `${st} · Mode: ${mode}${pct}`;
+        }}
+        renderLocationFields={({ location, values, onChange }) => {
+          const mode = values.commission_mode || 'business';
+          const allows = mode === 'user' || mode === 'both';
+          const selGroupSet = new Set((values.commission_group_ids || []).map(Number));
+          const matchingGroups = commissionGroups.filter((g) =>
+            groupMatchesUserLocations(g, [location.id])
+          );
+          return (
+            <>
+              <div className="loc-sel-field">
+                <label>Status at {location.name}</label>
+                <select
+                  value={values.status === 'Inactive' ? 'Inactive' : 'Active'}
+                  onChange={(e) => onChange({ ...values, status: e.target.value })}
+                >
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
+              <div className="loc-sel-field">
+                <label>Commission Type</label>
+                <select
+                  value={mode}
+                  onChange={(e) => onChange({ ...values, commission_mode: e.target.value })}
+                >
+                  <option value="business">Business Commission</option>
+                  <option value="user">User Commission</option>
+                  <option value="both">Both</option>
+                  <option value="none">None</option>
+                </select>
+              </div>
+              {allows ? (
+                <>
+                  <div className="loc-sel-field">
+                    <label>Sales Commission (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      placeholder="Optional"
+                      value={values.sales_commission_percentage ?? ''}
+                      onChange={(e) =>
+                        onChange({ ...values, sales_commission_percentage: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="loc-sel-field full-span">
+                    <label>Commission Groups</label>
+                    <div className="loc-sel-checkgrid">
+                      {!matchingGroups.length ? (
+                        <span className="loc-sel-hint">No commission groups assigned to this location</span>
+                      ) : (
+                        matchingGroups.map((g) => {
+                          const checked = selGroupSet.has(Number(g.id));
+                          return (
+                            <label key={g.id}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const curr = Array.isArray(values.commission_group_ids)
+                                    ? values.commission_group_ids.map(Number)
+                                    : [];
+                                  const next = checked
+                                    ? curr.filter((x) => x !== Number(g.id))
+                                    : [...curr, Number(g.id)];
+                                  onChange({ ...values, commission_group_ids: next });
+                                }}
+                              />
+                              <span>{g.name}</span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </>
+          );
+        }}
+        validateCustomValues={(vals, loc) => {
+          if (
+            vals.sales_commission_percentage !== null &&
+            vals.sales_commission_percentage !== undefined &&
+            String(vals.sales_commission_percentage).trim() !== ''
+          ) {
+            const p = Number(vals.sales_commission_percentage);
+            if (!Number.isFinite(p) || p < 0 || p > 100) {
+              return `${loc.name}: Sales commission percentage must be between 0 and 100.`;
+            }
+          }
+          return null;
+        }}
+        onSelectLocation={(loc) => {
+          const u = locEditTarget;
+          setLocEditTarget(null);
+          openUserFormForLocation(u, loc);
+        }}
+        onAssignLocations={async (assignments, sourceLocId) => {
+          const u = locEditTarget;
+          const norm = assignments.map((a) => {
+            if (a.mode === 'custom' && a.values) {
+              const v = { ...a.values };
+              const allows = v.commission_mode === 'user' || v.commission_mode === 'both';
+              const rawPct =
+                v.sales_commission_percentage != null
+                  ? String(v.sales_commission_percentage).trim()
+                  : '';
+              v.sales_commission_percentage =
+                allows && rawPct !== '' ? Math.round(Number(rawPct) * 100) / 100 : null;
+              if (Array.isArray(v.commission_group_ids)) {
+                v.commission_group_ids_json = JSON.stringify(v.commission_group_ids);
+              }
+              return { location_id: a.location_id, mode: 'custom', values: v };
+            }
+            return a;
+          });
+          await AdminApi.put(`/api/users/${u.id}`, {
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: norm,
+          });
+          toast('User assigned to selected location(s).', 'success');
+          setLocEditTarget(null);
+          await load(page, search);
+        }}
+        onClose={() => setLocEditTarget(null)}
+      />
     </div>
   );
 }

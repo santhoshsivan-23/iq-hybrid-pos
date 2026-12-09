@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FiAlertTriangle,
   FiArrowLeft,
@@ -9,8 +9,8 @@ import {
   FiUploadCloud,
   FiX,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminModal, AdminPagination, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import { AdminModal, AdminPagination, LocationPicker, useAdminFeedback } from '../adminUi';
 
 const TEMPLATE_COLUMNS_DISPLAY = [
   'Product Name',
@@ -60,9 +60,11 @@ function sanitizeDigitsOnly(raw) {
 
 export default function ProductExcelBulkModal({ open, onClose, onImported }) {
   const { toast } = useAdminFeedback();
+  const { writeLocationId } = useAdminLocation();
   const fileInputRef = useRef(null);
 
   const [step, setStep] = useState('menu'); // 'menu' | 'template' | 'preview' | 'summary'
+  const [selectedLocationIds, setSelectedLocationIds] = useState([]);
   const [templateRowCount, setTemplateRowCount] = useState('100');
   const [templateError, setTemplateError] = useState('');
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
@@ -81,6 +83,7 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
 
   const resetAllState = () => {
     setStep('menu');
+    setSelectedLocationIds(writeLocationId ? [writeLocationId] : []);
     setTemplateRowCount('100');
     setTemplateError('');
     setDownloadingTemplate(false);
@@ -95,6 +98,13 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
     setDownloadingFailed(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
+
+  useEffect(() => {
+    if (open && writeLocationId && selectedLocationIds.length === 0) {
+      setSelectedLocationIds([writeLocationId]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, writeLocationId]);
 
   const handleClose = () => {
     if (validatingFile || importing || downloadingTemplate || downloadingFailed) return;
@@ -175,10 +185,22 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
 
   const handleConfirmImport = async () => {
     if (importing || !uploadedFile) return;
+    const chosenLocs =
+      selectedLocationIds.length > 0
+        ? selectedLocationIds
+        : writeLocationId
+          ? [writeLocationId]
+          : [];
+    if (chosenLocs.length === 0) {
+      toast('Please select at least one location for the imported products.', 'error');
+      return;
+    }
     setImporting(true);
     try {
       const fd = new FormData();
       fd.append('file', uploadedFile);
+      fd.append('location_ids', JSON.stringify(chosenLocs));
+      fd.append('location_id', String(chosenLocs[0]));
       const res = await AdminApi.uploadFormData('/api/products/excel/import', fd);
       setImportSummary(res);
       setStep('summary');
@@ -646,6 +668,15 @@ export default function ProductExcelBulkModal({ open, onClose, onImported }) {
                 onPageChange={setPreviewPage}
               />
             )}
+
+            <div style={{ marginTop: 14 }}>
+              <LocationPicker
+                mode="multi"
+                selectedIds={selectedLocationIds}
+                onChange={setSelectedLocationIds}
+                label="Import Valid Products into Locations *"
+              />
+            </div>
           </div>
         )}
 

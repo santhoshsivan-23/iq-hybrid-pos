@@ -22,7 +22,7 @@ import {
   FiZap,
 } from 'react-icons/fi';
 import { MdQrCodeScanner } from 'react-icons/md';
-import { AdminApi } from '../adminApi';
+import { AdminApi, AdminLocation, useAdminLocation } from '../adminApi';
 import { formatDate, useAdminFeedback } from '../adminUi';
 import './BusinessDetailsPage.css';
 
@@ -94,6 +94,11 @@ const MODULE_DEFINITIONS = [
 
 export default function BusinessDetailsPage() {
   const { toast } = useAdminFeedback();
+  const {
+    locations: globalLocations,
+    writeLocationId,
+    version: locVersion,
+  } = useAdminLocation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -104,12 +109,15 @@ export default function BusinessDetailsPage() {
   const [superPermissions, setSuperPermissions] = useState({});
   const [selections, setSelections] = useState({});
 
-  const loadDetails = async (locIdOverride = selectedLocationId) => {
+  const loadDetails = async (locIdOverride = selectedLocationId || writeLocationId) => {
     setLoading(true);
     setError('');
     try {
       const locQuery = locIdOverride ? `?location_id=${encodeURIComponent(locIdOverride)}` : '';
-      const res = await AdminApi.get(`/api/account/modules${locQuery}`);
+      const res = await AdminApi.get(
+        `/api/account/modules${locQuery}`,
+        locIdOverride ? { locationId: locIdOverride } : undefined
+      );
       setBusiness(res.business || null);
       if (res.location_id && !locIdOverride) {
         setSelectedLocationId(String(res.location_id));
@@ -126,27 +134,22 @@ export default function BusinessDetailsPage() {
   };
 
   useEffect(() => {
-    let active = true;
-    AdminApi.get('/api/locations')
-      .then((res) => {
-        if (!active || !Array.isArray(res?.locations)) return;
-        setLocations(res.locations);
-        const def = res.locations.find((l) => l.is_default) || res.locations[0];
-        if (def) {
-          setSelectedLocationId((prev) => prev || String(def.id));
-        }
-      })
-      .catch(() => {});
-    loadDetails('');
-    return () => {
-      active = false;
-    };
+    if (globalLocations.length > 0) {
+      setLocations(globalLocations);
+    }
+    const targetId = writeLocationId ? String(writeLocationId) : '';
+    if (targetId) {
+      setSelectedLocationId(targetId);
+    }
+    loadDetails(targetId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locVersion, writeLocationId, globalLocations.length]);
 
   const handleLocationChange = (nextLocId) => {
     setSelectedLocationId(nextLocId);
-    loadDetails(nextLocId);
+    if (nextLocId) {
+      AdminLocation.setSelected(nextLocId);
+    }
   };
 
   const handleToggle = (key, checked) => {
@@ -168,7 +171,11 @@ export default function BusinessDetailsPage() {
     });
 
     try {
-      const res = await AdminApi.put('/api/account/modules', payload);
+      const res = await AdminApi.put(
+        '/api/account/modules',
+        payload,
+        selectedLocationId ? { locationId: selectedLocationId } : undefined
+      );
       setSuperPermissions(res.super_admin_permissions || superPermissions);
       setSelections(res.customer_selections || payload);
       toast('Module configuration saved successfully.', 'success');

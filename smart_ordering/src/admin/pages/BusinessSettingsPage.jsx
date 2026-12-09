@@ -25,8 +25,18 @@ import {
   FiX,
   FiZap,
 } from 'react-icons/fi';
-import { AdminApi } from '../adminApi';
-import { AdminCheckbox, AdminModal, AdminSelect, useAdminFeedback } from '../adminUi';
+import { AdminApi, useAdminLocation } from '../adminApi';
+import {
+  AdminCheckbox,
+  AdminModal,
+  AdminSelect,
+  EditingLocationBanner,
+  LocationBadges,
+  LocationEditSelectorModal,
+  LocationPicker,
+  getEffectiveValuesForLocation,
+  useAdminFeedback,
+} from '../adminUi';
 import './BusinessSettingsPage.css';
 
 function fmtPct(v) {
@@ -85,6 +95,7 @@ const ROUNDOFF_OPTIONS = [
 
 export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const { toast, confirm } = useAdminFeedback();
+  const { version: locVersion, writeLocationId } = useAdminLocation();
 
   const [activeTab, setActiveTab] = useState(() => {
     try {
@@ -111,12 +122,17 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
 
   // Tax group modal
   const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroupLoc, setEditingGroupLoc] = useState(null);
+  const [groupUpdateMaster, setGroupUpdateMaster] = useState(false);
+  const [groupLocTarget, setGroupLocTarget] = useState(null);
   const [groupForm, setGroupForm] = useState({
     id: null,
     name: '',
     description: '',
     status: 'Active',
+    is_default: false,
     tax_ids: [],
+    location_ids: [],
   });
   const [groupFormErr, setGroupFormErr] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
@@ -125,6 +141,9 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const [paymentMethods, setPaymentMethods] = useState([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [editingPayLoc, setEditingPayLoc] = useState(null);
+  const [payUpdateMaster, setPayUpdateMaster] = useState(false);
+  const [payLocTarget, setPayLocTarget] = useState(null);
   const [paymentForm, setPaymentForm] = useState({
     id: null,
     name: '',
@@ -133,6 +152,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     display_order: 1,
     is_enabled: true,
     permanent: false,
+    location_ids: [],
   });
   const [paymentFormErr, setPaymentFormErr] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
@@ -290,7 +310,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   useEffect(() => {
     loadAllSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId]);
+  }, [businessId, locVersion]);
 
   const handleSwitchTab = (key) => {
     setActiveTab(key);
@@ -409,21 +429,54 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   };
 
   // Tax Group CRUD
-  const openTaxGroupModal = (groupObj = null) => {
+  const openTaxGroupFormForLocation = (groupObj = null, locationObj = null) => {
     setGroupFormErr('');
+    setEditingGroupLoc(locationObj || null);
+    setGroupUpdateMaster(false);
     if (groupObj) {
+      const eff = locationObj ? getEffectiveValuesForLocation(groupObj, locationObj.id) : groupObj;
       const ids = groupObj.tax_ids || (groupObj.taxes || []).map((tx) => tx.id);
+      const isDef =
+        Boolean(eff.is_default) ||
+        (locationObj &&
+          Number(locationObj.id) === Number(writeLocationId) &&
+          activeTaxGroupId &&
+          Number(activeTaxGroupId) === Number(groupObj.id));
       setGroupForm({
         id: groupObj.id,
-        name: groupObj.name || '',
-        description: groupObj.description || '',
-        status: groupObj.status || 'Active',
+        name: eff.name || groupObj.name || '',
+        description: eff.description ?? groupObj.description ?? '',
+        status: eff.status || 'Active',
+        is_default: Boolean(isDef),
         tax_ids: ids.map((x) => Number(x)),
+        location_ids: Array.isArray(groupObj.location_ids)
+          ? groupObj.location_ids
+          : groupObj.location_id
+            ? [groupObj.location_id]
+            : writeLocationId
+              ? [writeLocationId]
+              : [],
       });
     } else {
-      setGroupForm({ id: null, name: '', description: '', status: 'Active', tax_ids: [] });
+      setGroupForm({
+        id: null,
+        name: '',
+        description: '',
+        status: 'Active',
+        is_default: false,
+        tax_ids: [],
+        location_ids: writeLocationId ? [writeLocationId] : [],
+      });
     }
     setGroupModalOpen(true);
+  };
+
+  const openTaxGroupModal = (groupObj = null) => {
+    if (!groupObj) {
+      openTaxGroupFormForLocation(null, null);
+      return;
+    }
+    setGroupLocTarget(groupObj);
   };
 
   const toggleGroupTaxId = (id) => {
@@ -445,27 +498,54 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   const handleSaveTaxGroup = async (e) => {
     e?.preventDefault();
     setGroupFormErr('');
+    const isMasterAllowed = !editingGroupLoc || groupUpdateMaster;
     const name = groupForm.name.trim();
-    if (!name) return setGroupFormErr('Tax group name is required.');
-    if (!groupForm.tax_ids.length) return setGroupFormErr('Please select at least one tax for this group.');
+    if (isMasterAllowed && !name) return setGroupFormErr('Tax group name is required.');
+    if (isMasterAllowed && !groupForm.tax_ids.length) {
+      return setGroupFormErr('Please select at least one tax for this group.');
+    }
+    if (!editingGroupLoc && (!Array.isArray(groupForm.location_ids) || groupForm.location_ids.length === 0)) {
+      return setGroupFormErr('Select at least one business location.');
+    }
 
     setSavingGroup(true);
     try {
-      const payload = {
-        business_id: businessId,
-        name,
-        description: groupForm.description.trim() || null,
-        tax_ids: groupForm.tax_ids,
-        status: groupForm.status || 'Active',
-      };
+      let payload;
+      let reqOpts;
+      if (groupForm.id && editingGroupLoc) {
+        payload = {
+          business_id: businessId,
+          edit_scope: 'location',
+          location_id: editingGroupLoc.id,
+          status: groupForm.status || 'Active',
+          is_default: Boolean(groupForm.is_default),
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = name;
+          payload.description = groupForm.description.trim() || null;
+          payload.tax_ids = groupForm.tax_ids;
+        }
+        reqOpts = { locationId: editingGroupLoc.id };
+      } else {
+        payload = {
+          business_id: businessId,
+          name,
+          description: groupForm.description.trim() || null,
+          tax_ids: groupForm.tax_ids,
+          status: groupForm.status || 'Active',
+          location_ids: groupForm.location_ids,
+        };
+      }
       const data = groupForm.id
-        ? await AdminApi.put(`/api/taxes/groups/${groupForm.id}${bizQuery}`, payload)
+        ? await AdminApi.put(`/api/taxes/groups/${groupForm.id}${bizQuery}`, payload, reqOpts)
         : await AdminApi.post(`/api/taxes/groups${bizQuery}`, payload);
       if (Array.isArray(data.tax_groups)) setTaxGroupsList(data.tax_groups);
       if (data.active_tax_group_id !== undefined) {
         setActiveTaxGroupId(data.active_tax_group_id ? Number(data.active_tax_group_id) : null);
       }
       setGroupModalOpen(false);
+      setEditingGroupLoc(null);
       toast(groupForm.id ? 'Tax group updated successfully.' : 'Tax group created successfully.', 'success');
     } catch (err) {
       setGroupFormErr(err.message || 'Failed to save tax group.');
@@ -476,10 +556,15 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
 
   const handleActivateTaxGroup = async (id) => {
     try {
-      const data = await AdminApi.put(`/api/taxes/active-group${bizQuery}`, {
-        business_id: businessId,
-        tax_group_id: id,
-      });
+      const data = await AdminApi.put(
+        `/api/taxes/active-group${bizQuery}`,
+        {
+          business_id: businessId,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+          tax_group_id: id,
+        },
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       setActiveTaxGroupId(data.active_tax_group_id ? Number(data.active_tax_group_id) : null);
       if (Array.isArray(data.tax_groups)) setTaxGroupsList(data.tax_groups);
       toast(data.message || 'Active Tax Group updated.', 'success');
@@ -510,17 +595,27 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
   };
 
   // Payment Methods CRUD
-  const openPaymentModal = (m = null) => {
+  const openPaymentFormForLocation = (m = null, locationObj = null) => {
     setPaymentFormErr('');
+    setEditingPayLoc(locationObj || null);
+    setPayUpdateMaster(false);
     if (m) {
+      const eff = locationObj ? getEffectiveValuesForLocation(m, locationObj.id) : m;
       setPaymentForm({
         id: m.id,
-        name: m.name || '',
-        code: m.code || '',
-        available_in: normalizeAvailableIn(m.available_in),
-        display_order: m.display_order || 1,
-        is_enabled: Number(m.is_enabled) === 1,
+        name: eff.name || m.name || '',
+        code: eff.code || m.code || '',
+        available_in: normalizeAvailableIn(eff.available_in),
+        display_order: eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 1,
+        is_enabled: Number(eff.is_enabled) === 1 || eff.is_enabled === true,
         permanent: isPermanentCash(m),
+        location_ids: Array.isArray(m.location_ids)
+          ? m.location_ids
+          : m.location_id
+            ? [m.location_id]
+            : writeLocationId
+              ? [writeLocationId]
+              : [],
       });
     } else {
       const maxOrder = paymentMethods.reduce((mx, x) => Math.max(mx, Number(x.display_order) || 0), 0);
@@ -532,35 +627,69 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
         display_order: maxOrder + 1,
         is_enabled: true,
         permanent: false,
+        location_ids: writeLocationId ? [writeLocationId] : [],
       });
     }
     setPaymentModalOpen(true);
   };
 
+  const openPaymentModal = (m = null) => {
+    if (!m) {
+      openPaymentFormForLocation(null, null);
+      return;
+    }
+    setPayLocTarget(m);
+  };
+
   const handleSavePayment = async (e) => {
     e?.preventDefault();
     setPaymentFormErr('');
+    const isMasterAllowed = !editingPayLoc || payUpdateMaster;
     const name = paymentForm.name.trim();
     const code = paymentForm.code.trim().toLowerCase();
-    if (!name) return setPaymentFormErr('Payment type name is required.');
-    if (!code) return setPaymentFormErr('Identifier code is required.');
+    if (isMasterAllowed && !name) return setPaymentFormErr('Payment type name is required.');
+    if (isMasterAllowed && !code) return setPaymentFormErr('Identifier code is required.');
+    if (!paymentForm.id && (!Array.isArray(paymentForm.location_ids) || paymentForm.location_ids.length === 0)) {
+      return setPaymentFormErr('Select at least one business location.');
+    }
 
     setSavingPayment(true);
     try {
-      const payload = {
-        business_id: businessId,
-        name,
-        code,
-        display_order: Number.isNaN(Number(paymentForm.display_order)) ? 1 : Number(paymentForm.display_order),
-        is_enabled: paymentForm.is_enabled,
-        available_in: paymentForm.available_in,
-      };
+      let payload;
+      let reqOpts;
+      if (paymentForm.id && editingPayLoc) {
+        payload = {
+          business_id: businessId,
+          edit_scope: 'location',
+          location_id: editingPayLoc.id,
+          display_order: Number.isNaN(Number(paymentForm.display_order)) ? 1 : Number(paymentForm.display_order),
+          is_enabled: paymentForm.is_enabled,
+          available_in: paymentForm.available_in,
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = name;
+          payload.code = code;
+        }
+        reqOpts = { locationId: editingPayLoc.id };
+      } else {
+        payload = {
+          business_id: businessId,
+          name,
+          code,
+          display_order: Number.isNaN(Number(paymentForm.display_order)) ? 1 : Number(paymentForm.display_order),
+          is_enabled: paymentForm.is_enabled,
+          available_in: paymentForm.available_in,
+          location_ids: paymentForm.location_ids,
+        };
+      }
       if (paymentForm.id) {
-        await AdminApi.put(`/api/payment-methods/${paymentForm.id}${bizQuery}`, payload);
+        await AdminApi.put(`/api/payment-methods/${paymentForm.id}${bizQuery}`, payload, reqOpts);
       } else {
         await AdminApi.post(`/api/payment-methods${bizQuery}`, payload);
       }
       setPaymentModalOpen(false);
+      setEditingPayLoc(null);
       toast(paymentForm.id ? 'Payment type updated.' : 'Payment type added.', 'success');
       loadPaymentMethods();
     } catch (err) {
@@ -570,12 +699,21 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     }
   };
 
+  const getPayLocOpts = (m) => {
+    const lid = m?.location_id || (Array.isArray(m?.location_ids) && m.location_ids[0]);
+    return lid ? { locationId: lid } : undefined;
+  };
+
   const handleTogglePayment = async (m, enable) => {
     try {
-      const data = await AdminApi.put(`/api/payment-methods/${m.id}/toggle${bizQuery}`, {
-        business_id: businessId,
-        is_enabled: enable,
-      });
+      const data = await AdminApi.put(
+        `/api/payment-methods/${m.id}/toggle${bizQuery}`,
+        {
+          business_id: businessId,
+          is_enabled: enable,
+        },
+        getPayLocOpts(m)
+      );
       toast(data.message || 'Payment status updated.', 'success');
       loadPaymentMethods();
     } catch (err) {
@@ -598,7 +736,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     });
     if (!ok) return;
     try {
-      await AdminApi.del(`/api/payment-methods/${m.id}${bizQuery}`, { business_id: businessId });
+      await AdminApi.del(`/api/payment-methods/${m.id}${bizQuery}`, getPayLocOpts(m));
       toast('Payment type deleted.', 'success');
       loadPaymentMethods();
     } catch (err) {
@@ -688,10 +826,15 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
     if (!commEnabled) {
       setSavingComm(true);
       try {
-        await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
-          business_id: businessId,
-          is_commission_enabled: false,
-        });
+        await AdminApi.put(
+          `/api/sales-commission/config${bizQuery}`,
+          {
+            business_id: businessId,
+            ...(writeLocationId ? { location_id: writeLocationId } : {}),
+            is_commission_enabled: false,
+          },
+          writeLocationId ? { locationId: writeLocationId } : undefined
+        );
         toast('Business sales commission turned OFF.', 'success');
         await fetchCommissionConfig();
       } catch (err) {
@@ -717,15 +860,20 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
 
     setSavingComm(true);
     try {
-      await AdminApi.put(`/api/sales-commission/config${bizQuery}`, {
-        business_id: businessId,
-        is_commission_enabled: true,
-        commission_type: commType,
-        minimum_order_amount: minVal,
-        fixed_commission_amount: commType === 'Fixed' ? fixedVal : 0,
-        commission_percentage: commType === 'Percentage' ? pctVal : 0,
-        status: commStatus,
-      });
+      await AdminApi.put(
+        `/api/sales-commission/config${bizQuery}`,
+        {
+          business_id: businessId,
+          ...(writeLocationId ? { location_id: writeLocationId } : {}),
+          is_commission_enabled: true,
+          commission_type: commType,
+          minimum_order_amount: minVal,
+          fixed_commission_amount: commType === 'Fixed' ? fixedVal : 0,
+          commission_percentage: commType === 'Percentage' ? pctVal : 0,
+          status: commStatus,
+        },
+        writeLocationId ? { locationId: writeLocationId } : undefined
+      );
       toast('Commission configuration saved successfully.', 'success');
       await fetchCommissionConfig();
     } catch (err) {
@@ -1108,6 +1256,11 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                             {g.description ? (
                               <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 3 }}>{g.description}</div>
                             ) : null}
+                            {(g.locations || g.location_ids) ? (
+                              <div style={{ marginTop: 4 }}>
+                                <LocationBadges item={g} maxVisible={2} />
+                              </div>
+                            ) : null}
                           </td>
                           <td>
                             <div className="bs-tax-tags">
@@ -1250,6 +1403,11 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                                 <span className="bs-permanent-badge">
                                   <FiLock size={11} /> Permanent
                                 </span>
+                              ) : null}
+                              {(m.locations || m.location_ids) ? (
+                                <div style={{ marginTop: 4 }}>
+                                  <LocationBadges item={m} maxVisible={2} />
+                                </div>
                               ) : null}
                             </td>
                             <td>
@@ -1961,15 +2119,29 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                 {/* MODAL 2: ADD / EDIT TAX GROUP */}
                 <AdminModal
                   open={groupModalOpen}
-                  onClose={() => setGroupModalOpen(false)}
-                  title={groupForm.id ? 'Edit Tax Group' : 'Create Tax Group'}
+                  onClose={() => {
+                    setGroupModalOpen(false);
+                    setEditingGroupLoc(null);
+                  }}
+                  title={
+                    groupForm.id
+                      ? `Edit Tax Group${editingGroupLoc ? ` — ${editingGroupLoc.name}` : ''}`
+                      : 'Create Tax Group'
+                  }
                   subtitle="Combine multiple individual taxes into one reusable rule."
                   icon={<FiLayers />}
                   iconColor="green"
                   size="md"
                   footer={
                     <>
-                      <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setGroupModalOpen(false)}>
+                      <button
+                        type="button"
+                        className="adm-btn adm-btn-secondary"
+                        onClick={() => {
+                          setGroupModalOpen(false);
+                          setEditingGroupLoc(null);
+                        }}
+                      >
                         <FiX />
                         <span>Cancel</span>
                       </button>
@@ -1982,6 +2154,33 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                 >
                   <form onSubmit={handleSaveTaxGroup}>
                     {groupFormErr ? <div className="adm-alert-error">{groupFormErr}</div> : null}
+
+                    <EditingLocationBanner location={editingGroupLoc} />
+
+                    {editingGroupLoc ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
+                        <AdminCheckbox
+                          checked={groupForm.is_default}
+                          onChange={(val) => setGroupForm((p) => ({ ...p, is_default: val }))}
+                          label="Default Tax Group for this Location"
+                        />
+                        <AdminCheckbox
+                          checked={groupUpdateMaster}
+                          onChange={setGroupUpdateMaster}
+                          label="Update master group name, description & combined taxes across all locations"
+                        />
+                      </div>
+                    ) : (
+                      <div className="adm-modal-section">
+                        <LocationPicker
+                          mode="multi"
+                          includeInactive={Boolean(groupForm.id)}
+                          selectedIds={groupForm.location_ids}
+                          onChange={(ids) => setGroupForm((p) => ({ ...p, location_ids: ids }))}
+                          label="Apply Tax Group in Locations *"
+                        />
+                      </div>
+                    )}
 
                     <div className="adm-modal-section">
                       <div className="adm-modal-section-title">
@@ -1997,6 +2196,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                           className="adm-input"
                           type="text"
                           placeholder="e.g. Food GST 5%, Beverage Tax 18%"
+                          disabled={Boolean(editingGroupLoc) && !groupUpdateMaster}
                           value={groupForm.name}
                           onChange={(e) => setGroupForm((p) => ({ ...p, name: e.target.value }))}
                           required
@@ -2013,6 +2213,7 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                               className="adm-input"
                               type="text"
                               placeholder="Optional notes about where this group applies"
+                              disabled={Boolean(editingGroupLoc) && !groupUpdateMaster}
                               value={groupForm.description}
                               onChange={(e) => setGroupForm((p) => ({ ...p, description: e.target.value }))}
                             />
@@ -2042,7 +2243,14 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                             </div>
                             <span className="adm-badge adm-badge-green">Total: {fmtPct(groupTotalPct)}%</span>
                           </div>
-                          <div className="bs-tg-list">
+                          <div
+                            className="bs-tg-list"
+                            style={
+                              editingGroupLoc && !groupUpdateMaster
+                                ? { opacity: 0.55, pointerEvents: 'none' }
+                                : undefined
+                            }
+                          >
                             {!taxesList.length ? (
                               <div style={{ color: '#6b7280', fontSize: 12.5, padding: 8 }}>
                                 No taxes available yet. Please create Individual Taxes first.
@@ -2086,15 +2294,29 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                     {/* MODAL 3: ADD / EDIT PAYMENT METHOD */}
                     <AdminModal
                       open={paymentModalOpen}
-                      onClose={() => setPaymentModalOpen(false)}
-                      title={paymentForm.id ? 'Edit Payment Type' : 'Add Payment Type'}
+                      onClose={() => {
+                        setPaymentModalOpen(false);
+                        setEditingPayLoc(null);
+                      }}
+                      title={
+                        paymentForm.id
+                          ? `Edit Payment Type${editingPayLoc ? ` — ${editingPayLoc.name}` : ''}`
+                          : 'Add Payment Type'
+                      }
                       subtitle="Configure tender name, system code, and POS / Smart Ordering availability."
                       icon={<FiCreditCard />}
                       iconColor="green"
                       size="md"
                       footer={
                         <>
-                          <button type="button" className="adm-btn adm-btn-secondary" onClick={() => setPaymentModalOpen(false)}>
+                          <button
+                            type="button"
+                            className="adm-btn adm-btn-secondary"
+                            onClick={() => {
+                              setPaymentModalOpen(false);
+                              setEditingPayLoc(null);
+                            }}
+                          >
                             <FiX />
                             <span>Cancel</span>
                           </button>
@@ -2108,6 +2330,28 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                       <form onSubmit={handleSavePayment}>
                         {paymentFormErr ? <div className="adm-alert-error">{paymentFormErr}</div> : null}
 
+                        <EditingLocationBanner location={editingPayLoc} />
+
+                        {editingPayLoc && !paymentForm.permanent ? (
+                          <div style={{ marginBottom: 14 }}>
+                            <AdminCheckbox
+                              checked={payUpdateMaster}
+                              onChange={setPayUpdateMaster}
+                              label="Update master payment name & code across all locations"
+                            />
+                          </div>
+                        ) : !editingPayLoc ? (
+                          <div className="adm-modal-section">
+                            <LocationPicker
+                              mode="multi"
+                              includeInactive={false}
+                              selectedIds={paymentForm.location_ids}
+                              onChange={(ids) => setPaymentForm((p) => ({ ...p, location_ids: ids }))}
+                              label="Enabled in Locations *"
+                            />
+                          </div>
+                        ) : null}
+
                         <div className="adm-field">
                           <label className="adm-label" htmlFor="adm-pay-name">
                             <FiCreditCard /> Payment Type Name *
@@ -2118,9 +2362,13 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                             type="text"
                             placeholder="e.g. Google Pay / PhonePe UPI"
                             value={paymentForm.name}
-                            readOnly={paymentForm.permanent}
+                            readOnly={paymentForm.permanent || (Boolean(editingPayLoc) && !payUpdateMaster)}
                             onChange={(e) => setPaymentForm((p) => ({ ...p, name: e.target.value }))}
-                            style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
+                            style={
+                              paymentForm.permanent || (Boolean(editingPayLoc) && !payUpdateMaster)
+                                ? { background: '#f8fafc', color: '#64748b' }
+                                : undefined
+                            }
                             required
                           />
                           {paymentForm.permanent ? (
@@ -2140,9 +2388,13 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                             type="text"
                             placeholder="e.g. upi_custom"
                             value={paymentForm.code}
-                            readOnly={paymentForm.permanent}
+                            readOnly={paymentForm.permanent || (Boolean(editingPayLoc) && !payUpdateMaster)}
                             onChange={(e) => setPaymentForm((p) => ({ ...p, code: e.target.value }))}
-                            style={paymentForm.permanent ? { background: '#f8fafc', color: '#64748b' } : undefined}
+                            style={
+                              paymentForm.permanent || (Boolean(editingPayLoc) && !payUpdateMaster)
+                                ? { background: '#f8fafc', color: '#64748b' }
+                                : undefined
+                            }
                             required
                           />
                           <span className="adm-hint">Unique alphanumeric code (lowercase, no spaces).</span>
@@ -2194,6 +2446,91 @@ export default function BusinessSettingsPage({ businessId, onNavigate }) {
                         />
                       </form>
                     </AdminModal>
+
+                    <LocationEditSelectorModal
+                      open={Boolean(groupLocTarget)}
+                      entityTitle={groupLocTarget ? `Edit Tax Group — ${groupLocTarget.name || ''}` : ''}
+                      record={groupLocTarget}
+                      fields={[
+                        { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+                        { name: 'is_default', label: 'Default Tax Group for this Location', type: 'checkbox', valueType: 'int', defaultValue: 0 },
+                      ]}
+                      getBaseValues={(rec, srcLocId) => {
+                        const eff = getEffectiveValuesForLocation(rec, srcLocId);
+                        return {
+                          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+                          is_default: eff.is_default ? 1 : 0,
+                        };
+                      }}
+                      getLocationSummary={(_loc, ov) => {
+                        const eff = ov || groupLocTarget || {};
+                        return `${eff.status || 'Active'}${eff.is_default ? ' · Default' : ''}`;
+                      }}
+                      onSelectLocation={(loc) => {
+                        const g = groupLocTarget;
+                        setGroupLocTarget(null);
+                        openTaxGroupFormForLocation(g, loc);
+                      }}
+                      onAssignLocations={async (assignments, sourceLocId) => {
+                        const g = groupLocTarget;
+                        const data = await AdminApi.put(`/api/taxes/groups/${g.id}${bizQuery}`, {
+                          business_id: businessId,
+                          edit_scope: 'assign_locations',
+                          source_location_id: sourceLocId,
+                          new_location_assignments: assignments,
+                        });
+                        if (Array.isArray(data.tax_groups)) setTaxGroupsList(data.tax_groups);
+                        if (data.active_tax_group_id !== undefined) {
+                          setActiveTaxGroupId(data.active_tax_group_id ? Number(data.active_tax_group_id) : null);
+                        }
+                        toast('Tax group assigned to selected location(s).', 'success');
+                        setGroupLocTarget(null);
+                      }}
+                      onClose={() => setGroupLocTarget(null)}
+                    />
+
+                    <LocationEditSelectorModal
+                      open={Boolean(payLocTarget)}
+                      entityTitle={payLocTarget ? `Edit Payment Type — ${payLocTarget.name || ''}` : ''}
+                      record={payLocTarget}
+                      fields={[
+                        { name: 'is_enabled', label: 'Enabled at Location', type: 'checkbox', valueType: 'int', defaultValue: 1 },
+                        { name: 'display_order', label: 'Display Order', type: 'number', min: 0, step: 1, defaultValue: 1 },
+                        { name: 'available_in', label: 'Available In', type: 'select', options: ['POS', 'Smart Ordering', 'Both'], defaultValue: 'Both' },
+                      ]}
+                      getBaseValues={(rec, srcLocId) => {
+                        const eff = getEffectiveValuesForLocation(rec, srcLocId);
+                        return {
+                          is_enabled: Number(eff.is_enabled) === 1 || eff.is_enabled === true ? 1 : 0,
+                          display_order:
+                            eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 1,
+                          available_in: eff.available_in || 'Both',
+                        };
+                      }}
+                      getLocationSummary={(_loc, ov) => {
+                        const eff = ov || payLocTarget || {};
+                        const en = Number(eff.is_enabled) === 1 || eff.is_enabled === true;
+                        return `${en ? 'Enabled' : 'Disabled'} · ${eff.available_in || 'Both'} · Order: ${eff.display_order ?? 0}`;
+                      }}
+                      onSelectLocation={(loc) => {
+                        const m = payLocTarget;
+                        setPayLocTarget(null);
+                        openPaymentFormForLocation(m, loc);
+                      }}
+                      onAssignLocations={async (assignments, sourceLocId) => {
+                        const m = payLocTarget;
+                        await AdminApi.put(`/api/payment-methods/${m.id}${bizQuery}`, {
+                          business_id: businessId,
+                          edit_scope: 'assign_locations',
+                          source_location_id: sourceLocId,
+                          new_location_assignments: assignments,
+                        });
+                        toast('Payment type assigned to selected location(s).', 'success');
+                        setPayLocTarget(null);
+                        loadPaymentMethods();
+                      }}
+                      onClose={() => setPayLocTarget(null)}
+                    />
                   </div>
                   );
 }
