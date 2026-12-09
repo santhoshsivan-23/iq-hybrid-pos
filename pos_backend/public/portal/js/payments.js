@@ -173,7 +173,17 @@
     }
   }
 
+  var editingLocation = null;
+  var fieldUpdateMaster = document.getElementById('field-update-master');
+
+  function syncPaymentLockState(method) {
+    var lockedByCash = method ? isPermanentCash(method) : false;
+    var lockedByLoc = Boolean(editingLocation && !(fieldUpdateMaster && fieldUpdateMaster.checked));
+    setIdentityLock(lockedByCash || lockedByLoc);
+  }
+
   function openAddModal() {
+    editingLocation = null;
     modalTitle.textContent = 'Add Payment Type';
     fieldId.value      = '';
     fieldName.value    = '';
@@ -183,6 +193,11 @@
     setSelectedAvailableIn('Both');
     setIdentityLock(false);
     clearError();
+    Portal.renderEditingLocationBanner('payment-edit-loc-banner', null);
+    var mWrap = document.getElementById('payment-update-master-wrap');
+    if (mWrap) mWrap.style.display = 'none';
+    var lp = document.getElementById('payment-location-picker');
+    if (lp) lp.style.display = '';
     paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
       mode: 'multi',
       includeInactive: false,
@@ -191,29 +206,82 @@
     Portal.openModal('payment-modal');
   }
 
+  function openPaymentFormForLocation(method, loc) {
+    editingLocation = loc || null;
+    var eff = loc ? Portal.getEffectiveValuesForLocation(method, loc.id) : method;
+
+    modalTitle.textContent = 'Edit Payment Type' + (loc ? (' — ' + loc.name) : '');
+    fieldId.value      = method.id;
+    fieldName.value    = eff.name;
+    fieldCode.value    = eff.code;
+    fieldOrder.value   = eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 0;
+    fieldEnabled.checked = Number(eff.is_enabled) === 1 || eff.is_enabled === true;
+    setSelectedAvailableIn(eff.available_in || 'Both');
+    clearError();
+    Portal.renderEditingLocationBanner('payment-edit-loc-banner', editingLocation);
+
+    var mWrap = document.getElementById('payment-update-master-wrap');
+    if (mWrap) mWrap.style.display = isPermanentCash(method) ? 'none' : '';
+    if (fieldUpdateMaster) {
+      fieldUpdateMaster.checked = false;
+      fieldUpdateMaster.onchange = function () { syncPaymentLockState(method); };
+    }
+    syncPaymentLockState(method);
+
+    var lp = document.getElementById('payment-location-picker');
+    paymentLocPicker = null;
+    if (lp) {
+      lp.innerHTML = '';
+      lp.style.display = 'none';
+    }
+    Portal.openModal('payment-modal');
+  }
+
   function openEditModal(id) {
     var method = paymentMethods.filter(function (m) { return m.id === id; })[0];
     if (!method) return;
 
-    modalTitle.textContent = 'Edit Payment Type';
-    fieldId.value      = method.id;
-    fieldName.value    = method.name;
-    fieldCode.value    = method.code;
-    fieldOrder.value   = method.display_order;
-    fieldEnabled.checked = Number(method.is_enabled) === 1;
-    setSelectedAvailableIn(method.available_in);
-    setIdentityLock(isPermanentCash(method));
-    clearError();
-    paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
-      mode: 'multi',
-      includeInactive: true,
-      selectedIds: method.location_ids || (method.location_id ? [method.location_id] : []),
-      label: 'Enabled in Locations',
+    var PAYMENT_FIELDS = [
+      { name: 'is_enabled', label: 'Enabled at Location', type: 'checkbox', valueType: 'int', defaultValue: 1 },
+      { name: 'display_order', label: 'Display Order', type: 'number', min: 0, step: 1, defaultValue: 1 },
+      { name: 'available_in', label: 'Available In', type: 'select', options: ['POS', 'Smart Ordering', 'Both'], defaultValue: 'Both' },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Payment Type — ' + (method.name || ''),
+      record: method,
+      fields: PAYMENT_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          is_enabled: Number(eff.is_enabled) === 1 || eff.is_enabled === true ? 1 : 0,
+          display_order: eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 1,
+          available_in: eff.available_in || 'Both',
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || method;
+        var enabled = Number(eff.is_enabled) === 1 || eff.is_enabled === true;
+        return (enabled ? 'Enabled' : 'Disabled') + ' • ' + (eff.available_in || 'Both') + ' • Order: ' + (eff.display_order ?? 0);
+      },
+      onSelectLocation: function (loc) {
+        openPaymentFormForLocation(method, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put(API_BASE + '/' + method.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Payment type assigned to selected location(s).');
+          loadPaymentMethods();
+        });
+      },
     });
-    Portal.openModal('payment-modal');
   }
 
   function closeModal() {
+    editingLocation = null;
     Portal.closeModal('payment-modal');
   }
 
@@ -226,27 +294,46 @@
     var isEnabled    = fieldEnabled.checked;
     var availableIn  = getSelectedAvailableIn();
     var id           = fieldId.value;
+    var isMasterAllowed = !editingLocation || (fieldUpdateMaster && fieldUpdateMaster.checked);
 
-    if (!name) { showError('Payment type name is required.'); return; }
-    if (!code) { showError('System code is required.'); return; }
-    var locErr = paymentLocPicker ? paymentLocPicker.validate() : null;
+    if (isMasterAllowed && !name) { showError('Payment type name is required.'); return; }
+    if (isMasterAllowed && !code) { showError('System code is required.'); return; }
+    var locErr = (!id && paymentLocPicker) ? paymentLocPicker.validate() : null;
     if (locErr) { showError(locErr); return; }
 
     btnSave.disabled    = true;
     btnSave.textContent = 'Saving…';
     clearError();
 
-    var url     = id ? (API_BASE + '/' + id) : API_BASE;
-    var payload = {
-      name: name,
-      code: code,
-      display_order: displayOrder,
-      is_enabled: isEnabled,
-      available_in: availableIn,
-      location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
-    };
+    var url = id ? (API_BASE + '/' + id) : API_BASE;
+    var payload;
+    var reqOpts;
+    if (id && editingLocation) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingLocation.id,
+        display_order: displayOrder,
+        is_enabled: isEnabled,
+        available_in: availableIn,
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.name = name;
+        payload.code = code;
+      }
+      reqOpts = { locationId: editingLocation.id };
+    } else {
+      payload = {
+        name: name,
+        code: code,
+        display_order: displayOrder,
+        is_enabled: isEnabled,
+        available_in: availableIn,
+        location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
+      };
+    }
 
-    (id ? Api.put(url, payload) : Api.post(url, payload))
+    (id ? Api.put(url, payload, reqOpts) : Api.post(url, payload))
       .then(function () {
         closeModal();
         toast(id ? 'Payment type updated.' : 'Payment type added.');

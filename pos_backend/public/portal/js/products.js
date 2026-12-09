@@ -638,11 +638,31 @@
 
   var draft = Form.emptyProduct('normal');
   var editingId = null;
+  var editingProductLoc = null;
+  var initialMasterJson = '';
 
   var modalAlert = document.getElementById('modal-alert');
   var fieldsHost = document.getElementById('product-fields');
   var extrasHost = document.getElementById('type-extras');
   var typePicker = document.getElementById('type-picker');
+
+  function masterFieldsSnapshot(payload) {
+    payload = payload || {};
+    var comboIds = Array.isArray(payload.combo_item_ids)
+      ? payload.combo_item_ids.map(Number).filter(function (n) { return !isNaN(n); }).sort(function (a, b) { return a - b; })
+      : [];
+    return JSON.stringify({
+      name: payload.name || '',
+      subtitle: payload.subtitle || null,
+      category_id: payload.category_id || null,
+      sku: payload.sku || null,
+      brand: payload.brand || null,
+      label_printer_enabled: payload.label_printer_enabled ? 1 : 0,
+      image_url: payload.image_url || null,
+      product_type: payload.product_type === 'combo' ? 'combo' : 'normal',
+      combo_item_ids: comboIds,
+    });
+  }
 
   function showModalAlert(message) {
     modalAlert.innerHTML = message;
@@ -654,7 +674,54 @@
   }
 
   var productLocPicker = null;
+  var addingProductLocIds = null;
   var bulkLocPicker = null;
+
+  function renderAddLocationsBanner() {
+    var bannerHost = document.getElementById('prod-edit-loc-banner');
+    if (!bannerHost) return;
+    if (!Array.isArray(addingProductLocIds) || addingProductLocIds.length === 0) {
+      bannerHost.innerHTML = '';
+      bannerHost.style.display = 'none';
+      return;
+    }
+    var allLocs = Portal.Location ? Portal.Location.list() : [];
+    var activeLocs = allLocs.filter(function (l) { return l.status === 'Active'; });
+    var isAll = activeLocs.length > 0 && activeLocs.every(function (l) {
+      return addingProductLocIds.indexOf(Number(l.id)) !== -1;
+    });
+    var names = addingProductLocIds.map(function (id) {
+      var match = Portal.Location ? Portal.Location.getById(id) : null;
+      return match ? match.name : ('Location #' + id);
+    }).join(', ');
+    var headline = isAll && activeLocs.length > 1
+      ? ('All Locations (' + addingProductLocIds.length + ')')
+      : names;
+    bannerHost.innerHTML =
+      '<div class="loc-add-summary-banner">' +
+        '<div><strong>Selected Location' + (addingProductLocIds.length > 1 ? 's' : '') + ':</strong> ' +
+          escapeHtml(headline) +
+          (isAll && activeLocs.length > 1 ? '<div style="font-size:11.5px;color:#15803d;margin-top:2px;">' + escapeHtml(names) + '</div>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="prod-change-add-locs">Change</button>' +
+      '</div>';
+    bannerHost.style.display = '';
+    var chBtn = document.getElementById('prod-change-add-locs');
+    if (chBtn) {
+      chBtn.addEventListener('click', function () {
+        Portal.LocationAddSelector.open({
+          title: 'Select Location(s) for New Product',
+          subtitle: 'Choose All Locations or select specific location(s).',
+          initialSelectedIds: addingProductLocIds.slice(),
+        }).then(function (sel) {
+          if (sel && Array.isArray(sel.locationIds) && sel.locationIds.length > 0) {
+            addingProductLocIds = sel.locationIds.slice();
+            renderAddLocationsBanner();
+          }
+        });
+      });
+    }
+  }
 
   function redrawModal() {
     typePicker.innerHTML = typePickerHtml(draft.product_type);
@@ -662,11 +729,18 @@
     renderTypeExtras(extrasHost, draft);
   }
 
-  function openProductModal(product) {
+  function openProductFormForLocation(product, locationObj, preselectedAddLocIds) {
     editingId = product ? product.id : null;
-    draft = product ? Form.fromApi(product) : Form.emptyProduct('normal');
+    editingProductLoc = locationObj || null;
+    addingProductLocIds = (!product && !locationObj && Array.isArray(preselectedAddLocIds) && preselectedAddLocIds.length > 0)
+      ? preselectedAddLocIds.slice()
+      : null;
+    var eff = (product && locationObj)
+      ? Portal.getEffectiveValuesForLocation(product, locationObj.id)
+      : product;
 
-    // Initialise _combo_items from the combo_items array (edit path)
+    draft = eff ? Form.fromApi(eff) : Form.emptyProduct('normal');
+
     if (product && product.combo_items) {
       draft._combo_items = product.combo_items.map(function (ci) {
         return { id: ci.id, name: ci.name, price: ci.price, category_name: ci.category_name || '' };
@@ -677,25 +751,216 @@
     }
 
     document.getElementById('modal-title').textContent =
-      product ? 'Edit Product' : 'Add Product';
+      eff ? ('Edit Product' + (locationObj ? (' — ' + locationObj.name) : '')) : 'Add Product';
     document.getElementById('modal-save').textContent =
-      product ? 'Save Changes' : 'Save Product';
+      eff ? 'Save Changes' : 'Save Product';
 
     comboSearchResults = [];
     clearModalAlert();
+    if (addingProductLocIds) {
+      renderAddLocationsBanner();
+    } else {
+      Portal.renderEditingLocationBanner('prod-edit-loc-banner', editingProductLoc);
+    }
+    initialMasterJson = (product && editingProductLoc) ? masterFieldsSnapshot(Form.toPayload(draft)) : '';
+
     redrawModal();
-    productLocPicker = Portal.LocationPicker.mount('product-location-picker', {
-      mode: 'multi',
-      includeInactive: Boolean(product),
-      selectedIds: product ? (product.location_ids || (product.location_id ? [product.location_id] : [])) : undefined,
-      label: 'Visible in Locations *',
-    });
+
+    var locHost = document.getElementById('product-location-picker');
+    if (editingProductLoc || addingProductLocIds) {
+      productLocPicker = null;
+      if (locHost) { locHost.innerHTML = ''; locHost.style.display = 'none'; }
+    } else {
+      if (locHost) locHost.style.display = '';
+      productLocPicker = Portal.LocationPicker.mount('product-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(product),
+        selectedIds: product ? (product.location_ids || (product.location_id ? [product.location_id] : [])) : undefined,
+        label: 'Visible in Locations *',
+      });
+    }
     Portal.openModal('product-modal');
+  }
+
+  function buildProductLocationCardHtml(locObj, vals) {
+    var tracked = vals.track_stock === true || vals.track_stock === 1 || vals.track_stock === 'true' || vals.track_stock === '1';
+    var stockStatus = vals.stock_status === 'OutOfStock' ? 'OutOfStock' : 'InStock';
+    var statusVal = vals.status === 'Inactive' ? 'Inactive' : 'Active';
+    var selectedDays = Form.normalizeDaysList(vals.serving_days);
+    var daysHtml = Form.WEEKDAYS.map(function (d) {
+      var chk = selectedDays.indexOf(d) >= 0 ? ' checked' : '';
+      return (
+        '<label class="weekday-chip' + (chk ? ' checked' : '') + '">' +
+          '<input type="checkbox" class="prod-card-day-cb" value="' + d + '"' + chk + ' />' +
+          '<span>' + d + '</span>' +
+        '</label>'
+      );
+    }).join('');
+
+    return (
+      '<div class="field">' +
+        '<label>Price *</label>' +
+        '<input type="number" data-prod-field="price" step="0.01" min="0" value="' + escapeHtml(vals.price != null ? vals.price : 0) + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Status</label>' +
+        '<select data-prod-field="status">' +
+          '<option value="Active"' + (statusVal === 'Active' ? ' selected' : '') + '>Active</option>' +
+          '<option value="Inactive"' + (statusVal === 'Inactive' ? ' selected' : '') + '>Inactive</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="field">' +
+        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px;">' +
+          '<input type="checkbox" data-prod-field="track_stock"' + (tracked ? ' checked' : '') + ' style="width:16px;height:16px;accent-color:#2563eb;" />' +
+          '<span>Track Stock Quantity</span>' +
+        '</label>' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Stock Quantity</label>' +
+        '<input type="number" data-prod-field="stock" min="0" step="1" placeholder="' + (tracked ? '0' : 'Unlimited') + '"' +
+          (!tracked ? ' disabled' : '') + ' value="' + escapeHtml(tracked && vals.stock != null ? vals.stock : '') + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Availability Status</label>' +
+        '<select data-prod-field="stock_status">' +
+          '<option value="InStock"' + (stockStatus === 'InStock' ? ' selected' : '') + '>In Stock</option>' +
+          '<option value="OutOfStock"' + (stockStatus === 'OutOfStock' ? ' selected' : '') + '>Out of Stock</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Serving Sequence</label>' +
+        '<input type="number" data-prod-field="serving_sequence" min="0" step="1" placeholder="Optional" value="' +
+          escapeHtml(vals.serving_sequence != null ? vals.serving_sequence : '') + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Serving Start Date</label>' +
+        '<input type="date" data-prod-field="serving_start_date" value="' + escapeHtml((vals.serving_start_date || '').slice(0, 10)) + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Serving End Date</label>' +
+        '<input type="date" data-prod-field="serving_end_date" value="' + escapeHtml((vals.serving_end_date || '').slice(0, 10)) + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Serving Start Time</label>' +
+        '<input type="time" data-prod-field="serving_start_time" value="' + escapeHtml(String(vals.serving_start_time || '').slice(0, 5)) + '" />' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Serving End Time</label>' +
+        '<input type="time" data-prod-field="serving_end_time" value="' + escapeHtml(String(vals.serving_end_time || '').slice(0, 5)) + '" />' +
+      '</div>' +
+      '<div class="field full-span">' +
+        '<label>Serving Days (Optional)</label>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;">' + daysHtml + '</div>' +
+      '</div>'
+    );
+  }
+
+  function openProductModal(product) {
+    if (!product) {
+      Portal.LocationAddSelector.open({
+        title: 'Add Product — Select Location(s)',
+        subtitle: 'Select All Locations to assign the new product to every branch, or choose specific location(s).',
+      }).then(function (selection) {
+        if (!selection || !Array.isArray(selection.locationIds) || selection.locationIds.length === 0) {
+          return;
+        }
+        openProductFormForLocation(null, null, selection.locationIds);
+      });
+      return;
+    }
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Product — ' + (product.name || ''),
+      record: product,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return Form.fromApi(eff);
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || product;
+        var priceTxt = '₹' + Number(eff.price || 0).toFixed(2);
+        var stockTxt = eff.track_stock ? ('Stock: ' + (eff.stock ?? 0)) : 'Unlimited';
+        var availTxt = eff.stock_status === 'OutOfStock' ? 'Out of Stock' : 'In Stock';
+        return priceTxt + ' • ' + stockTxt + ' • ' + availTxt + ' • ' + (eff.status || 'Active');
+      },
+      renderLocationFields: buildProductLocationCardHtml,
+      afterRenderCards: function (cardEl) {
+        var trackCb = cardEl.querySelector('[data-prod-field="track_stock"]');
+        var stockInp = cardEl.querySelector('[data-prod-field="stock"]');
+        if (trackCb && stockInp) {
+          trackCb.addEventListener('change', function () {
+            stockInp.disabled = !trackCb.checked;
+            stockInp.placeholder = trackCb.checked ? '0' : 'Unlimited';
+            if (!trackCb.checked) stockInp.value = '';
+          });
+        }
+        var dayCbs = cardEl.querySelectorAll('.prod-card-day-cb');
+        for (var i = 0; i < dayCbs.length; i++) {
+          dayCbs[i].addEventListener('change', function (e) {
+            var chip = e.target.closest('.weekday-chip');
+            if (chip) chip.classList.toggle('checked', e.target.checked);
+          });
+        }
+      },
+      readLocationFields: function (cardEl) {
+        var readVal = function (key) {
+          var el = cardEl.querySelector('[data-prod-field="' + key + '"]');
+          return el ? el.value : '';
+        };
+        var trackCb = cardEl.querySelector('[data-prod-field="track_stock"]');
+        var tracked = Boolean(trackCb && trackCb.checked);
+        var seqRaw = String(readVal('serving_sequence') || '').trim();
+        var days = [];
+        var dayCbs = cardEl.querySelectorAll('.prod-card-day-cb:checked');
+        for (var i = 0; i < dayCbs.length; i++) days.push(dayCbs[i].value);
+        return {
+          price: Number(readVal('price')),
+          track_stock: tracked,
+          stock: tracked ? (parseInt(readVal('stock'), 10) || 0) : 0,
+          stock_status: readVal('stock_status') === 'OutOfStock' ? 'OutOfStock' : 'InStock',
+          status: readVal('status') === 'Inactive' ? 'Inactive' : 'Active',
+          serving_start_date: String(readVal('serving_start_date') || '').trim() || null,
+          serving_end_date: String(readVal('serving_end_date') || '').trim() || null,
+          serving_start_time: String(readVal('serving_start_time') || '').trim() || null,
+          serving_end_time: String(readVal('serving_end_time') || '').trim() || null,
+          serving_days: days.length > 0 ? days.join(',') : null,
+          serving_sequence: seqRaw === '' ? null : parseInt(seqRaw, 10),
+        };
+      },
+      validateCustomValues: function (vals, loc) {
+        if (!isFinite(vals.price) || vals.price < 0) return loc.name + ': Valid non-negative price is required.';
+        if (vals.track_stock && (!Number.isInteger(Number(vals.stock)) || Number(vals.stock) < 0)) {
+          return loc.name + ': Stock quantity must be 0 or greater.';
+        }
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        Api.get('/api/products/' + product.id, { locationId: loc.id })
+          .then(function (res) {
+            openProductFormForLocation((res && res.product) ? res.product : product, loc);
+          })
+          .catch(function () {
+            openProductFormForLocation(product, loc);
+          });
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/products/' + product.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Product assigned to selected location(s).');
+          return load();
+        });
+      },
+    });
   }
 
   function closeProductModal() {
     Portal.closeModal('product-modal');
     editingId = null;
+    editingProductLoc = null;
+    addingProductLocIds = null;
   }
 
   typePicker.addEventListener('click', function (event) {
@@ -809,10 +1074,12 @@
       return;
     }
 
-    var locErr = productLocPicker ? productLocPicker.validate() : null;
-    if (locErr) {
-      showModalAlert(escapeHtml(locErr));
-      return;
+    if (!editingProductLoc && (!addingProductLocIds || addingProductLocIds.length === 0)) {
+      var locErr = productLocPicker ? productLocPicker.validate() : 'Please select at least one location.';
+      if (locErr) {
+        showModalAlert(escapeHtml(locErr));
+        return;
+      }
     }
 
     var saveBtn = document.getElementById('modal-save');
@@ -820,11 +1087,39 @@
     saveBtn.textContent = 'Saving…';
 
     var body = Form.toPayload(draft);
-    if (productLocPicker) {
+    var reqOpts;
+    if (editingId && editingProductLoc) {
+      var fullPayload = Form.toPayload(draft);
+      if (masterFieldsSnapshot(fullPayload) !== initialMasterJson) {
+        fullPayload.edit_scope = 'location';
+        fullPayload.location_id = editingProductLoc.id;
+        fullPayload.update_master = true;
+        body = fullPayload;
+      } else {
+        body = {
+          edit_scope: 'location',
+          location_id: editingProductLoc.id,
+          price: fullPayload.price,
+          stock: fullPayload.stock,
+          track_stock: fullPayload.track_stock,
+          stock_status: fullPayload.stock_status,
+          status: fullPayload.status,
+          serving_start_date: fullPayload.serving_start_date,
+          serving_end_date: fullPayload.serving_end_date,
+          serving_start_time: fullPayload.serving_start_time,
+          serving_end_time: fullPayload.serving_end_time,
+          serving_days: fullPayload.serving_days,
+          serving_sequence: fullPayload.serving_sequence,
+        };
+      }
+      reqOpts = { locationId: editingProductLoc.id };
+    } else if (addingProductLocIds && addingProductLocIds.length > 0) {
+      body.location_ids = addingProductLocIds.slice();
+    } else if (productLocPicker) {
       body.location_ids = productLocPicker.getSelectedIds();
     }
     var request = editingId
-      ? Api.put('/api/products/' + editingId, body)
+      ? Api.put('/api/products/' + editingId, body, reqOpts)
       : Api.post('/api/products', body);
 
     request

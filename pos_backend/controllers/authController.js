@@ -482,6 +482,18 @@ async function loginExistingUser(res, user, password) {
   } catch (_) {}
 
   const locCtx = await resolveUserLocationContext(user);
+  if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
+    const [ulCount] = await db.execute(
+      'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
+      [user.id]
+    );
+    if (ulCount[0] && Number(ulCount[0].cnt) > 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'This account is inactive or unassigned at active locations. Please contact your administrator.',
+      });
+    }
+  }
 
   return res.status(200).json({
     success: true,
@@ -599,6 +611,18 @@ async function login(req, res) {
     if (!license.valid) return expiredResponse(res, user, license);
 
     const locCtx = await resolveUserLocationContext(user);
+  if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
+    const [ulCount] = await db.execute(
+      'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
+      [user.id]
+    );
+    if (ulCount[0] && Number(ulCount[0].cnt) > 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'This account is inactive or unassigned at active locations. Please contact your administrator.',
+      });
+    }
+  }
 
     return res.status(200).json({
       success: true,
@@ -892,6 +916,18 @@ async function validateSession(req, res) {
     } catch (_) {}
 
     const locCtx = await resolveUserLocationContext(user);
+  if (user.role === 'Staff' && locCtx.allowed_locations.length === 0) {
+    const [ulCount] = await db.execute(
+      'SELECT COUNT(*) AS cnt FROM user_locations WHERE user_id = ?',
+      [user.id]
+    );
+    if (ulCount[0] && Number(ulCount[0].cnt) > 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'This account is inactive or unassigned at active locations. Please contact your administrator.',
+      });
+    }
+  }
 
     return res.status(200).json({
       success: true,

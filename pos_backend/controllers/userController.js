@@ -16,14 +16,43 @@ const db = require('../config/db');
 const { isValidEmail, passwordPolicyError } = require('../utils/validators');
 const {
   resolveWriteLocationIds,
+  validateLocationIdsForBusiness,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getEntityLocationIds,
+  parseLocationIds,
 } = require('../utils/locationValidator');
 
 const STATUSES = ['Active', 'Inactive'];
 const COMMISSION_MODES = ['none', 'user', 'business', 'both'];
+const USER_OVERRIDE_COLS = [
+  'status',
+  'commission_mode',
+  'sales_commission_percentage',
+  'commission_group_ids_json',
+];
+
+function parseJsonIdArray(raw) {
+  if (raw === null || raw === undefined) return null;
+  let arr = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      arr = JSON.parse(trimmed);
+    } catch (_) {
+      return null;
+    }
+  }
+  if (!Array.isArray(arr)) return null;
+  return Array.from(new Set(arr.map((v) => parseInt(v, 10)).filter((n) => Number.isFinite(n) && n > 0)));
+}
 
 // Never selected with `SELECT *` — the password hash must not leave the server.
 const PUBLIC_COLUMNS = `id, business_id, username, email, role, status,
@@ -119,9 +148,10 @@ async function verifyOwnedCommissionGroups(conn, businessId, groupIds) {
   return { ok: true };
 }
 
-async function hydrateUsersCommissionGroups(usersList, businessId) {
+async function hydrateUsersCommissionGroups(usersList, businessId, { readLocId = null } = {}) {
   if (!Array.isArray(usersList) || usersList.length === 0) return usersList;
   const byUser = new Map();
+  const bizGroupById = new Map();
   const userIds = usersList.map((u) => Number(u.id)).filter((id) => Number.isFinite(id) && id > 0);
   if (userIds.length > 0) {
     try {
@@ -140,8 +170,30 @@ async function hydrateUsersCommissionGroups(usersList, businessId) {
       );
       for (const r of rows) {
         const uid = Number(r.user_id);
+        const formatted = {
+          id: Number(r.id),
+          name: r.name,
+          target_type: r.target_type,
+          commission_type: r.commission_type,
+          minimum_units: Number(r.minimum_units || 0),
+          minimum_amount: Math.round((Number(r.minimum_order_amount) || 0) * 100) / 100,
+          commission_value: Math.round((Number(r.commission_value) || 0) * 100) / 100,
+          status: r.status,
+        };
         if (!byUser.has(uid)) byUser.set(uid, []);
-        byUser.get(uid).push({
+        byUser.get(uid).push(formatted);
+        bizGroupById.set(formatted.id, formatted);
+      }
+
+      const [allGroupsRows] = await db.execute(
+        `SELECT id, name, target_type, commission_type, minimum_units, minimum_order_amount, commission_value, status
+           FROM commission_groups
+          WHERE business_id = ? AND is_deleted = 0
+          ORDER BY name ASC`,
+        [businessId]
+      );
+      for (const r of allGroupsRows) {
+        bizGroupById.set(Number(r.id), {
           id: Number(r.id),
           name: r.name,
           target_type: r.target_type,
@@ -156,19 +208,58 @@ async function hydrateUsersCommissionGroups(usersList, businessId) {
       if (err && err.code !== 'ER_NO_SUCH_TABLE') throw err;
     }
   }
-  const locMap = await hydrateLocationsMap('user_locations', 'user_id', userIds, db);
+
+  const [locMap, ovMap] = await Promise.all([
+    hydrateLocationsMap('user_locations', 'user_id', userIds, db),
+    hydrateLocationOverridesMap('user_locations', 'user_id', userIds, USER_OVERRIDE_COLS, db),
+  ]);
+
   return usersList.map((u) => {
-    const groups = byUser.get(Number(u.id)) || [];
-    const locs = locMap.get(Number(u.id)) || [];
+    const uid = Number(u.id);
+    const baseGroups = byUser.get(uid) || [];
+    const baseGroupIds = baseGroups.map((g) => g.id);
+    const locs = locMap.get(uid) || [];
+    const rawOverrides = ovMap.get(uid) || [];
+
+    const overrides = rawOverrides.map((ov) => {
+      const parsedIds = parseJsonIdArray(ov.commission_group_ids_json);
+      const effectiveIds = parsedIds !== null ? parsedIds : baseGroupIds;
+      return {
+        ...ov,
+        commission_group_ids: effectiveIds,
+        commission_groups: effectiveIds.map((gid) => bizGroupById.get(gid)).filter(Boolean),
+      };
+    });
+
+    const singleLocOv = readLocId
+      ? overrides.find((ov) => Number(ov.location_id) === Number(readLocId))
+      : null;
+
+    const effStatus = u.role === 'Admin'
+      ? u.status
+      : (singleLocOv && singleLocOv.status ? singleLocOv.status : u.status);
+    const effMode = u.role === 'Admin'
+      ? (u.commission_mode || 'none')
+      : ((singleLocOv && singleLocOv.commission_mode) || u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none'));
+    const effPct = u.role === 'Admin'
+      ? u.sales_commission_percentage
+      : (singleLocOv && singleLocOv.sales_commission_percentage !== null && singleLocOv.sales_commission_percentage !== undefined
+        ? singleLocOv.sales_commission_percentage
+        : u.sales_commission_percentage);
+    const effGroups = singleLocOv && u.role !== 'Admin' ? singleLocOv.commission_groups : baseGroups;
+    const effGroupIds = singleLocOv && u.role !== 'Admin' ? singleLocOv.commission_group_ids : baseGroupIds;
+
     return {
       ...u,
-      location_id: locs[0]?.id || null,
+      location_id: readLocId ? Number(readLocId) : (locs[0]?.id || null),
       location_ids: locs.map((l) => l.id),
       locations: locs,
-      commission_mode:
-        u.commission_mode || (u.sales_commission_percentage != null ? 'user' : 'none'),
-      commission_group_ids: groups.map((g) => g.id),
-      commission_groups: groups,
+      location_overrides: overrides,
+      status: effStatus,
+      commission_mode: effMode,
+      sales_commission_percentage: effPct,
+      commission_group_ids: effGroupIds,
+      commission_groups: effGroups,
     };
   });
 }
@@ -214,13 +305,13 @@ async function findConflict({ username, email, excludeId = null }) {
 }
 
 /** Load a user that belongs to the caller's business, or null. */
-async function findOwnUser(id, businessId) {
+async function findOwnUser(id, businessId, readLocId = null) {
   const [rows] = await db.execute(
     `SELECT ${PUBLIC_COLUMNS} FROM users WHERE id = ? AND business_id = ?`,
     [id, businessId]
   );
   if (!rows[0]) return null;
-  const hydrated = await hydrateUsersCommissionGroups(rows, businessId);
+  const hydrated = await hydrateUsersCommissionGroups(rows, businessId, { readLocId });
   return hydrated[0];
 }
 
@@ -236,6 +327,7 @@ async function getUsers(req, res) {
     const searchTerm = String(search).trim();
 
     const businessId = req.businessId || req.user.business_id;
+    const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
 
     // Build WHERE clause — scoped to business and selected location(s)
     const whereParts = ['u.business_id = ?'];
@@ -269,15 +361,26 @@ async function getUsers(req, res) {
     );
     const total = countResult[0].total;
 
-    // Aggregate stats (across authorized scope, not just current page)
-    const [statsRows] = await db.execute(
-      `SELECT
-         COUNT(*) AS total_all,
-         SUM(u.status = 'Active') AS active_count,
-         SUM(u.status = 'Inactive') AS inactive_count
-       FROM users u ${statsWhereStr}`,
-      statsParams
-    );
+    // Aggregate stats (across authorized scope, accounting for per-location status)
+    const [statsRows] = readLocId
+      ? await db.execute(
+        `SELECT
+           COUNT(*) AS total_all,
+           SUM(CASE WHEN u.role = 'Admin' THEN u.status = 'Active' ELSE COALESCE(ul_ov.status, u.status) = 'Active' END) AS active_count,
+           SUM(CASE WHEN u.role = 'Admin' THEN u.status = 'Inactive' ELSE COALESCE(ul_ov.status, u.status) = 'Inactive' END) AS inactive_count
+         FROM users u
+         LEFT JOIN user_locations ul_ov ON ul_ov.user_id = u.id AND ul_ov.location_id = ?
+         ${statsWhereStr}`,
+        [readLocId, ...statsParams]
+      )
+      : await db.execute(
+        `SELECT
+           COUNT(*) AS total_all,
+           SUM(u.status = 'Active') AS active_count,
+           SUM(u.status = 'Inactive') AS inactive_count
+         FROM users u ${statsWhereStr}`,
+        statsParams
+      );
     const stats = statsRows[0] || { total_all: 0, active_count: 0, inactive_count: 0 };
 
     // Paginated data
@@ -290,7 +393,7 @@ async function getUsers(req, res) {
       params
     );
 
-    const hydratedUsers = await hydrateUsersCommissionGroups(users, businessId);
+    const hydratedUsers = await hydrateUsersCommissionGroups(users, businessId, { readLocId });
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     return res.status(200).json({
@@ -432,7 +535,21 @@ async function addUser(req, res) {
       ]
     );
 
-    await syncEntityLocations(conn, 'user_locations', 'user_id', business_id, result.insertId, writeLocationIds);
+    const initUserOvValues = {
+      status: status || 'Active',
+      commission_mode: nextMode,
+      sales_commission_percentage: nextCommissionPct,
+      commission_group_ids_json: JSON.stringify(nextGroupIds),
+    };
+    await upsertEntityLocationOverrides(
+      conn,
+      'user_locations',
+      'user_id',
+      business_id,
+      result.insertId,
+      writeLocationIds.map((lid) => ({ location_id: lid, values: initUserOvValues })),
+      USER_OVERRIDE_COLS
+    );
 
     for (const gid of nextGroupIds) {
       await conn.execute(
@@ -472,6 +589,51 @@ async function addUser(req, res) {
 // ─────────────────────────────────────────
 // PUT /api/users/:id
 // ─────────────────────────────────────────
+function buildUserLocationOverrideValues(input = {}, fallbackUser = {}, isCreate = false) {
+  const rawStatus = input.status !== undefined ? input.status : (fallbackUser.status || 'Active');
+  if (!STATUSES.includes(rawStatus)) {
+    return { ok: false, message: 'Status must be either Active or Inactive.' };
+  }
+  const commissionRes = parseCommissionPercentage(input.sales_commission_percentage);
+  if (!commissionRes.ok) return commissionRes;
+
+  const groupRes = parseCommissionGroupIds(input.commission_group_ids);
+  if (groupRes.ok === false) return { ok: false, message: groupRes.message };
+
+  const candidatePct = commissionRes.provided
+    ? commissionRes.value
+    : (fallbackUser.sales_commission_percentage ?? null);
+  const candidateGroupIds = groupRes.provided
+    ? groupRes.ids
+    : (fallbackUser.commission_group_ids || []);
+
+  const modeRes = parseCommissionMode(input.commission_mode, {
+    isCreate,
+    existingMode: fallbackUser.commission_mode || 'none',
+    commissionPct: candidatePct,
+    hasGroups: candidateGroupIds.length > 0,
+  });
+  if (!modeRes.ok) return { ok: false, message: modeRes.message };
+
+  const nextMode = modeRes.value;
+  const allowsUserRules = nextMode === 'user' || nextMode === 'both';
+  const nextCommissionPct = allowsUserRules ? candidatePct : null;
+  const finalGroupIds = allowsUserRules ? candidateGroupIds : [];
+
+  return {
+    ok: true,
+    allowsUserRules,
+    groupIdsProvided: groupRes.provided,
+    groupIds: finalGroupIds,
+    values: {
+      status: rawStatus,
+      commission_mode: nextMode,
+      sales_commission_percentage: nextCommissionPct,
+      commission_group_ids_json: JSON.stringify(finalGroupIds),
+    },
+  };
+}
+
 async function updateUser(req, res) {
   let conn;
   try {
@@ -504,6 +666,190 @@ async function updateUser(req, res) {
       });
     }
 
+    const editScopeRaw = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitBodyLoc = req.body?.location_id !== undefined ? parseLocationIds([req.body.location_id])[0] || null : null;
+    const explicitQueryLoc = req.query?.location_id !== undefined ? parseLocationIds([req.query.location_id])[0] || null : null;
+    const targetLocId = explicitBodyLoc || explicitQueryLoc || resolveTargetLocationIdFromReq(req);
+    let newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    if (editScopeRaw === 'assign_locations' && newLocationAssignments.length === 0 && Array.isArray(req.body?.location_ids)) {
+      const oldIds = await getEntityLocationIds(db, 'user_locations', 'user_id', id);
+      newLocationAssignments = parseLocationIds(req.body.location_ids)
+        .filter((lid) => !oldIds.includes(lid))
+        .map((lid) => ({ location_id: lid, mode: 'same' }));
+    }
+
+    const normalizeUserAssignments = (rawList, fallbackUser) => {
+      const normalized = [];
+      const extraGroupIds = new Set();
+      for (const item of rawList) {
+        const mode = String(item?.mode || 'same').toLowerCase();
+        if (mode === 'custom' || mode === 'another') {
+          const ov = buildUserLocationOverrideValues(item.values || {}, fallbackUser, false);
+          if (!ov.ok) return { ok: false, message: `Location ${item.location_id}: ${ov.message}` };
+          for (const gid of ov.groupIds) extraGroupIds.add(gid);
+          normalized.push({ location_id: item.location_id, mode: 'custom', values: ov.values });
+        } else {
+          normalized.push({ location_id: item.location_id, mode: 'same' });
+        }
+      }
+      return { ok: true, assignments: normalized, groupIdsToVerify: Array.from(extraGroupIds) };
+    };
+
+    // Mode A: Assign additional location(s) to staff user
+    if (editScopeRaw === 'assign_locations') {
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      const baseUser = (sourceLocId ? await findOwnUser(id, business_id, sourceLocId) : null) || existing;
+      const baseOv = buildUserLocationOverrideValues(req.body || {}, baseUser, false);
+      if (!baseOv.ok) return res.status(400).json({ success: false, message: baseOv.message });
+      const normRes = normalizeUserAssignments(newLocationAssignments, baseUser);
+      if (!normRes.ok) return res.status(400).json({ success: false, message: normRes.message });
+      if (normRes.assignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'Select at least one unassigned location to add.' });
+      }
+
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      const allGidsToVerify = Array.from(new Set([...baseOv.groupIds, ...normRes.groupIdsToVerify]));
+      if (allGidsToVerify.length > 0) {
+        const grpCheck = await verifyOwnedCommissionGroups(conn, business_id, allGidsToVerify);
+        if (!grpCheck.ok) {
+          await conn.rollback();
+          conn.release();
+          return res.status(400).json({ success: false, message: grpCheck.message });
+        }
+      }
+
+      const scopeRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'user_locations',
+        fkColumn: 'user_id',
+        businessId: business_id,
+        entityId: id,
+        targetLocationId: null,
+        currentValues: baseOv.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: USER_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+      await conn.commit();
+      conn.release();
+      conn = null;
+
+      const updated = await findOwnUser(id, business_id, sourceLocId || scopeRes.updatedLocationIds[0] || null);
+      return res.status(200).json({
+        success: true,
+        message: 'User assigned to additional location(s) successfully.',
+        updated_location_ids: scopeRes.updatedLocationIds,
+        user: updated,
+      });
+    }
+
+    // Mode B: Single-location scoped edit
+    const isSingleLocationEdit =
+      editScopeRaw === 'location' ||
+      ((explicitBodyLoc !== null || explicitQueryLoc !== null) && editScopeRaw !== 'master' && editScopeRaw !== 'all');
+
+    if (isSingleLocationEdit) {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'location_id is required for location edit.' });
+      }
+      const locCheck = await validateLocationIdsForBusiness(business_id, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      const locExisting = (await findOwnUser(id, business_id, targetLocId)) || existing;
+      const ovRes = buildUserLocationOverrideValues(req.body || {}, locExisting, false);
+      if (!ovRes.ok) return res.status(400).json({ success: false, message: ovRes.message });
+
+      const normRes = normalizeUserAssignments(newLocationAssignments, { ...locExisting, ...ovRes.values, commission_group_ids: ovRes.groupIds });
+      if (!normRes.ok) return res.status(400).json({ success: false, message: normRes.message });
+
+      const updateMasterFields = req.body?.update_master === true;
+      let trimmedUsername = existing.username;
+      let normalizedEmail = existing.email;
+      const wantsNewPassword = updateMasterFields && password !== undefined && String(password).trim() !== '';
+      if (updateMasterFields) {
+        if (!username || String(username).trim() === '') {
+          return res.status(400).json({ success: false, message: 'Username is required.' });
+        }
+        if (!email || String(email).trim() === '' || !isValidEmail(email)) {
+          return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+        }
+        if (wantsNewPassword) {
+          const policyError = passwordPolicyError(password);
+          if (policyError) return res.status(400).json({ success: false, message: policyError });
+        }
+        trimmedUsername = String(username).trim();
+        normalizedEmail = String(email).toLowerCase().trim();
+        const conflict = await findConflict({ username: trimmedUsername, email: normalizedEmail, excludeId: Number(id) });
+        if (conflict) return res.status(409).json({ success: false, message: conflict });
+      }
+
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+
+      const allGidsToVerify = Array.from(new Set([...ovRes.groupIds, ...normRes.groupIdsToVerify]));
+      if (allGidsToVerify.length > 0) {
+        const grpCheck = await verifyOwnedCommissionGroups(conn, business_id, allGidsToVerify);
+        if (!grpCheck.ok) {
+          await conn.rollback();
+          conn.release();
+          return res.status(400).json({ success: false, message: grpCheck.message });
+        }
+      }
+
+      if (updateMasterFields) {
+        if (wantsNewPassword) {
+          const hashedPassword = await bcrypt.hash(password, 10);
+          await conn.execute(
+            'UPDATE users SET username = ?, email = ?, password = ? WHERE id = ? AND business_id = ?',
+            [trimmedUsername, normalizedEmail, hashedPassword, id, business_id]
+          );
+        } else {
+          await conn.execute(
+            'UPDATE users SET username = ?, email = ? WHERE id = ? AND business_id = ?',
+            [trimmedUsername, normalizedEmail, id, business_id]
+          );
+        }
+      }
+
+      const scopeRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'user_locations',
+        fkColumn: 'user_id',
+        businessId: business_id,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: ovRes.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: USER_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+
+      await conn.commit();
+      conn.release();
+      conn = null;
+
+      const updated = await findOwnUser(id, business_id, targetLocId);
+      return res.status(200).json({
+        success: true,
+        message: 'User updated for selected location.',
+        user: updated,
+      });
+    }
+
+    // Mode C: Full master update
     let nextLocationIds = null;
     if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
       const locCheck = await resolveWriteLocationIds(req, { multi: true });
@@ -632,6 +978,8 @@ async function updateUser(req, res) {
       );
     }
 
+    const oldLocIds = existing.location_ids || [];
+    const effectiveLocs = nextLocationIds || oldLocIds;
     if (nextLocationIds) {
       await syncEntityLocations(conn, 'user_locations', 'user_id', business_id, id, nextLocationIds);
     }
@@ -650,6 +998,29 @@ async function updateUser(req, res) {
           );
         }
       }
+    }
+
+    const finalGroupIds = allowsUserRules
+      ? (groupRes.provided ? groupRes.ids : (existing.commission_group_ids || []))
+      : [];
+    const addedLocs = effectiveLocs.filter((lid) => !oldLocIds.includes(lid));
+    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocs.length === 1 ? effectiveLocs : addedLocs;
+    if (locsToWriteOv.length > 0) {
+      const masterOvVals = {
+        status: status || existing.status,
+        commission_mode: nextMode,
+        sales_commission_percentage: nextCommissionPct,
+        commission_group_ids_json: JSON.stringify(finalGroupIds),
+      };
+      await upsertEntityLocationOverrides(
+        conn,
+        'user_locations',
+        'user_id',
+        business_id,
+        id,
+        locsToWriteOv.map((lid) => ({ location_id: lid, values: masterOvVals })),
+        USER_OVERRIDE_COLS
+      );
     }
 
     await conn.commit();
@@ -718,13 +1089,31 @@ async function updateUserStatus(req, res) {
       });
     }
 
-    await db.execute('UPDATE users SET status = ? WHERE id = ? AND business_id = ?', [
-      status,
-      id,
-      business_id,
-    ]);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+    if (targetLocId) {
+      await upsertEntityLocationOverrides(
+        db,
+        'user_locations',
+        'user_id',
+        business_id,
+        id,
+        [{ location_id: targetLocId, values: { status } }],
+        USER_OVERRIDE_COLS
+      );
+    } else {
+      await db.execute('UPDATE users SET status = ? WHERE id = ? AND business_id = ?', [
+        status,
+        id,
+        business_id,
+      ]);
+      await db.execute('UPDATE user_locations SET status = ? WHERE user_id = ? AND business_id = ?', [
+        status,
+        id,
+        business_id,
+      ]);
+    }
 
-    const updated = await findOwnUser(id, business_id);
+    const updated = await findOwnUser(id, business_id, targetLocId);
 
     return res.status(200).json({
       success: true,

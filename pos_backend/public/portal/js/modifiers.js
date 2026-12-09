@@ -160,28 +160,114 @@
   }
 
   var modLocPicker = null;
+  var editingLoc = null;
+  var modMasterToggle = document.getElementById('mod_update_master');
+  if (modMasterToggle) {
+    modMasterToggle.addEventListener('change', function () {
+      document.getElementById('mod_name').disabled = Boolean(editingLoc && !modMasterToggle.checked);
+    });
+  }
+
+  function openModifierFormModal(mod, locationObj) {
+    editingId = mod ? mod.id : null;
+    editingLoc = locationObj || null;
+    var eff = (mod && locationObj)
+      ? Portal.getEffectiveValuesForLocation(mod, locationObj.id)
+      : mod;
+
+    document.getElementById('modal-title').textContent =
+      eff ? ('Edit Modifier' + (locationObj ? ' — ' + locationObj.name : '')) : 'Add Modifier';
+    document.getElementById('modal-save').textContent = eff ? 'Save Changes' : 'Create Modifier';
+    document.getElementById('mod_name').value = eff ? (eff.name || '') : '';
+    document.getElementById('mod_price').value = eff ? (Number(eff.price || 0).toFixed(2)) : '0.00';
+    document.getElementById('mod_status').value = eff && eff.status === 'Inactive' ? 'Inactive' : 'Active';
+    clearAlert();
+    Portal.renderEditingLocationBanner('mod-edit-loc-banner', editingLoc);
+
+    var masterWrap = document.getElementById('mod-update-master-wrap');
+    var locPickerEl = document.getElementById('modifier-location-picker');
+    if (editingLoc) {
+      if (masterWrap) masterWrap.style.display = '';
+      if (modMasterToggle) modMasterToggle.checked = false;
+      document.getElementById('mod_name').disabled = true;
+      modLocPicker = null;
+      if (locPickerEl) {
+        locPickerEl.innerHTML = '';
+        locPickerEl.style.display = 'none';
+      }
+    } else {
+      if (masterWrap) masterWrap.style.display = 'none';
+      document.getElementById('mod_name').disabled = false;
+      if (locPickerEl) locPickerEl.style.display = '';
+      modLocPicker = Portal.LocationPicker.mount('modifier-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(mod),
+        selectedIds: mod ? (mod.location_ids || (mod.location_id ? [mod.location_id] : [])) : undefined,
+        label: 'Visible in Locations *',
+      });
+    }
+    Portal.openModal('modifier-modal');
+    if (!editingLoc) document.getElementById('mod_name').focus();
+    else document.getElementById('mod_price').focus();
+  }
 
   function openModal(mod) {
-    editingId = mod ? mod.id : null;
-    document.getElementById('modal-title').textContent = mod ? 'Edit Modifier' : 'Add Modifier';
-    document.getElementById('modal-save').textContent = mod ? 'Save Changes' : 'Create Modifier';
-    document.getElementById('mod_name').value = mod ? (mod.name || '') : '';
-    document.getElementById('mod_price').value = mod ? (Number(mod.price || 0).toFixed(2)) : '0.00';
-    document.getElementById('mod_status').value = mod && mod.status === 'Inactive' ? 'Inactive' : 'Active';
-    clearAlert();
-    modLocPicker = Portal.LocationPicker.mount('modifier-location-picker', {
-      mode: 'multi',
-      includeInactive: Boolean(mod),
-      selectedIds: mod ? (mod.location_ids || (mod.location_id ? [mod.location_id] : [])) : undefined,
-      label: 'Visible in Locations *',
+    if (!mod) {
+      openModifierFormModal(null, null);
+      return;
+    }
+
+    var MODIFIER_FIELDS = [
+      { name: 'price', label: 'Price', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+      { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Modifier — ' + (mod.name || ''),
+      record: mod,
+      fields: MODIFIER_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          price: Number(eff.price || 0).toFixed(2),
+          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || mod;
+        return '₹' + Number(eff.price || 0).toFixed(2) + ' • ' + (eff.status || 'Active');
+      },
+      validateCustomValues: function (vals, loc) {
+        var p = Number(vals.price);
+        if (!isFinite(p) || p < 0) return loc.name + ': Modifier Price must be a valid non-negative number.';
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        Api.get('/api/modifiers/' + mod.id, { locationId: loc.id })
+          .then(function (res) {
+            openModifierFormModal((res && res.modifier) ? res.modifier : mod, loc);
+          })
+          .catch(function () {
+            openModifierFormModal(mod, loc);
+          });
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/modifiers/' + mod.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Modifier assigned to selected location(s).');
+          return load();
+        });
+      },
     });
-    Portal.openModal('modifier-modal');
-    document.getElementById('mod_name').focus();
   }
 
   function closeModal() {
     Portal.closeModal('modifier-modal');
     editingId = null;
+    editingLoc = null;
   }
 
   function submit(event) {
@@ -192,8 +278,9 @@
     var rawPrice = String(document.getElementById('mod_price').value || '').trim();
     var numericPrice = Number(rawPrice);
     var statusVal = document.getElementById('mod_status').value === 'Inactive' ? 'Inactive' : 'Active';
+    var isMasterAllowed = !editingLoc || (modMasterToggle && modMasterToggle.checked);
 
-    if (!cleanName) {
+    if (isMasterAllowed && !cleanName) {
       showAlert('Modifier Name is required.');
       return;
     }
@@ -201,7 +288,7 @@
       showAlert('Modifier Price must be a valid non-negative number.');
       return;
     }
-    var locErr = modLocPicker ? modLocPicker.validate() : null;
+    var locErr = (!editingLoc && modLocPicker) ? modLocPicker.validate() : null;
     if (locErr) {
       showAlert(locErr);
       return;
@@ -211,15 +298,31 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var payload = {
-      name: cleanName,
-      price: Number(numericPrice.toFixed(2)),
-      status: statusVal,
-      location_ids: modLocPicker ? modLocPicker.getSelectedIds() : undefined,
-    };
+    var payload;
+    var reqOpts;
+    if (editingId && editingLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        price: Number(numericPrice.toFixed(2)),
+        status: statusVal,
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.name = cleanName;
+      }
+      reqOpts = { locationId: editingLoc.id };
+    } else {
+      payload = {
+        name: cleanName,
+        price: Number(numericPrice.toFixed(2)),
+        status: statusVal,
+        location_ids: modLocPicker ? modLocPicker.getSelectedIds() : undefined,
+      };
+    }
 
     var req = editingId
-      ? Api.put('/api/modifiers/' + editingId, payload)
+      ? Api.put('/api/modifiers/' + editingId, payload, reqOpts)
       : Api.post('/api/modifiers', payload);
 
     req

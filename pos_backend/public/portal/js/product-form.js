@@ -384,7 +384,7 @@
   // ── Category ──────────────────────────────────────────
 
   function emptyCategory() {
-    return { name: '', description: '', status: 'Active' };
+    return { name: '', description: '', status: 'Active', display_order: 0 };
   }
 
   function validateCategory(draft) {
@@ -398,6 +398,7 @@
       name: String(draft.name || '').trim(),
       description: String(draft.description || '').trim() || null,
       status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+      display_order: Math.max(0, parseInt(draft.display_order, 10) || 0),
     };
   }
 

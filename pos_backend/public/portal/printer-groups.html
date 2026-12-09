@@ -299,6 +299,7 @@
       <form id="printer-group-form">
         <div class="modal-body" style="max-height: 75vh; overflow-y: auto;">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="pg-edit-loc-banner" style="display:none;"></div>
 
           <div id="printer-group-location-picker"></div>
 
@@ -313,6 +314,13 @@
           <div class="field">
             <label for="group-description">Description (Optional)</label>
             <input type="text" id="group-description" placeholder="e.g. Routes all appetizers and gravies to kitchen line" maxlength="255" />
+          </div>
+
+          <div class="field" id="pg-update-master-wrap" style="display:none;margin-top:-4px;margin-bottom:10px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="pg-update-master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update Group Name &amp; Description across all locations</span>
+            </label>
           </div>
 
           <!-- Assignment Type -->

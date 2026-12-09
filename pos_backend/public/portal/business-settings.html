@@ -818,6 +818,7 @@
         <button class="modal-close" id="btn-close-modal">&times;</button>
       </div>
       <div class="modal-body">
+        <div id="bs-payment-edit-loc-banner" style="display:none;"></div>
         <form id="payment-form">
           <input type="hidden" id="field-id" />
           <div class="form-group">
@@ -867,6 +868,12 @@
               <span>Enabled (Active in selected platforms)</span>
             </label>
           </div>
+          <div class="form-group" id="bs-payment-update-master-wrap" style="display:none;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px;">
+              <input type="checkbox" id="field-update-master" style="width:15px; height:15px; accent-color:#2563eb;" />
+              <span>Also update Payment Name &amp; Code across all locations</span>
+            </label>
+          </div>
           <div id="payment-location-picker"></div>
           <div class="form-error" id="payment-form-error"></div>
         </form>
@@ -903,7 +910,6 @@
               <option value="Inactive">Inactive</option>
             </select>
           </div>
-          <div id="tax-item-location-picker"></div>
           <div class="form-error" id="tax-item-error"></div>
         </form>
       </div>
@@ -922,6 +928,7 @@
         <button class="modal-close" id="btn-close-group-modal">&times;</button>
       </div>
       <div class="modal-body">
+        <div id="tax-group-edit-loc-banner" style="display:none;"></div>
         <form id="tax-group-form">
           <input type="hidden" id="tax-group-id" />
           <div class="form-group">
@@ -947,6 +954,18 @@
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
             </select>
+          </div>
+          <div class="form-group" id="tax-group-default-wrap" style="display:none;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
+              <input type="checkbox" id="tax-group-is-default" style="width:16px; height:16px; accent-color: var(--green);" />
+              <span>Set as Default Tax Group for Selected Location</span>
+            </label>
+          </div>
+          <div class="form-group" id="tax-group-update-master-wrap" style="display:none;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px;">
+              <input type="checkbox" id="tax-group-update-master" style="width:15px; height:15px; accent-color:#2563eb;" />
+              <span>Also update Group Name, Description &amp; Taxes across all locations</span>
+            </label>
           </div>
           <div id="tax-group-location-picker"></div>
           <div class="form-error" id="tax-group-error"></div>

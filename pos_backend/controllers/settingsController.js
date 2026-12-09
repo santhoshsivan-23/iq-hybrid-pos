@@ -413,13 +413,19 @@ async function syncSettings(req, res) {
         [businessId, locationId]
       ),
       db.execute(
-        `SELECT pm.*
+        `SELECT pm.id, pm.business_id, pm.name, pm.code,
+                COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
+                COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
+                COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
+                pm.created_at, pm.updated_at
            FROM payment_methods pm
+           LEFT JOIN payment_method_locations pml_ov
+             ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
           WHERE pm.business_id = ?
             AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?)
                  OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))
-          ORDER BY pm.display_order ASC, pm.id ASC`,
-        [businessId, locationId]
+          ORDER BY COALESCE(pml_ov.display_order, pm.display_order) ASC, pm.id ASC`,
+        [locationId, businessId, locationId]
       ),
       db.execute(
         "SELECT * FROM printers WHERE business_id = ? AND location_id = ? AND connection_type = 'lan' ORDER BY is_default DESC, printer_name ASC",

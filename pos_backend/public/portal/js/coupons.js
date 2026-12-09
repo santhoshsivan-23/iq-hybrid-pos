@@ -393,8 +393,24 @@
 
   var couponLocPicker = null;
 
+  var editingCouponLoc = null;
+  var couponMasterToggle = document.getElementById('coupon_update_master');
+  var couponMasterWrap = document.getElementById('coupon-update-master-wrap');
+
+  function syncCouponMasterLock() {
+    var locked = Boolean(editingCouponLoc && !(couponMasterToggle && couponMasterToggle.checked));
+    fieldName.disabled = locked;
+    fieldCode.disabled = locked;
+    fieldCouponType.disabled = locked;
+    if (btnGenerateCode) btnGenerateCode.disabled = locked;
+  }
+  if (couponMasterToggle) {
+    couponMasterToggle.addEventListener('change', syncCouponMasterLock);
+  }
+
   function openCreateModal() {
     editingCoupon = null;
+    editingCouponLoc = null;
     clearModalError();
     modalTitle.textContent = 'Create Coupon';
     btnSaveCoupon.textContent = 'Create Coupon';
@@ -419,58 +435,162 @@
 
     updateGstHint();
     updateDiscountTypeUi();
+    Portal.renderEditingLocationBanner('coupon-edit-loc-banner', null);
+    if (couponMasterWrap) couponMasterWrap.style.display = 'none';
+    syncCouponMasterLock();
+    var cpHost = document.getElementById('coupon-location-picker');
+    if (cpHost) cpHost.style.display = '';
     couponLocPicker = Portal.LocationPicker.mount('coupon-location-picker', {
       mode: 'multi',
       label: 'Valid in Locations *',
     });
     Portal.openModal('coupon-modal');
     fieldName.focus();
+  }
+
+  function openCouponFormForLocation(coupon, loc) {
+    editingCoupon = coupon;
+    editingCouponLoc = loc || null;
+    var eff = (coupon && loc)
+      ? Portal.getEffectiveValuesForLocation(coupon, loc.id)
+      : coupon;
+
+    clearModalError();
+    modalTitle.textContent = 'Edit Coupon' + (loc ? (' — ' + loc.name) : '');
+    btnSaveCoupon.textContent = 'Save Changes';
+
+    var redeemedQty = parseInt(eff.redeemed_quantity, 10) || 0;
+    fieldId.value = String(coupon.id);
+    fieldName.value = eff.coupon_name || '';
+    fieldCode.value = String(eff.coupon_code || '').toUpperCase();
+    fieldCouponType.value = eff.coupon_type || 'Discount';
+    fieldStatus.value = eff.status || 'Active';
+    fieldDiscountType.value = eff.discount_type || 'fixed';
+    fieldDiscountValue.value = String(eff.discount_value != null ? eff.discount_value : '');
+    fieldMinPurchase.value = String(eff.min_purchase_amount != null ? eff.min_purchase_amount : 0);
+    fieldMinQuantity.value = String(eff.min_quantity != null ? eff.min_quantity : 1);
+    fieldTotalQuantity.value = String(eff.total_quantity != null ? eff.total_quantity : 1);
+    fieldTotalQuantity.min = String(Math.max(1, redeemedQty));
+    hintTotalQuantity.textContent = redeemedQty > 0
+      ? 'Redeemed at this location: ' + redeemedQty + '. Coupon Quantity must be at least ' + redeemedQty + '.'
+      : 'Total number of redemptions allowed at this location.';
+    fieldStartDate.value = eff.start_date || todayYmd();
+    fieldEndDate.value = eff.end_date || todayYmd();
+    fieldStartTime.value = toTimeInputValue(eff.start_time) || '00:00';
+    fieldEndTime.value = toTimeInputValue(eff.end_time) || '23:59';
+
+    updateGstHint();
+    updateDiscountTypeUi();
+    Portal.renderEditingLocationBanner('coupon-edit-loc-banner', editingCouponLoc);
+    if (couponMasterWrap) couponMasterWrap.style.display = '';
+    if (couponMasterToggle) couponMasterToggle.checked = false;
+    syncCouponMasterLock();
+
+    var cpHost = document.getElementById('coupon-location-picker');
+    couponLocPicker = null;
+    if (cpHost) { cpHost.innerHTML = ''; cpHost.style.display = 'none'; }
+    Portal.openModal('coupon-modal');
+    fieldDiscountValue.focus();
   }
 
   function openEditModal(id) {
     var coupon = coupons.filter(function (c) { return c.id === id; })[0];
     if (!coupon) return;
 
-    editingCoupon = coupon;
-    clearModalError();
-    modalTitle.textContent = 'Edit Coupon';
-    btnSaveCoupon.textContent = 'Save Changes';
+    var COUPON_FIELDS = [
+      {
+        name: 'discount_type',
+        label: 'Discount Type',
+        type: 'select',
+        options: [
+          { value: 'fixed', label: 'Fixed Amount (₹)' },
+          { value: 'percentage', label: 'Percentage (%)' },
+        ],
+        defaultValue: 'fixed',
+      },
+      { name: 'discount_value', label: 'Discount Value', type: 'number', min: 0.01, step: '0.01' },
+      { name: 'min_purchase_amount', label: 'Min Purchase (₹)', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+      { name: 'min_quantity', label: 'Min Quantity', type: 'number', min: 1, step: 1, defaultValue: 1 },
+      { name: 'total_quantity', label: 'Total Coupon Quantity', type: 'number', min: 1, step: 1, defaultValue: 100 },
+      { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+      { name: 'start_date', label: 'Start Date', type: 'date' },
+      { name: 'end_date', label: 'End Date', type: 'date' },
+      { name: 'start_time', label: 'Start Time', type: 'time' },
+      { name: 'end_time', label: 'End Time', type: 'time' },
+    ];
 
-    var redeemedQty = parseInt(coupon.redeemed_quantity, 10) || 0;
-    fieldId.value = String(coupon.id);
-    fieldName.value = coupon.coupon_name || '';
-    fieldCode.value = String(coupon.coupon_code || '').toUpperCase();
-    fieldCouponType.value = coupon.coupon_type || 'Discount';
-    fieldStatus.value = coupon.status || 'Active';
-    fieldDiscountType.value = coupon.discount_type || 'fixed';
-    fieldDiscountValue.value = String(coupon.discount_value != null ? coupon.discount_value : '');
-    fieldMinPurchase.value = String(coupon.min_purchase_amount != null ? coupon.min_purchase_amount : 0);
-    fieldMinQuantity.value = String(coupon.min_quantity != null ? coupon.min_quantity : 1);
-    fieldTotalQuantity.value = String(coupon.total_quantity != null ? coupon.total_quantity : 1);
-    fieldTotalQuantity.min = String(Math.max(1, redeemedQty));
-    hintTotalQuantity.textContent = redeemedQty > 0
-      ? 'Redeemed so far: ' + redeemedQty + '. Coupon Quantity must be at least ' + redeemedQty + '.'
-      : 'Total number of redemptions allowed across orders.';
-    fieldStartDate.value = coupon.start_date || todayYmd();
-    fieldEndDate.value = coupon.end_date || todayYmd();
-    fieldStartTime.value = toTimeInputValue(coupon.start_time) || '00:00';
-    fieldEndTime.value = toTimeInputValue(coupon.end_time) || '23:59';
-
-    updateGstHint();
-    updateDiscountTypeUi();
-    couponLocPicker = Portal.LocationPicker.mount('coupon-location-picker', {
-      mode: 'multi',
-      includeInactive: true,
-      selectedIds: coupon.location_ids || (coupon.location_id ? [coupon.location_id] : []),
-      label: 'Valid in Locations *',
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Coupon — ' + (coupon.coupon_name || coupon.coupon_code || ''),
+      record: coupon,
+      fields: COUPON_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          discount_type: eff.discount_type || 'fixed',
+          discount_value: eff.discount_value != null ? eff.discount_value : '',
+          min_purchase_amount: eff.min_purchase_amount != null ? eff.min_purchase_amount : 0,
+          min_quantity: eff.min_quantity != null ? eff.min_quantity : 1,
+          total_quantity: eff.total_quantity != null ? eff.total_quantity : 100,
+          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+          start_date: eff.start_date || todayYmd(),
+          end_date: eff.end_date || todayYmd(),
+          start_time: toTimeInputValue(eff.start_time) || '00:00',
+          end_time: toTimeInputValue(eff.end_time) || '23:59',
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || coupon;
+        var dv = eff.discount_type === 'percentage' ? (eff.discount_value + '%') : ('₹' + eff.discount_value);
+        return dv + ' • Qty: ' + (eff.redeemed_quantity || 0) + '/' + (eff.total_quantity || 0) + ' • ' + (eff.status || 'Active');
+      },
+      validateCustomValues: function (vals, loc) {
+        var val = Number(vals.discount_value);
+        if (!isFinite(val) || val <= 0) return loc.name + ': Discount Value must be greater than 0.';
+        if (vals.discount_type === 'percentage' && val > 100) return loc.name + ': Percentage cannot exceed 100%.';
+        if (!Number.isInteger(Number(vals.total_quantity)) || Number(vals.total_quantity) < 1) {
+          return loc.name + ': Coupon Quantity must be at least 1.';
+        }
+        if (vals.end_date < vals.start_date) return loc.name + ': End Date cannot be earlier than Start Date.';
+        var st = parseTimeSeconds(vals.start_time);
+        var et = parseTimeSeconds(vals.end_time);
+        if (!st || !et || et.seconds <= st.seconds) return loc.name + ': End Time must be later than Start Time.';
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        openCouponFormForLocation(coupon, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        var normalizedAssignments = assignments.map(function (a) {
+          if (a.mode === 'custom' && a.values) {
+            var stP = parseTimeSeconds(a.values.start_time);
+            var etP = parseTimeSeconds(a.values.end_time);
+            return {
+              location_id: a.location_id,
+              mode: 'custom',
+              values: Object.assign({}, a.values, {
+                start_time: stP ? stP.hms : a.values.start_time,
+                end_time: etP ? etP.hms : a.values.end_time,
+              }),
+            };
+          }
+          return a;
+        });
+        return Api.put('/api/coupons/' + coupon.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: normalizedAssignments,
+        }).then(function () {
+          toast('Coupon assigned to selected location(s).');
+          return loadCoupons();
+        });
+      },
     });
-    Portal.openModal('coupon-modal');
-    fieldName.focus();
   }
 
   function closeModal() {
     Portal.closeModal('coupon-modal');
     editingCoupon = null;
+    editingCouponLoc = null;
   }
 
   // ── Submit Create / Edit ───────────────────────────────
@@ -479,13 +599,14 @@
     event.preventDefault();
     clearModalError();
 
+    var isMasterAllowed = !editingCouponLoc || (couponMasterToggle && couponMasterToggle.checked);
     var couponName = fieldName.value.trim();
     var couponCode = fieldCode.value.trim().toUpperCase();
     fieldCode.value = couponCode;
 
-    if (!couponName) return showModalError('Coupon Name is required.');
-    if (!couponCode) return showModalError('Coupon Code is required.');
-    if (!/^[A-Z0-9_-]{2,64}$/.test(couponCode)) {
+    if (isMasterAllowed && !couponName) return showModalError('Coupon Name is required.');
+    if (isMasterAllowed && !couponCode) return showModalError('Coupon Code is required.');
+    if (isMasterAllowed && !/^[A-Z0-9_-]{2,64}$/.test(couponCode)) {
       return showModalError('Coupon Code must be 2–64 characters using only letters, numbers, "-" or "_".');
     }
 
@@ -519,7 +640,10 @@
       return showModalError('Coupon Quantity must be a whole number of at least 1.');
     }
     if (editingCoupon) {
-      var alreadyRedeemed = parseInt(editingCoupon.redeemed_quantity, 10) || 0;
+      var effCompare = editingCouponLoc
+        ? Portal.getEffectiveValuesForLocation(editingCoupon, editingCouponLoc.id)
+        : editingCoupon;
+      var alreadyRedeemed = parseInt(effCompare.redeemed_quantity, 10) || 0;
       if (totalQuantity < alreadyRedeemed) {
         return showModalError(
           'Coupon Quantity (' + totalQuantity + ') cannot be less than already redeemed quantity (' + alreadyRedeemed + ').'
@@ -543,32 +667,58 @@
       return showModalError('End Time must be later than Start Time.');
     }
 
-    var locErr = couponLocPicker ? couponLocPicker.validate() : null;
+    var locErr = (!editingCouponLoc && couponLocPicker) ? couponLocPicker.validate() : null;
     if (locErr) return showModalError(locErr);
 
-    var payload = {
-      coupon_name: couponName,
-      coupon_code: couponCode,
-      coupon_type: couponType,
-      discount_type: discountType,
-      discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
-      min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
-      min_quantity: minQuantity,
-      total_quantity: totalQuantity,
-      start_date: startDate,
-      end_date: endDate,
-      start_time: startTimeParsed.hms,
-      end_time: endTimeParsed.hms,
-      status: statusVal,
-      location_ids: couponLocPicker ? couponLocPicker.getSelectedIds() : undefined,
-    };
-
     var isEdit = Boolean(editingCoupon);
+    var payload;
+    var reqOpts;
+    if (isEdit && editingCouponLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingCouponLoc.id,
+        discount_type: discountType,
+        discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
+        min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
+        min_quantity: minQuantity,
+        total_quantity: totalQuantity,
+        start_date: startDate,
+        end_date: endDate,
+        start_time: startTimeParsed.hms,
+        end_time: endTimeParsed.hms,
+        status: statusVal,
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.coupon_name = couponName;
+        payload.coupon_code = couponCode;
+        payload.coupon_type = couponType;
+      }
+      reqOpts = { locationId: editingCouponLoc.id };
+    } else {
+      payload = {
+        coupon_name: couponName,
+        coupon_code: couponCode,
+        coupon_type: couponType,
+        discount_type: discountType,
+        discount_value: Math.round((discountValue + Number.EPSILON) * 100) / 100,
+        min_purchase_amount: Math.round((minPurchase + Number.EPSILON) * 100) / 100,
+        min_quantity: minQuantity,
+        total_quantity: totalQuantity,
+        start_date: startDate,
+        end_date: endDate,
+        start_time: startTimeParsed.hms,
+        end_time: endTimeParsed.hms,
+        status: statusVal,
+        location_ids: couponLocPicker ? couponLocPicker.getSelectedIds() : undefined,
+      };
+    }
+
     btnSaveCoupon.disabled = true;
     btnSaveCoupon.textContent = 'Saving…';
 
     var call = isEdit
-      ? Api.put('/api/coupons/' + editingCoupon.id, payload)
+      ? Api.put('/api/coupons/' + editingCoupon.id, payload, reqOpts)
       : Api.post('/api/coupons', payload);
 
     call

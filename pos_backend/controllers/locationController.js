@@ -252,8 +252,9 @@ async function createLocation(req, res) {
 
     // Ensure permanent Cash payment method is enabled at this new location
     await conn.execute(
-      `INSERT IGNORE INTO payment_method_locations (business_id, payment_method_id, location_id)
-       SELECT business_id, id, ?
+      `INSERT IGNORE INTO payment_method_locations
+         (business_id, payment_method_id, location_id, is_enabled, display_order, available_in)
+       SELECT business_id, id, ?, is_enabled, display_order, available_in
          FROM payment_methods
         WHERE business_id = ? AND is_permanent = 1`,
       [newLocId, businessId]

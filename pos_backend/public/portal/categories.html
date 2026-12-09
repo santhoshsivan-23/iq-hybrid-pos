@@ -60,6 +60,7 @@
       <form id="category-form">
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="cat-edit-loc-banner" style="display:none;"></div>
 
           <div class="field">
             <label for="cat_name">Category name</label>
@@ -72,13 +73,27 @@
             <input type="text" id="cat_description" placeholder="Hot and cold drinks" maxlength="255" />
           </div>
 
-          <div class="field">
-            <label for="cat_status">Status</label>
-            <select id="cat_status">
-              <option value="Active">Active</option>
-              <option value="Inactive">Inactive</option>
-            </select>
-            <span class="hint">Inactive categories stay on record but are not offered when ringing an order.</span>
+          <div class="field-row">
+            <div class="field">
+              <label for="cat_status">Status</label>
+              <select id="cat_status">
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+              </select>
+              <span class="hint">Inactive categories stay on record but are not offered when ringing an order.</span>
+            </div>
+            <div class="field">
+              <label for="cat_display_order">Display Order</label>
+              <input type="number" id="cat_display_order" min="0" step="1" value="0" />
+              <span class="hint">Lower numbers appear first for this location.</span>
+            </div>
+          </div>
+
+          <div class="field" id="cat-update-master-wrap" style="display:none;margin-top:-4px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="cat_update_master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update shared Name &amp; Description across all locations</span>
+            </label>
           </div>
 
           <div id="category-location-picker"></div>

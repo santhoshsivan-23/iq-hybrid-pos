@@ -118,36 +118,77 @@ export function getStoredBusinessId() {
   return null;
 }
 
+export function getStoredLocationId() {
+  try {
+    if (typeof window !== 'undefined' && window.location && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const urlLoc = params.get('location_id') || params.get('locationId') || params.get('locId');
+      if (urlLoc && /^\d+$/.test(urlLoc.trim()) && Number(urlLoc.trim()) > 0) {
+        const clean = urlLoc.trim();
+        setStoredLocationId(clean);
+        return clean;
+      }
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      const s = sessionStorage.getItem('smart_ordering_location_id');
+      if (s && /^\d+$/.test(s.trim())) return s.trim();
+    }
+    if (typeof localStorage !== 'undefined') {
+      const l = localStorage.getItem('smart_ordering_location_id');
+      if (l && /^\d+$/.test(l.trim())) return l.trim();
+    }
+  } catch { }
+  return null;
+}
+
+export function setStoredLocationId(locId) {
+  try {
+    if (!locId || !/^\d+$/.test(String(locId).trim())) return;
+    const clean = String(locId).trim();
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('smart_ordering_location_id', clean);
+    if (typeof localStorage !== 'undefined') localStorage.setItem('smart_ordering_location_id', clean);
+  } catch { }
+}
+
 async function apiRequest(endpoint, options = {}) {
   let url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`;
   const storedBizId = getStoredBusinessId();
+  const storedLocId = getStoredLocationId();
 
-  // 1. Ensure business_id is in URL query parameters
+  // 1. Ensure business_id and location_id are in URL query parameters when available
   if (storedBizId && !url.includes('business_id=') && !url.includes('businessId=')) {
     const sep = url.includes('?') ? '&' : '?';
     url = `${url}${sep}business_id=${encodeURIComponent(storedBizId)}`;
   }
+  if (storedLocId && !url.includes('location_id=') && !url.includes('locationId=')) {
+    const sep = url.includes('?') ? '&' : '?';
+    url = `${url}${sep}location_id=${encodeURIComponent(storedLocId)}`;
+  }
 
-  // 2. Ensure business_id is in JSON body payload for POST/PUT/PATCH
+  // 2. Ensure business_id and location_id are in JSON body payload for POST/PUT/PATCH
   let body = options.body;
-  if (storedBizId && body && typeof body === 'string') {
+  if ((storedBizId || storedLocId) && body && typeof body === 'string') {
     try {
       const parsed = JSON.parse(body);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        if (!parsed.business_id && !parsed.businessId) {
+        if (storedBizId && !parsed.business_id && !parsed.businessId) {
           parsed.business_id = storedBizId;
-          body = JSON.stringify(parsed);
         }
+        if (storedLocId && !parsed.location_id && !parsed.locationId) {
+          parsed.location_id = Number(storedLocId);
+        }
+        body = JSON.stringify(parsed);
       }
     } catch { }
   }
 
-  // 3. Ensure business_id is in request headers
+  // 3. Ensure business_id & location_id are in request headers
   const headers = {
     'Accept': 'application/json',
     'ngrok-skip-browser-warning': 'true',
     'bypass-tunnel-reminder': 'true',
     ...(storedBizId ? { 'x-business-id': storedBizId } : {}),
+    ...(storedLocId ? { 'x-location-id': storedLocId } : {}),
     ...(options.headers || {}),
   };
 
@@ -215,7 +256,10 @@ export async function fetchTaxSettings(businessId = null) {
 export async function fetchTableDetails(tableId, businessId = null) {
   const biz = businessId || getStoredBusinessId();
   const query = biz ? `?business_id=${encodeURIComponent(biz)}` : '';
-  return apiRequest(`/api/tables/${tableId}${query}`);
+  const data = await apiRequest(`/api/tables/${tableId}${query}`);
+  const locId = data?.table?.location_id ?? data?.location_id;
+  if (locId) setStoredLocationId(locId);
+  return data;
 }
 
 export async function validateDynamicQr(qrToken, tableId = null, businessId = null) {
@@ -224,7 +268,10 @@ export async function validateDynamicQr(qrToken, tableId = null, businessId = nu
   if (qrToken) params.set('token', String(qrToken).trim());
   if (tableId) params.set('tableId', String(tableId).trim());
   if (biz) params.set('business_id', String(biz).trim());
-  return apiRequest(`/api/smart-order/validate-qr?${params.toString()}`);
+  const data = await apiRequest(`/api/smart-order/validate-qr?${params.toString()}`);
+  const locId = data?.location_id ?? data?.table?.location_id;
+  if (locId) setStoredLocationId(locId);
+  return data;
 }
 
 export async function fetchActiveTableOrder(tableId, businessId = null) {

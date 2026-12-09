@@ -60,6 +60,7 @@
       <form id="user-form">
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="user-edit-loc-banner" style="display:none;"></div>
 
           <div class="field">
             <label for="username">Username</label>
@@ -77,6 +78,13 @@
             <span class="hint" id="password-hint">
               Minimum 8 characters, with at least one letter and one number.
             </span>
+          </div>
+
+          <div class="field" id="user-update-master-wrap" style="display:none;margin-top:-2px;margin-bottom:10px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="user_update_master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update Username, Email &amp; Password across all locations</span>
+            </label>
           </div>
 
           <div class="field">

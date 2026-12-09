@@ -2,22 +2,28 @@ const db = require('../config/db');
 const {
   resolveWriteLocationIds,
   buildJunctionLocationFilterSql,
-  hydrateLocationsMap,
+  attachLocationMetadata,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
 } = require('../utils/locationValidator');
 
+const CATEGORY_OVERRIDE_COLS = ['status', 'display_order'];
+
 async function formatCategoriesWithLocations(rows) {
-  if (!rows || rows.length === 0) return [];
-  const locMap = await hydrateLocationsMap('category_locations', 'category_id', rows.map((r) => r.id));
-  return rows.map((r) => {
-    const locs = locMap.get(Number(r.id)) || [];
-    return {
-      ...r,
-      location_id: locs[0]?.id || null,
-      location_ids: locs.map((l) => l.id),
-      locations: locs,
-    };
+  return attachLocationMetadata(rows, {
+    junctionTable: 'category_locations',
+    fkColumn: 'category_id',
+    overrideCols: CATEGORY_OVERRIDE_COLS,
   });
+}
+
+function parseDisplayOrder(raw, fallback = 0) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 // ─────────────────────────────────────────
@@ -27,7 +33,7 @@ async function addCategory(req, res) {
   let conn;
   try {
     const businessId = req.businessId;
-    const { name, description, status } = req.body;
+    const { name, description, status, display_order } = req.body;
 
     if (!name || String(name).trim() === '') {
       return res.status(400).json({
@@ -47,6 +53,7 @@ async function addCategory(req, res) {
 
     const trimmedName = String(name).trim();
     const categoryStatus = status === 'Inactive' ? 'Inactive' : 'Active';
+    const displayOrder = parseDisplayOrder(display_order, 0);
 
     // Check duplicate name within this business
     const [existing] = await db.execute(
@@ -65,11 +72,22 @@ async function addCategory(req, res) {
     await conn.beginTransaction();
 
     const [result] = await conn.execute(
-      'INSERT INTO categories (name, description, status, business_id) VALUES (?, ?, ?, ?)',
-      [trimmedName, description ? String(description).trim() : null, categoryStatus, businessId]
+      'INSERT INTO categories (name, description, status, display_order, business_id) VALUES (?, ?, ?, ?, ?)',
+      [trimmedName, description ? String(description).trim() : null, categoryStatus, displayOrder, businessId]
     );
 
-    await syncEntityLocations(conn, 'category_locations', 'category_id', businessId, result.insertId, assignedLocationIds);
+    await upsertEntityLocationOverrides(
+      conn,
+      'category_locations',
+      'category_id',
+      businessId,
+      result.insertId,
+      assignedLocationIds.map((lid) => ({
+        location_id: lid,
+        values: { status: categoryStatus, display_order: displayOrder },
+      })),
+      CATEGORY_OVERRIDE_COLS
+    );
     await conn.commit();
 
     const [newCat] = await db.execute(
@@ -102,17 +120,31 @@ async function getCategories(req, res) {
   try {
     const businessId = req.businessId;
     const { page = 1, limit = 20, search = '', all = 'false', status = '' } = req.query;
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const locFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
 
-    // If all=true, return all active/total categories for dropdown pickers for this business/location
+    const joinSql = singleLocId
+      ? 'INNER JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?'
+      : '';
+    const selectFields = singleLocId
+      ? `c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
+         COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
+         c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id`
+      : `c.id, c.name, c.description, c.status, COALESCE(c.display_order, 0) AS display_order,
+         c.created_at, c.updated_at, c.business_id`;
+    const whereBase = singleLocId ? 'c.business_id = ?' : `c.business_id = ? AND ${locFilter.clause}`;
+    const baseParams = singleLocId ? [singleLocId, businessId] : [businessId, ...locFilter.params];
+    const effectiveStatusExpr = singleLocId ? 'COALESCE(loc_ov.status, c.status)' : 'c.status';
+    const effectiveOrderExpr = singleLocId ? 'COALESCE(loc_ov.display_order, c.display_order, 0)' : 'COALESCE(c.display_order, 0)';
+
     if (all === 'true') {
-      let allSql = `SELECT c.* FROM categories c WHERE c.business_id = ? AND ${locFilter.clause}`;
-      const allParams = [businessId, ...locFilter.params];
+      let allSql = `SELECT ${selectFields} FROM categories c ${joinSql} WHERE ${whereBase}`;
+      const allParams = [...baseParams];
       if (status) {
-        allSql += ' AND c.status = ?';
+        allSql += ` AND ${effectiveStatusExpr} = ?`;
         allParams.push(status);
       }
-      allSql += ' ORDER BY c.name ASC';
+      allSql += ` ORDER BY ${effectiveOrderExpr} ASC, c.name ASC`;
       const [allRows] = await db.execute(allSql, allParams);
       const formattedAll = await formatCategoriesWithLocations(allRows);
       return res.status(200).json({
@@ -127,13 +159,13 @@ async function getCategories(req, res) {
     const limitNum = Math.max(1, parseInt(limit, 10) || 20);
     const offset = (pageNum - 1) * limitNum;
 
-    let countSql = `SELECT COUNT(*) as total FROM categories c WHERE c.business_id = ? AND ${locFilter.clause}`;
-    let dataSql = `SELECT c.* FROM categories c WHERE c.business_id = ? AND ${locFilter.clause}`;
-    const queryParams = [businessId, ...locFilter.params];
+    let countSql = `SELECT COUNT(*) as total FROM categories c ${joinSql} WHERE ${whereBase}`;
+    let dataSql = `SELECT ${selectFields} FROM categories c ${joinSql} WHERE ${whereBase}`;
+    const queryParams = [...baseParams];
 
     if (status) {
-      countSql += ' AND c.status = ?';
-      dataSql += ' AND c.status = ?';
+      countSql += ` AND ${effectiveStatusExpr} = ?`;
+      dataSql += ` AND ${effectiveStatusExpr} = ?`;
       queryParams.push(status);
     }
 
@@ -144,7 +176,7 @@ async function getCategories(req, res) {
       queryParams.push(term, term);
     }
 
-    dataSql += ` ORDER BY c.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
+    dataSql += ` ORDER BY ${effectiveOrderExpr} ASC, c.created_at DESC LIMIT ${limitNum} OFFSET ${offset}`;
 
     const [countResult] = await db.execute(countSql, queryParams);
     const total = countResult[0].total;
@@ -181,11 +213,28 @@ async function getCategoryById(req, res) {
   try {
     const businessId = req.businessId;
     const { id } = req.params;
-    const locFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
-    const [rows] = await db.execute(
-      `SELECT c.* FROM categories c WHERE c.id = ? AND c.business_id = ? AND ${locFilter.clause}`,
-      [id, businessId, ...locFilter.params]
-    );
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+
+    let rows;
+    if (singleLocId) {
+      [rows] = await db.execute(
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
+                COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
+                c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
+           FROM categories c
+           INNER JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?
+          WHERE c.id = ? AND c.business_id = ?`,
+        [singleLocId, id, businessId]
+      );
+    } else {
+      const locFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
+      [rows] = await db.execute(
+        `SELECT c.*, COALESCE(c.display_order, 0) AS display_order
+           FROM categories c
+          WHERE c.id = ? AND c.business_id = ? AND ${locFilter.clause}`,
+        [id, businessId, ...locFilter.params]
+      );
+    }
 
     if (rows.length === 0) {
       return res.status(404).json({
@@ -216,32 +265,22 @@ async function updateCategory(req, res) {
   try {
     const businessId = req.businessId;
     const { id } = req.params;
-    const { name, description, status } = req.body;
+    const { name, description, status, display_order, edit_scope, update_master } = req.body;
 
-    if (!name || String(name).trim() === '') {
-      return res.status(400).json({
-        success: false,
-        message: 'Category name is required.',
-      });
-    }
-
-    const trimmedName = String(name).trim();
-    const categoryStatus = status === 'Inactive' ? 'Inactive' : 'Active';
-
-    // Check if category exists for this business & authorized location scope
-    const locAccessFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
-    const [existing] = await db.execute(
-      `SELECT c.id FROM categories c WHERE c.id = ? AND c.business_id = ?`,
+    const [existingRows] = await db.execute(
+      'SELECT * FROM categories WHERE id = ? AND business_id = ?',
       [id, businessId]
     );
-    if (existing.length === 0) {
+    if (existingRows.length === 0) {
       return res.status(404).json({
         success: false,
         message: 'Category not found for this business.',
       });
     }
+    const existing = existingRows[0];
 
     if (req.user && req.user.role === 'Staff') {
+      const locAccessFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
       const [authHit] = await db.execute(
         `SELECT c.id FROM categories c WHERE c.id = ? AND ${locAccessFilter.clause}`,
         [id, ...locAccessFilter.params]
@@ -250,6 +289,137 @@ async function updateCategory(req, res) {
         return res.status(403).json({ success: false, message: 'Forbidden: Category outside your authorized locations.' });
       }
     }
+
+    const scope = String(edit_scope || '').trim().toLowerCase();
+    const newLocationAssignments = parseNewLocationAssignments(req.body.new_location_assignments);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    const categoryStatus = status !== undefined
+      ? (status === 'Inactive' ? 'Inactive' : 'Active')
+      : existing.status;
+    const displayOrder = parseDisplayOrder(display_order, Number(existing.display_order || 0));
+
+    if (scope === 'assign_locations') {
+      if (newLocationAssignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
+      }
+      let baseValues = { status: existing.status, display_order: Number(existing.display_order || 0) };
+      const baseLocId = parseInt(req.body.base_location_id, 10) || targetLocId;
+      if (baseLocId) {
+        const [ovRows] = await db.execute(
+          'SELECT status, display_order FROM category_locations WHERE category_id = ? AND location_id = ? LIMIT 1',
+          [id, baseLocId]
+        );
+        if (ovRows.length > 0) {
+          baseValues = {
+            status: ovRows[0].status || existing.status,
+            display_order: ovRows[0].display_order != null ? Number(ovRows[0].display_order) : Number(existing.display_order || 0),
+          };
+        }
+      }
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'category_locations',
+        fkColumn: 'category_id',
+        businessId,
+        entityId: id,
+        currentValues: baseValues,
+        newLocationAssignments,
+        allowedCols: CATEGORY_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      await conn.commit();
+
+      const [updated] = await db.execute('SELECT * FROM categories WHERE id = ? AND business_id = ?', [id, businessId]);
+      const [formatted] = await formatCategoriesWithLocations(updated);
+      return res.status(200).json({
+        success: true,
+        message: 'Category assigned to selected location(s) successfully.',
+        category: formatted,
+      });
+    }
+
+    if (scope === 'location') {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'Target location_id is required for location-scoped edit.' });
+      }
+      const locCheck = await resolveWriteLocationIds({ ...req, body: { ...req.body, location_id: targetLocId } }, { multi: false, requireActive: false });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+
+      if (update_master === true && name !== undefined) {
+        const trimmedName = String(name).trim();
+        if (!trimmedName) {
+          await conn.rollback();
+          return res.status(400).json({ success: false, message: 'Category name is required.' });
+        }
+        const [duplicate] = await conn.execute(
+          'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ?',
+          [trimmedName, id, businessId]
+        );
+        if (duplicate.length > 0) {
+          await conn.rollback();
+          return res.status(409).json({ success: false, message: 'Category name already exists for this business.' });
+        }
+        await conn.execute(
+          'UPDATE categories SET name = ?, description = ? WHERE id = ? AND business_id = ?',
+          [trimmedName, description !== undefined ? (description ? String(description).trim() : null) : existing.description, id, businessId]
+        );
+      }
+
+      const locValues = { status: categoryStatus, display_order: displayOrder };
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'category_locations',
+        fkColumn: 'category_id',
+        businessId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: locValues,
+        newLocationAssignments,
+        allowedCols: CATEGORY_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+
+      await conn.commit();
+
+      const [updated] = await db.execute(
+        `SELECT c.id, c.name, c.description, COALESCE(loc_ov.status, c.status) AS status,
+                COALESCE(loc_ov.display_order, c.display_order, 0) AS display_order,
+                c.created_at, COALESCE(loc_ov.updated_at, c.updated_at) AS updated_at, c.business_id
+           FROM categories c
+           LEFT JOIN category_locations loc_ov ON loc_ov.category_id = c.id AND loc_ov.location_id = ?
+          WHERE c.id = ? AND c.business_id = ?`,
+        [targetLocId, id, businessId]
+      );
+      const [formatted] = await formatCategoriesWithLocations(updated);
+      return res.status(200).json({
+        success: true,
+        message: 'Category updated for selected location.',
+        category: formatted,
+      });
+    }
+
+    // Legacy / master edit flow
+    if (!name || String(name).trim() === '') {
+      return res.status(400).json({
+        success: false,
+        message: 'Category name is required.',
+      });
+    }
+    const trimmedName = String(name).trim();
 
     let nextLocationIds = null;
     if (req.body.location_ids !== undefined || req.body.location_id !== undefined) {
@@ -260,12 +430,10 @@ async function updateCategory(req, res) {
       nextLocationIds = locCheck.locationIds;
     }
 
-    // Check duplicate name within this business
     const [duplicate] = await db.execute(
       'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND id != ? AND business_id = ?',
       [trimmedName, id, businessId]
     );
-
     if (duplicate.length > 0) {
       return res.status(409).json({
         success: false,
@@ -278,12 +446,13 @@ async function updateCategory(req, res) {
 
     await conn.execute(
       `UPDATE categories
-          SET name = ?, description = ?, status = ?
+          SET name = ?, description = ?, status = ?, display_order = ?
         WHERE id = ? AND business_id = ?`,
       [
         trimmedName,
         description ? String(description).trim() : null,
         categoryStatus,
+        displayOrder,
         id,
         businessId,
       ]

@@ -1,5 +1,12 @@
 const db = require('../config/db');
-const { hydrateLocationsMap, syncEntityLocations } = require('./locationValidator');
+const {
+  hydrateLocationsMap,
+  hydrateLocationOverridesMap,
+  syncEntityLocations,
+} = require('./locationValidator');
+
+const MODIFIER_OVERRIDE_COLS = ['price', 'status'];
+const MODIFIER_SET_OVERRIDE_COLS = ['min_selection', 'max_selection', 'status'];
 
 function roundMoney(value) {
   const n = Number(value || 0);
@@ -132,18 +139,29 @@ async function fetchModifiersForBusiness(
     allowedLocationIds = null,
   } = {}
 ) {
-  const params = [String(businessId), String(businessId)];
+  const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const params = singleLocId
+    ? [singleLocId, String(businessId), String(businessId)]
+    : [String(businessId), String(businessId)];
+  const joinSql = singleLocId
+    ? 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
+    : '';
+  const effPrice = singleLocId ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
+  const effStatus = singleLocId ? 'COALESCE(ml_ov.status, m.status) AS status' : 'm.status';
+  const effUpdated = singleLocId ? 'COALESCE(ml_ov.updated_at, m.updated_at) AS updated_at' : 'm.updated_at';
+
   let sql = `
     SELECT m.id,
            m.business_id,
            m.name,
-           m.price,
-           m.status,
+           ${effPrice},
+           ${effStatus},
            m.is_deleted,
            m.created_at,
-           m.updated_at,
+           ${effUpdated},
            COALESCE(sc.set_count, 0) AS modifier_set_count
       FROM modifiers m
+      ${joinSql}
       LEFT JOIN (
         SELECT msm.modifier_id,
                COUNT(DISTINCT ms.id) AS set_count
@@ -157,10 +175,7 @@ async function fetchModifiersForBusiness(
      WHERE m.business_id = ?
   `;
 
-  if (locationId && Number.isFinite(Number(locationId))) {
-    sql += ' AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id = ?)';
-    params.push(Number(locationId));
-  } else if (Array.isArray(allowedLocationIds)) {
+  if (!singleLocId && Array.isArray(allowedLocationIds)) {
     const cleanAllowed = parsePositiveIntArray(allowedLocationIds);
     if (cleanAllowed.length === 0) return [];
     sql += ` AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
@@ -171,7 +186,7 @@ async function fetchModifiersForBusiness(
     sql += ' AND m.is_deleted = 0';
   }
   if (activeOnly) {
-    sql += " AND m.status = 'Active'";
+    sql += singleLocId ? " AND COALESCE(ml_ov.status, m.status) = 'Active'" : " AND m.status = 'Active'";
   }
   if (Array.isArray(ids)) {
     const cleanIds = parsePositiveIntArray(ids);
@@ -187,8 +202,15 @@ async function fetchModifiersForBusiness(
   sql += ' ORDER BY m.name ASC, m.id ASC';
 
   const [rows] = await runner.execute(sql, params);
-  const locMap = await hydrateLocationsMap('modifier_locations', 'modifier_id', rows.map((r) => r.id), runner);
-  return rows.map((r) => formatModifierRow(r, locMap.get(Number(r.id)) || []));
+  const rowIds = rows.map((r) => r.id);
+  const [locMap, ovMap] = await Promise.all([
+    hydrateLocationsMap('modifier_locations', 'modifier_id', rowIds, runner),
+    hydrateLocationOverridesMap('modifier_locations', 'modifier_id', rowIds, MODIFIER_OVERRIDE_COLS, runner),
+  ]);
+  return rows.map((r) => ({
+    ...formatModifierRow(r, locMap.get(Number(r.id)) || []),
+    location_overrides: ovMap.get(Number(r.id)) || [],
+  }));
 }
 
 async function fetchModifierSetsForBusiness(
@@ -204,26 +226,33 @@ async function fetchModifierSetsForBusiness(
   } = {}
 ) {
   const biz = String(businessId);
-  const params = [biz];
+  const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const params = singleLocId ? [singleLocId, biz] : [biz];
+  const joinSql = singleLocId
+    ? 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?'
+    : '';
+  const effMin = singleLocId ? 'COALESCE(msl_ov.min_selection, ms.min_selection) AS min_selection' : 'ms.min_selection';
+  const effMax = singleLocId ? 'COALESCE(msl_ov.max_selection, ms.max_selection) AS max_selection' : 'ms.max_selection';
+  const effStatus = singleLocId ? 'COALESCE(msl_ov.status, ms.status) AS status' : 'ms.status';
+  const effUpdated = singleLocId ? 'COALESCE(msl_ov.updated_at, ms.updated_at) AS updated_at' : 'ms.updated_at';
+
   let sql = `
     SELECT ms.id,
            ms.business_id,
            ms.name,
-           ms.min_selection,
-           ms.max_selection,
-           ms.status,
+           ${effMin},
+           ${effMax},
+           ${effStatus},
            ms.is_deleted,
            ms.created_at,
-           ms.updated_at
+           ${effUpdated}
       FROM modifier_sets ms
+      ${joinSql}
      WHERE ms.business_id = ?
        AND ms.is_deleted = 0
   `;
 
-  if (locationId && Number.isFinite(Number(locationId))) {
-    sql += ' AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id = ?)';
-    params.push(Number(locationId));
-  } else if (Array.isArray(allowedLocationIds)) {
+  if (!singleLocId && Array.isArray(allowedLocationIds)) {
     const cleanAllowed = parsePositiveIntArray(allowedLocationIds);
     if (cleanAllowed.length === 0) return [];
     sql += ` AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
@@ -231,7 +260,7 @@ async function fetchModifierSetsForBusiness(
   }
 
   if (activeOnly) {
-    sql += " AND ms.status = 'Active'";
+    sql += singleLocId ? " AND COALESCE(msl_ov.status, ms.status) = 'Active'" : " AND ms.status = 'Active'";
   }
   if (Array.isArray(ids)) {
     const cleanIds = parsePositiveIntArray(ids);
@@ -293,25 +322,32 @@ async function fetchModifierSetsForBusiness(
     [biz, ...setIds]
   );
 
+  const modJoinSql = singleLocId
+    ? 'LEFT JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
+    : '';
+  const modPriceSel = singleLocId ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
+  const modStatusSel = singleLocId ? 'COALESCE(ml_ov.status, m.status) AS status' : 'm.status';
   let modSql = `
     SELECT msm.modifier_set_id,
            msm.modifier_id,
            msm.display_order,
            m.name,
-           m.price,
-           m.status
+           ${modPriceSel},
+           ${modStatusSel}
       FROM modifier_set_modifiers msm
      INNER JOIN modifiers m ON m.id = msm.modifier_id
+     ${modJoinSql}
      WHERE msm.business_id = ?
        AND m.is_deleted = 0
        AND msm.modifier_set_id IN (${ph})
   `;
   if (activeModifiersOnly) {
-    modSql += " AND m.status = 'Active'";
+    modSql += singleLocId ? " AND COALESCE(ml_ov.status, m.status) = 'Active'" : " AND m.status = 'Active'";
   }
   modSql += ' ORDER BY msm.display_order ASC, msm.id ASC';
 
-  const [modMapRows] = await runner.execute(modSql, [biz, ...setIds]);
+  const modQueryParams = singleLocId ? [singleLocId, biz, ...setIds] : [biz, ...setIds];
+  const [modMapRows] = await runner.execute(modSql, modQueryParams);
 
   const productsBySet = new Map();
   for (const row of productMapRows) {
@@ -345,7 +381,10 @@ async function fetchModifierSetsForBusiness(
     });
   }
 
-  const setLocMap = await hydrateLocationsMap('modifier_set_locations', 'modifier_set_id', setIds, runner);
+  const [setLocMap, setOvMap] = await Promise.all([
+    hydrateLocationsMap('modifier_set_locations', 'modifier_set_id', setIds, runner),
+    hydrateLocationOverridesMap('modifier_set_locations', 'modifier_set_id', setIds, MODIFIER_SET_OVERRIDE_COLS, runner),
+  ]);
 
   return setRows.map((ms) => {
     const sid = Number(ms.id);
@@ -358,6 +397,7 @@ async function fetchModifierSetsForBusiness(
       location_id: locs[0]?.id || null,
       location_ids: locs.map((l) => l.id),
       locations: locs,
+      location_overrides: setOvMap.get(sid) || [],
       name: ms.name,
       min_selection: Number(ms.min_selection || 0),
       max_selection: Math.max(1, Number(ms.max_selection || 1)),
@@ -383,26 +423,30 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
 
   const biz = String(businessId);
   const ph = cleanIds.map(() => '?').join(', ');
-  const locClause = locationId && Number.isFinite(Number(locationId))
-    ? ' AND EXISTS (SELECT 1 FROM modifier_set_locations msl WHERE msl.modifier_set_id = ms.id AND msl.location_id = ?)'
+  const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const setJoinSql = locIdNum
+    ? 'INNER JOIN modifier_set_locations msl_ov ON msl_ov.modifier_set_id = ms.id AND msl_ov.location_id = ?'
     : '';
-  const linkParams = [biz, ...cleanIds];
-  if (locationId && Number.isFinite(Number(locationId))) linkParams.push(Number(locationId));
+  const setMinSel = locIdNum ? 'COALESCE(msl_ov.min_selection, ms.min_selection) AS min_selection' : 'ms.min_selection';
+  const setMaxSel = locIdNum ? 'COALESCE(msl_ov.max_selection, ms.max_selection) AS max_selection' : 'ms.max_selection';
+  const setStatusCond = locIdNum ? "COALESCE(msl_ov.status, ms.status) = 'Active'" : "ms.status = 'Active'";
+  const linkParams = locIdNum ? [locIdNum, biz, ...cleanIds] : [biz, ...cleanIds];
 
   const [setLinks] = await runner.execute(
     `SELECT msp.product_id,
             msp.display_order AS set_display_order,
             ms.id AS modifier_set_id,
             ms.name AS modifier_set_name,
-            ms.min_selection,
-            ms.max_selection,
-            ms.status
+            ${setMinSel},
+            ${setMaxSel},
+            'Active' AS status
        FROM modifier_set_products msp
       INNER JOIN modifier_sets ms ON ms.id = msp.modifier_set_id
+      ${setJoinSql}
       WHERE msp.business_id = ?
         AND msp.product_id IN (${ph})
         AND ms.is_deleted = 0
-        AND ms.status = 'Active'${locClause}
+        AND ${setStatusCond}
       ORDER BY msp.product_id ASC, msp.display_order ASC, ms.id ASC`,
     linkParams
   );
@@ -413,25 +457,27 @@ async function getActiveModifierSetsForProductIds(runner = db, businessId, produ
 
   const uniqueSetIds = [...new Set(setLinks.map((r) => Number(r.modifier_set_id)))];
   const setPh = uniqueSetIds.map(() => '?').join(', ');
-  const modLocClause = locationId && Number.isFinite(Number(locationId))
-    ? ' AND EXISTS (SELECT 1 FROM modifier_locations ml WHERE ml.modifier_id = m.id AND ml.location_id = ?)'
+  const modJoinSql = locIdNum
+    ? 'INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?'
     : '';
-  const modParams = [biz, ...uniqueSetIds];
-  if (locationId && Number.isFinite(Number(locationId))) modParams.push(Number(locationId));
+  const modPriceSel = locIdNum ? 'COALESCE(ml_ov.price, m.price) AS price' : 'm.price';
+  const modStatusCond = locIdNum ? "COALESCE(ml_ov.status, m.status) = 'Active'" : "m.status = 'Active'";
+  const modParams = locIdNum ? [locIdNum, biz, ...uniqueSetIds] : [biz, ...uniqueSetIds];
 
   const [modRows] = await runner.execute(
     `SELECT msm.modifier_set_id,
             msm.modifier_id,
             msm.display_order,
             m.name,
-            m.price,
-            m.status
+            ${modPriceSel},
+            'Active' AS status
        FROM modifier_set_modifiers msm
       INNER JOIN modifiers m ON m.id = msm.modifier_id
+      ${modJoinSql}
       WHERE msm.business_id = ?
         AND msm.modifier_set_id IN (${setPh})
         AND m.is_deleted = 0
-        AND m.status = 'Active'${modLocClause}
+        AND ${modStatusCond}
       ORDER BY msm.display_order ASC, msm.id ASC`,
     modParams
   );
@@ -798,7 +844,7 @@ async function validateAndResolveProductModifierSelections(
   businessId,
   product,
   requestedModifiers = [],
-  { includedProduct = null } = {}
+  { includedProduct = null, locationId = null } = {}
 ) {
   const targetProductId = Number(includedProduct ? includedProduct.id : product.id);
   const targetProductName = includedProduct ? includedProduct.name : product.name;
@@ -807,7 +853,7 @@ async function validateAndResolveProductModifierSelections(
     : roundMoney(product.price);
 
   const reqList = Array.isArray(requestedModifiers) ? requestedModifiers : [];
-  const setsMap = await getActiveModifierSetsForProductIds(runner, businessId, [targetProductId]);
+  const setsMap = await getActiveModifierSetsForProductIds(runner, businessId, [targetProductId], locationId);
   const activeSets = setsMap[targetProductId] || [];
 
   if (activeSets.length === 0) {
@@ -816,14 +862,23 @@ async function validateAndResolveProductModifierSelections(
       return { valid: true, resolved: [], modifiersTotal: 0 };
     }
 
-    const [bizModifierRows] = await runner.execute(
-      `SELECT id, name, price
-         FROM modifiers
-        WHERE business_id = ?
-          AND is_deleted = 0
-          AND status = 'Active'`,
-      [String(businessId || '').trim()]
-    );
+    const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+    const modSql = locIdNum
+      ? `SELECT m.id, m.name, COALESCE(ml_ov.price, m.price) AS price
+           FROM modifiers m
+           INNER JOIN modifier_locations ml_ov ON ml_ov.modifier_id = m.id AND ml_ov.location_id = ?
+          WHERE m.business_id = ?
+            AND m.is_deleted = 0
+            AND COALESCE(ml_ov.status, m.status) = 'Active'`
+      : `SELECT id, name, price
+           FROM modifiers
+          WHERE business_id = ?
+            AND is_deleted = 0
+            AND status = 'Active'`;
+    const modParams = locIdNum
+      ? [locIdNum, String(businessId || '').trim()]
+      : [String(businessId || '').trim()];
+    const [bizModifierRows] = await runner.execute(modSql, modParams);
     const modById = new Map(bizModifierRows.map((r) => [Number(r.id), r]));
     const modByName = new Map(bizModifierRows.map((r) => [String(r.name).trim().toLowerCase(), r]));
 
@@ -1004,12 +1059,16 @@ async function resolveOrderItemsWithModifiers(
 
   if (prodIds.length > 0) {
     const ph = prodIds.map(() => '?').join(', ');
-    const [prodRows] = await runner.execute(
-      `SELECT id, business_id, name, price, product_type, category_id
-         FROM products
-        WHERE business_id = ? AND id IN (${ph})`,
-      [biz, ...prodIds]
-    );
+    const prodSql = locIdNum
+      ? `SELECT p.id, p.business_id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.product_type, p.category_id
+           FROM products p
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+          WHERE p.business_id = ? AND p.id IN (${ph})`
+      : `SELECT id, business_id, name, price, product_type, category_id
+           FROM products
+          WHERE business_id = ? AND id IN (${ph})`;
+    const prodParams = locIdNum ? [locIdNum, biz, ...prodIds] : [biz, ...prodIds];
+    const [prodRows] = await runner.execute(prodSql, prodParams);
     for (const p of prodRows) {
       productById.set(Number(p.id), p);
     }
@@ -1033,14 +1092,20 @@ async function resolveOrderItemsWithModifiers(
       .map((p) => Number(p.id));
     if (comboIds.length > 0) {
       const cph = comboIds.map(() => '?').join(', ');
-      const [ciRows] = await runner.execute(
-        `SELECT ci.combo_id, p.id, p.name, p.price, p.product_type, p.category_id
-           FROM combo_items ci
-          INNER JOIN products p ON p.id = ci.item_product_id
-          WHERE ci.combo_id IN (${cph})
-          ORDER BY p.id ASC`,
-        comboIds
-      );
+      const comboSql = locIdNum
+        ? `SELECT ci.combo_id, p.id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.product_type, p.category_id
+             FROM combo_items ci
+            INNER JOIN products p ON p.id = ci.item_product_id
+             LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+            WHERE ci.combo_id IN (${cph})
+            ORDER BY p.id ASC`
+        : `SELECT ci.combo_id, p.id, p.name, p.price, p.product_type, p.category_id
+             FROM combo_items ci
+            INNER JOIN products p ON p.id = ci.item_product_id
+            WHERE ci.combo_id IN (${cph})
+            ORDER BY p.id ASC`;
+      const comboParams = locIdNum ? [locIdNum, ...comboIds] : comboIds;
+      const [ciRows] = await runner.execute(comboSql, comboParams);
       for (const r of ciRows) {
         const cid = Number(r.combo_id);
         if (!comboItemsByComboId.has(cid)) comboItemsByComboId.set(cid, []);
@@ -1168,7 +1233,7 @@ async function resolveOrderItemsWithModifiers(
           biz,
           dbProduct,
           reqModsForIncluded,
-          { includedProduct: ci }
+          { includedProduct: ci, locationId: locIdNum }
         );
         if (!modRes.valid) {
           return { ok: false, message: modRes.error };
@@ -1211,7 +1276,8 @@ async function resolveOrderItemsWithModifiers(
         runner,
         biz,
         dbProduct,
-        reqMods
+        reqMods,
+        { locationId: locIdNum }
       );
       if (!modRes.valid) {
         return { ok: false, message: modRes.error };

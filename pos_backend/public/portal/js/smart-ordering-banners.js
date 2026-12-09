@@ -386,46 +386,101 @@
   });
   var editLocPicker = null;
   var editingBannerId = null;
+  var editingBannerLoc = null;
+
+  function openBannerFormForLocation(img, loc) {
+    editingBannerId = img.id;
+    editingBannerLoc = loc || null;
+    var eff = (img && loc) ? Portal.getEffectiveValuesForLocation(img, loc.id) : img;
+    var errEl = document.getElementById('banner-edit-alert');
+    if (errEl) { errEl.textContent = ''; errEl.classList.remove('show'); }
+
+    Portal.renderEditingLocationBanner('banner-edit-loc-banner', editingBannerLoc);
+    document.getElementById('banner-edit-title').value = eff.title || '';
+    var ordEl = document.getElementById('banner-edit-order');
+    if (ordEl) ordEl.value = eff.display_order !== undefined && eff.display_order !== null ? String(eff.display_order) : '0';
+    var actEl = document.getElementById('banner-edit-active');
+    if (actEl) actEl.checked = Boolean(eff.is_active);
+
+    var lp = document.getElementById('banner-edit-location-picker');
+    editLocPicker = null;
+    if (lp) { lp.innerHTML = ''; lp.style.display = 'none'; }
+    Portal.openModal('banner-edit-modal');
+  }
 
   function openBannerEditModal(id) {
     var img = allImages.find(function (x) { return String(x.id) === String(id); });
     if (!img) return;
-    editingBannerId = img.id;
-    var errEl = document.getElementById('banner-edit-alert');
-    if (errEl) { errEl.textContent = ''; errEl.classList.remove('show'); }
-    document.getElementById('banner-edit-title').value = img.title || '';
-    editLocPicker = Portal.LocationPicker.mount('banner-edit-location-picker', {
-      mode: 'multi',
-      includeInactive: true,
-      selectedIds: img.location_ids || (img.location_id ? [img.location_id] : []),
-      label: 'Visible in Locations',
+
+    var IMG_FIELDS = [
+      { name: 'title', label: 'Title / Caption', type: 'text', defaultValue: '' },
+      { name: 'display_order', label: 'Display Order', type: 'number', min: 0, step: 1, defaultValue: 0 },
+      { name: 'is_active', label: 'Active at this Location', type: 'checkbox', valueType: 'int', defaultValue: 1 },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Smart Order Image — ' + (img.title || img.image_type || 'Image'),
+      record: img,
+      fields: IMG_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          title: eff.title || '',
+          display_order: eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 0,
+          is_active: Boolean(eff.is_active) ? 1 : 0,
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || img;
+        return (eff.is_active ? 'Active' : 'Inactive') + ' • Order: ' + (eff.display_order ?? 0) + (eff.title ? (' • ' + eff.title) : '');
+      },
+      onSelectLocation: function (loc) {
+        openBannerFormForLocation(img, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Portal.Api.put('/api/smart-order/images/' + img.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Image assigned to selected location(s).', 'success');
+          loadAllData();
+        });
+      },
     });
-    Portal.openModal('banner-edit-modal');
   }
 
   var editCloseBtn = document.getElementById('banner-edit-close');
   var editCancelBtn = document.getElementById('banner-edit-cancel');
   var editForm = document.getElementById('banner-edit-form');
-  if (editCloseBtn) editCloseBtn.addEventListener('click', function () { Portal.closeModal('banner-edit-modal'); });
-  if (editCancelBtn) editCancelBtn.addEventListener('click', function () { Portal.closeModal('banner-edit-modal'); });
+  if (editCloseBtn) editCloseBtn.addEventListener('click', function () { editingBannerLoc = null; Portal.closeModal('banner-edit-modal'); });
+  if (editCancelBtn) editCancelBtn.addEventListener('click', function () { editingBannerLoc = null; Portal.closeModal('banner-edit-modal'); });
   Portal.bindModalDismiss('banner-edit-modal');
   if (editForm) {
     editForm.addEventListener('submit', function (e) {
       e.preventDefault();
       if (!editingBannerId) return;
       var errEl = document.getElementById('banner-edit-alert');
-      var locErr = editLocPicker ? editLocPicker.validate() : null;
-      if (locErr) {
-        if (errEl) { errEl.textContent = locErr; errEl.classList.add('show'); }
-        return;
-      }
       var saveBtn = document.getElementById('banner-edit-save');
       if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
-      Portal.Api.put('/api/smart-order/images/' + editingBannerId, {
+      var ordEl = document.getElementById('banner-edit-order');
+      var actEl = document.getElementById('banner-edit-active');
+      var payload = {
         title: document.getElementById('banner-edit-title').value.trim() || null,
-        location_ids: editLocPicker ? editLocPicker.getSelectedIds() : undefined,
-      })
+        display_order: ordEl ? (parseInt(ordEl.value, 10) || 0) : 0,
+        is_active: actEl ? Boolean(actEl.checked) : true,
+      };
+      var reqOpts;
+      if (editingBannerLoc) {
+        payload.edit_scope = 'location';
+        payload.location_id = editingBannerLoc.id;
+        reqOpts = { locationId: editingBannerLoc.id };
+      } else if (editLocPicker) {
+        payload.location_ids = editLocPicker.getSelectedIds();
+      }
+      Portal.Api.put('/api/smart-order/images/' + editingBannerId, payload, reqOpts)
         .then(function () {
+          editingBannerLoc = null;
           Portal.closeModal('banner-edit-modal');
           toast('Image details updated.', 'success');
           loadAllData();

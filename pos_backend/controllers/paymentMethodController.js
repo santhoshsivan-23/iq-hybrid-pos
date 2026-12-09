@@ -3,9 +3,15 @@ const { resolveBusinessIdFromReq } = require('../utils/businessValidator');
 const {
   buildJunctionLocationFilterSql,
   resolveWriteLocationIds,
-  hydrateLocationsMap,
+  attachLocationMetadata,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
 } = require('../utils/locationValidator');
+
+const PM_OVERRIDE_COLS = ['is_enabled', 'display_order', 'available_in'];
 
 async function authorizePaymentMethodAccess(pmId, req) {
   if (!req || !req.locationScope) return true;
@@ -21,14 +27,12 @@ async function authorizePaymentMethodAccess(pmId, req) {
   return pmLocs.includes(Number(req.locationId));
 }
 
-function attachLocationsToPaymentMethod(row, locs = []) {
-  if (!row) return row;
-  return {
-    ...row,
-    location_id: locs[0]?.id || null,
-    location_ids: locs.map((l) => l.id),
-    locations: locs,
-  };
+async function formatPaymentMethodsWithLocations(rows) {
+  return attachLocationMetadata(rows, {
+    junctionTable: 'payment_method_locations',
+    fkColumn: 'payment_method_id',
+    overrideCols: PM_OVERRIDE_COLS,
+  });
 }
 
 const VALID_CHANNELS = ['POS', 'Smart Ordering', 'Both'];
@@ -79,12 +83,27 @@ async function getPaymentMethods(req, res) {
       });
     }
 
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const locFilter = buildJunctionLocationFilterSql('payment_method_locations', 'payment_method_id', 'pm', req);
-    const conditions = ['pm.business_id = ?', locFilter.clause];
-    const params = [businessId, ...locFilter.params];
+
+    const joinSql = singleLocId
+      ? 'INNER JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?'
+      : '';
+    const selectFields = singleLocId
+      ? `pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+         COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
+         COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
+         COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
+         pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at`
+      : 'pm.*';
+    const conditions = singleLocId ? ['pm.business_id = ?'] : ['pm.business_id = ?', locFilter.clause];
+    const params = singleLocId ? [singleLocId, businessId] : [businessId, ...locFilter.params];
+    const effEnabled = singleLocId ? 'COALESCE(pml_ov.is_enabled, pm.is_enabled)' : 'pm.is_enabled';
+    const effAvail = singleLocId ? 'COALESCE(pml_ov.available_in, pm.available_in)' : 'pm.available_in';
+    const effOrder = singleLocId ? 'COALESCE(pml_ov.display_order, pm.display_order)' : 'pm.display_order';
 
     if (enabled_only === 'true' || enabled_only === '1') {
-      conditions.push('pm.is_enabled = 1');
+      conditions.push(`${effEnabled} = 1`);
     }
 
     if (channel !== undefined && String(channel).trim() !== '') {
@@ -96,24 +115,24 @@ async function getPaymentMethods(req, res) {
         });
       }
       if (normalized === 'POS') {
-        conditions.push("pm.available_in IN ('POS', 'Both')");
+        conditions.push(`${effAvail} IN ('POS', 'Both')`);
       } else if (normalized === 'Smart Ordering') {
-        conditions.push("pm.available_in IN ('Smart Ordering', 'Both')");
+        conditions.push(`${effAvail} IN ('Smart Ordering', 'Both')`);
       } else {
-        conditions.push("pm.available_in = 'Both'");
+        conditions.push(`${effAvail} = 'Both'`);
       }
     }
 
-    let sql = 'SELECT pm.* FROM payment_methods pm WHERE ' + conditions.join(' AND ');
-    sql += ' ORDER BY pm.display_order ASC, pm.id ASC';
+    let sql = `SELECT ${selectFields} FROM payment_methods pm ${joinSql} WHERE ` + conditions.join(' AND ');
+    sql += ` ORDER BY ${effOrder} ASC, pm.id ASC`;
 
     const [rows] = await db.execute(sql, params);
-    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', rows.map((r) => r.id), db);
-    const hydrated = rows.map((r) => attachLocationsToPaymentMethod(r, locMap.get(Number(r.id)) || []));
+    const hydrated = await formatPaymentMethodsWithLocations(rows);
 
     return res.status(200).json({
       success: true,
       business_id: businessId,
+      location_id: singleLocId,
       payment_methods: hydrated,
     });
   } catch (error) {
@@ -204,18 +223,29 @@ async function addPaymentMethod(req, res) {
       'INSERT INTO payment_methods (business_id, name, code, is_enabled, display_order, available_in, is_permanent) VALUES (?, ?, ?, ?, ?, ?, 0)',
       [businessId, trimmedName, cleanCode, enabledVal, orderVal, normalizedChannel]
     );
-    await syncEntityLocations(db, 'payment_method_locations', 'payment_method_id', businessId, result.insertId, writeLocationIds);
+    await upsertEntityLocationOverrides(
+      db,
+      'payment_method_locations',
+      'payment_method_id',
+      businessId,
+      result.insertId,
+      writeLocationIds.map((lid) => ({
+        location_id: lid,
+        values: { is_enabled: enabledVal, display_order: orderVal, available_in: normalizedChannel },
+      })),
+      PM_OVERRIDE_COLS
+    );
 
     const [newRow] = await db.execute(
       'SELECT * FROM payment_methods WHERE id = ? AND business_id = ?',
       [result.insertId, businessId]
     );
-    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [result.insertId], db);
+    const [formatted] = await formatPaymentMethodsWithLocations(newRow);
 
     return res.status(201).json({
       success: true,
       message: 'Payment method created successfully.',
-      payment_method: attachLocationsToPaymentMethod(newRow[0], locMap.get(Number(result.insertId)) || []),
+      payment_method: formatted,
     });
   } catch (error) {
     console.error('addPaymentMethod error:', error);
@@ -241,7 +271,7 @@ async function updatePaymentMethod(req, res) {
     }
 
     const { id } = req.params;
-    const { name, code, is_enabled, display_order, available_in } = req.body;
+    const { name, code, is_enabled, display_order, available_in, edit_scope, update_master } = req.body;
 
     const [existing] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
     if (existing.length === 0) {
@@ -251,6 +281,142 @@ async function updatePaymentMethod(req, res) {
       return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
     }
 
+    const current = existing[0];
+    const permanentCash = isPermanentCashRow(current);
+    const scope = String(edit_scope || '').trim().toLowerCase();
+    const newLocationAssignments = parseNewLocationAssignments(req.body.new_location_assignments);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    if (scope === 'assign_locations') {
+      if (newLocationAssignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
+      }
+      let baseValues = {
+        is_enabled: Number(current.is_enabled),
+        display_order: Number(current.display_order || 0),
+        available_in: current.available_in || 'Both',
+      };
+      const baseLocId = parseInt(req.body.base_location_id, 10) || targetLocId;
+      if (baseLocId) {
+        const [ovRows] = await db.execute(
+          'SELECT is_enabled, display_order, available_in FROM payment_method_locations WHERE payment_method_id = ? AND location_id = ? LIMIT 1',
+          [id, baseLocId]
+        );
+        if (ovRows.length > 0) {
+          baseValues = {
+            is_enabled: ovRows[0].is_enabled != null ? Number(ovRows[0].is_enabled) : baseValues.is_enabled,
+            display_order: ovRows[0].display_order != null ? Number(ovRows[0].display_order) : baseValues.display_order,
+            available_in: ovRows[0].available_in || baseValues.available_in,
+          };
+        }
+      }
+      const applyRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'payment_method_locations',
+        fkColumn: 'payment_method_id',
+        businessId,
+        entityId: id,
+        currentValues: baseValues,
+        newLocationAssignments,
+        allowedCols: PM_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+      const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
+      return res.status(200).json({
+        success: true,
+        message: 'Payment method assigned to selected location(s) successfully.',
+        payment_method: formatted,
+      });
+    }
+
+    let updatedAvailableIn = current.available_in || 'Both';
+    if (available_in !== undefined) {
+      const normalizedChannel = normalizeChannel(available_in);
+      if (!normalizedChannel || !VALID_CHANNELS.includes(normalizedChannel)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Valid selection option (POS, Smart Ordering, or Both) is required.',
+        });
+      }
+      updatedAvailableIn = normalizedChannel;
+    }
+
+    const updatedEnabled = is_enabled !== undefined ? parseEnabledFlag(is_enabled) : current.is_enabled;
+    const updatedOrder = display_order !== undefined
+      ? (parseInt(display_order, 10) || 0)
+      : current.display_order;
+
+    if (scope === 'location') {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'Target location_id is required for location-scoped edit.' });
+      }
+      const locCheck = await resolveWriteLocationIds({ ...req, body: { ...req.body, location_id: targetLocId } }, { multi: false });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+
+      if (update_master === true && !permanentCash && (name !== undefined || code !== undefined)) {
+        const updatedName = name !== undefined ? String(name).trim() : current.name;
+        const updatedCode = code !== undefined ? String(code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') : current.code;
+        if (!updatedName || !updatedCode) {
+          return res.status(400).json({ success: false, message: 'Payment method name and code cannot be empty.' });
+        }
+        const [conflicts] = await db.execute(
+          'SELECT id FROM payment_methods WHERE business_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) AND id <> ? LIMIT 1',
+          [businessId, updatedName, updatedCode, id]
+        );
+        if (conflicts.length > 0) {
+          return res.status(409).json({ success: false, message: 'Another payment method with this name or code already exists.' });
+        }
+        await db.execute(
+          'UPDATE payment_methods SET name = ?, code = ? WHERE id = ? AND business_id = ?',
+          [updatedName, updatedCode, id, businessId]
+        );
+      }
+
+      const locValues = {
+        is_enabled: updatedEnabled,
+        display_order: updatedOrder,
+        available_in: updatedAvailableIn,
+      };
+      const applyRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'payment_method_locations',
+        fkColumn: 'payment_method_id',
+        businessId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: locValues,
+        newLocationAssignments,
+        allowedCols: PM_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+
+      const [updatedRow] = await db.execute(
+        `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+                COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
+                COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
+                COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
+                pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+           FROM payment_methods pm
+           LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
+          WHERE pm.id = ? AND pm.business_id = ?`,
+        [targetLocId, id, businessId]
+      );
+      const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
+      return res.status(200).json({
+        success: true,
+        message: 'Payment method updated for selected location.',
+        payment_method: formatted,
+      });
+    }
+
+    // Legacy / master edit flow
     let nextLocationIds = null;
     if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
       const locCheck = await resolveWriteLocationIds(req, { multi: true });
@@ -262,9 +428,6 @@ async function updatePaymentMethod(req, res) {
       }
       nextLocationIds = locCheck.locationIds;
     }
-
-    const current = existing[0];
-    const permanentCash = isPermanentCashRow(current);
 
     const updatedName = name !== undefined ? String(name).trim() : current.name;
     const updatedCode = code !== undefined
@@ -296,18 +459,6 @@ async function updatePaymentMethod(req, res) {
       }
     }
 
-    let updatedAvailableIn = current.available_in || 'Both';
-    if (available_in !== undefined) {
-      const normalizedChannel = normalizeChannel(available_in);
-      if (!normalizedChannel || !VALID_CHANNELS.includes(normalizedChannel)) {
-        return res.status(400).json({
-          success: false,
-          message: 'Valid selection option (POS, Smart Ordering, or Both) is required.',
-        });
-      }
-      updatedAvailableIn = normalizedChannel;
-    }
-
     const [conflicts] = await db.execute(
       'SELECT id FROM payment_methods WHERE business_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)) AND id <> ? LIMIT 1',
       [businessId, updatedName, updatedCode, id]
@@ -318,11 +469,6 @@ async function updatePaymentMethod(req, res) {
         message: 'Another payment method with this name or code already exists.',
       });
     }
-
-    const updatedEnabled = is_enabled !== undefined ? parseEnabledFlag(is_enabled) : current.is_enabled;
-    const updatedOrder = display_order !== undefined
-      ? (parseInt(display_order, 10) || 0)
-      : current.display_order;
 
     await db.execute(
       'UPDATE payment_methods SET name = ?, code = ?, is_enabled = ?, display_order = ?, available_in = ? WHERE id = ? AND business_id = ?',
@@ -341,12 +487,12 @@ async function updatePaymentMethod(req, res) {
     }
 
     const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
-    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [Number(id)], db);
+    const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
 
     return res.status(200).json({
       success: true,
       message: 'Payment method updated successfully.',
-      payment_method: attachLocationsToPaymentMethod(updatedRow[0], locMap.get(Number(id)) || []),
+      payment_method: formatted,
     });
   } catch (error) {
     console.error('updatePaymentMethod error:', error);
@@ -359,7 +505,7 @@ async function updatePaymentMethod(req, res) {
 
 /**
  * PUT /api/payment-methods/:id/toggle
- * Admin endpoint: Toggle enable/disable status of a payment method.
+ * Admin endpoint: Toggle enable/disable status of a payment method (location-scoped when single location active).
  */
 async function togglePaymentMethod(req, res) {
   try {
@@ -382,21 +528,53 @@ async function togglePaymentMethod(req, res) {
       return res.status(403).json({ success: false, message: 'Payment method belongs to another business location.' });
     }
 
-    let nextState;
-    if (is_enabled !== undefined) {
-      nextState = parseEnabledFlag(is_enabled);
-    } else {
-      nextState = existing[0].is_enabled === 1 ? 0 : 1;
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+    let currentEnabled = existing[0].is_enabled;
+    if (targetLocId) {
+      const [ovRows] = await db.execute(
+        'SELECT is_enabled FROM payment_method_locations WHERE payment_method_id = ? AND location_id = ? LIMIT 1',
+        [id, targetLocId]
+      );
+      if (ovRows.length > 0 && ovRows[0].is_enabled != null) {
+        currentEnabled = Number(ovRows[0].is_enabled);
+      }
     }
 
-    await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ? AND business_id = ?', [nextState, id, businessId]);
-    const [updatedRow] = await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
-    const locMap = await hydrateLocationsMap('payment_method_locations', 'payment_method_id', [Number(id)], db);
+    const nextState = is_enabled !== undefined ? parseEnabledFlag(is_enabled) : (currentEnabled === 1 ? 0 : 1);
+
+    if (targetLocId) {
+      await upsertEntityLocationOverrides(
+        db,
+        'payment_method_locations',
+        'payment_method_id',
+        businessId,
+        id,
+        [{ location_id: targetLocId, values: { is_enabled: nextState } }],
+        PM_OVERRIDE_COLS
+      );
+    } else {
+      await db.execute('UPDATE payment_methods SET is_enabled = ? WHERE id = ? AND business_id = ?', [nextState, id, businessId]);
+    }
+
+    const [updatedRow] = targetLocId
+      ? await db.execute(
+          `SELECT pm.id, pm.business_id, pm.name, pm.code, pm.is_permanent,
+                  COALESCE(pml_ov.is_enabled, pm.is_enabled) AS is_enabled,
+                  COALESCE(pml_ov.display_order, pm.display_order) AS display_order,
+                  COALESCE(pml_ov.available_in, pm.available_in) AS available_in,
+                  pm.created_at, COALESCE(pml_ov.updated_at, pm.updated_at) AS updated_at
+             FROM payment_methods pm
+             LEFT JOIN payment_method_locations pml_ov ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
+            WHERE pm.id = ? AND pm.business_id = ?`,
+          [targetLocId, id, businessId]
+        )
+      : await db.execute('SELECT * FROM payment_methods WHERE id = ? AND business_id = ?', [id, businessId]);
+    const [formatted] = await formatPaymentMethodsWithLocations(updatedRow);
 
     return res.status(200).json({
       success: true,
       message: `Payment method ${nextState === 1 ? 'enabled' : 'disabled'} successfully.`,
-      payment_method: attachLocationsToPaymentMethod(updatedRow[0], locMap.get(Number(id)) || []),
+      payment_method: formatted,
     });
   } catch (error) {
     console.error('togglePaymentMethod error:', error);

@@ -70,6 +70,7 @@
       <form id="modifier-form">
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="mod-edit-loc-banner" style="display:none;"></div>
 
           <div class="field">
             <label for="mod_name">Modifier Name *</label>
@@ -87,6 +88,13 @@
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
             </select>
+          </div>
+
+          <div class="field" id="mod-update-master-wrap" style="display:none;margin-top:-4px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="mod_update_master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update Modifier Name across all locations</span>
+            </label>
           </div>
 
           <div id="modifier-location-picker"></div>

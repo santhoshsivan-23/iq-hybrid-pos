@@ -3309,6 +3309,267 @@ async function ensureSalesCommissionSchema() {
 }
 
 /**
+ * Adds per-location override columns onto the `*_locations` junction tables so each
+ * business entity keeps one master record while supporting independent per-location
+ * values (price, stock, availability, tax rates, payment settings, printer maps, etc.).
+ */
+async function ensureJunctionOverrideColumns() {
+  if (await tableExists('categories')) {
+    await ensureColumn('categories', 'display_order', 'INT NOT NULL DEFAULT 0');
+  }
+
+  const specs = [
+    {
+      table: 'product_locations',
+      markerCol: 'price',
+      cols: [
+        ['price', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['stock', 'INT NOT NULL DEFAULT 0'],
+        ['track_stock', 'TINYINT(1) NULL DEFAULT NULL'],
+        ['stock_status', "ENUM('InStock', 'OutOfStock') NULL DEFAULT NULL"],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['serving_start_date', 'DATE NULL DEFAULT NULL'],
+        ['serving_end_date', 'DATE NULL DEFAULT NULL'],
+        ['serving_start_time', 'TIME NULL DEFAULT NULL'],
+        ['serving_end_time', 'TIME NULL DEFAULT NULL'],
+        ['serving_days', 'VARCHAR(64) NULL DEFAULT NULL'],
+        ['serving_sequence', 'INT NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE product_locations pl
+        INNER JOIN products p ON p.id = pl.product_id
+           SET pl.price = p.price,
+               pl.stock = COALESCE(p.stock, 0),
+               pl.track_stock = p.track_stock,
+               pl.stock_status = p.stock_status,
+               pl.status = p.status,
+               pl.serving_start_date = p.serving_start_date,
+               pl.serving_end_date = p.serving_end_date,
+               pl.serving_start_time = p.serving_start_time,
+               pl.serving_end_time = p.serving_end_time,
+               pl.serving_days = p.serving_days,
+               pl.serving_sequence = p.serving_sequence
+      `,
+    },
+    {
+      table: 'category_locations',
+      markerCol: 'status',
+      cols: [
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['display_order', 'INT NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE category_locations cl
+        INNER JOIN categories c ON c.id = cl.category_id
+           SET cl.status = c.status,
+               cl.display_order = COALESCE(c.display_order, 0)
+      `,
+    },
+    {
+      table: 'modifier_locations',
+      markerCol: 'price',
+      cols: [
+        ['price', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE modifier_locations ml
+        INNER JOIN modifiers m ON m.id = ml.modifier_id
+           SET ml.price = m.price,
+               ml.status = m.status
+      `,
+    },
+    {
+      table: 'modifier_set_locations',
+      markerCol: 'min_selection',
+      cols: [
+        ['min_selection', 'INT NULL DEFAULT NULL'],
+        ['max_selection', 'INT NULL DEFAULT NULL'],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE modifier_set_locations msl
+        INNER JOIN modifier_sets ms ON ms.id = msl.modifier_set_id
+           SET msl.min_selection = ms.min_selection,
+               msl.max_selection = ms.max_selection,
+               msl.status = ms.status
+      `,
+    },
+    {
+      table: 'payment_method_locations',
+      markerCol: 'is_enabled',
+      cols: [
+        ['is_enabled', 'TINYINT(1) NULL DEFAULT NULL'],
+        ['display_order', 'INT NULL DEFAULT NULL'],
+        ['available_in', 'VARCHAR(30) NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE payment_method_locations pml
+        INNER JOIN payment_methods pm ON pm.id = pml.payment_method_id
+           SET pml.is_enabled = pm.is_enabled,
+               pml.display_order = pm.display_order,
+               pml.available_in = pm.available_in
+      `,
+    },
+    {
+      table: 'tax_group_locations',
+      markerCol: 'status',
+      cols: [
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['is_default', 'TINYINT(1) NOT NULL DEFAULT 0'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE tax_group_locations tgl
+        INNER JOIN tax_groups tg ON tg.id = tgl.tax_group_id
+           SET tgl.status = tg.status
+      `,
+    },
+    {
+      table: 'coupon_locations',
+      markerCol: 'discount_value',
+      cols: [
+        ['discount_type', "ENUM('fixed', 'percentage') NULL DEFAULT NULL"],
+        ['discount_value', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['min_purchase_amount', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['min_quantity', 'INT NULL DEFAULT NULL'],
+        ['total_quantity', 'INT NULL DEFAULT NULL'],
+        ['redeemed_quantity', 'INT NOT NULL DEFAULT 0'],
+        ['start_date', 'DATE NULL DEFAULT NULL'],
+        ['end_date', 'DATE NULL DEFAULT NULL'],
+        ['start_time', 'TIME NULL DEFAULT NULL'],
+        ['end_time', 'TIME NULL DEFAULT NULL'],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE coupon_locations cl
+        INNER JOIN coupons c ON c.id = cl.coupon_id
+           SET cl.discount_type = c.discount_type,
+               cl.discount_value = c.discount_value,
+               cl.min_purchase_amount = c.min_purchase_amount,
+               cl.min_quantity = c.min_quantity,
+               cl.total_quantity = c.total_quantity,
+               cl.redeemed_quantity = COALESCE(c.redeemed_quantity, 0),
+               cl.start_date = c.start_date,
+               cl.end_date = c.end_date,
+               cl.start_time = c.start_time,
+               cl.end_time = c.end_time,
+               cl.status = c.status
+      `,
+    },
+    {
+      table: 'commission_group_locations',
+      markerCol: 'commission_value',
+      cols: [
+        ['commission_type', "ENUM('Fixed', 'Percentage') NULL DEFAULT NULL"],
+        ['minimum_units', 'INT NULL DEFAULT NULL'],
+        ['minimum_order_amount', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['commission_value', 'DECIMAL(10, 2) NULL DEFAULT NULL'],
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE commission_group_locations cgl
+        INNER JOIN commission_groups cg ON cg.id = cgl.commission_group_id
+           SET cgl.commission_type = cg.commission_type,
+               cgl.minimum_units = cg.minimum_units,
+               cgl.minimum_order_amount = cg.minimum_order_amount,
+               cgl.commission_value = cg.commission_value,
+               cgl.status = cg.status
+      `,
+    },
+    {
+      table: 'printer_group_locations',
+      markerCol: 'category_ids',
+      cols: [
+        ['assignment_type', "ENUM('Category', 'Product') NULL DEFAULT NULL"],
+        ['category_ids', 'LONGTEXT NULL DEFAULT NULL'],
+        ['product_ids', 'LONGTEXT NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE printer_group_locations pgl
+        INNER JOIN printer_groups pg ON pg.id = pgl.printer_group_id
+           SET pgl.assignment_type = pg.assignment_type,
+               pgl.category_ids = pg.category_ids,
+               pgl.product_ids = pg.product_ids
+      `,
+    },
+    {
+      table: 'user_locations',
+      markerCol: 'status',
+      cols: [
+        ['status', "ENUM('Active', 'Inactive') NULL DEFAULT NULL"],
+        ['commission_mode', "ENUM('none', 'user', 'business', 'both') NULL DEFAULT NULL"],
+        ['sales_commission_percentage', 'DECIMAL(5, 2) NULL DEFAULT NULL'],
+        ['commission_group_ids_json', 'LONGTEXT NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE user_locations ul
+        INNER JOIN users u ON u.id = ul.user_id
+           SET ul.status = u.status,
+               ul.commission_mode = u.commission_mode,
+               ul.sales_commission_percentage = u.sales_commission_percentage
+      `,
+    },
+    {
+      table: 'smart_order_image_locations',
+      markerCol: 'is_active',
+      cols: [
+        ['title', 'VARCHAR(255) NULL DEFAULT NULL'],
+        ['is_active', 'TINYINT(1) NULL DEFAULT NULL'],
+        ['display_order', 'INT NULL DEFAULT NULL'],
+        ['updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'],
+      ],
+      backfillSql: `
+        UPDATE smart_order_image_locations soil
+        INNER JOIN smart_order_images soi ON soi.id = soil.image_id
+           SET soil.title = soi.title,
+               soil.is_active = soi.is_active,
+               soil.display_order = soi.display_order
+      `,
+    },
+  ];
+
+  for (const spec of specs) {
+    if (!(await tableExists(spec.table))) continue;
+    let markerAdded = false;
+    for (const [col, def] of spec.cols) {
+      const added = await ensureColumn(spec.table, col, def);
+      if (col === spec.markerCol && added) {
+        markerAdded = true;
+      }
+    }
+    if (markerAdded && spec.backfillSql) {
+      await db.query(spec.backfillSql);
+      console.log(`🛠️  Backfilled initial location overrides on ${spec.table}`);
+    }
+  }
+
+  // Sync tax_group_locations.is_default with per-location active_tax_group_id in settings when missing
+  if (await tableExists('tax_group_locations') && await tableExists('settings')) {
+    await db.query(`
+      UPDATE tax_group_locations tgl
+      INNER JOIN settings s
+         ON s.business_id = tgl.business_id
+        AND s.location_id = tgl.location_id
+        AND s.setting_key = 'active_tax_group_id'
+        AND TRIM(s.setting_value) REGEXP '^[0-9]+$'
+        AND tgl.tax_group_id = CAST(TRIM(s.setting_value) AS UNSIGNED)
+         SET tgl.is_default = 1
+       WHERE tgl.is_default = 0
+    `);
+  }
+}
+
+/**
  * Ensures multi-location schema across the entire database:
  *  1. Creates master `locations` table + adds `businesses.default_location_id`
  *  2. Seeds a default 'Main Location' (`MAIN`) for every business
@@ -3828,7 +4089,6 @@ async function ensureLocationSchema() {
       { table: 'coupon_locations', parent: 'coupons', fk: 'coupon_id', short: 'cpl' },
       { table: 'commission_group_locations', parent: 'commission_groups', fk: 'commission_group_id', short: 'cgl' },
       { table: 'payment_method_locations', parent: 'payment_methods', fk: 'payment_method_id', short: 'pml' },
-      { table: 'tax_locations', parent: 'taxes', fk: 'tax_id', short: 'txl' },
       { table: 'tax_group_locations', parent: 'tax_groups', fk: 'tax_group_id', short: 'txgl' },
       { table: 'printer_group_locations', parent: 'printer_groups', fk: 'printer_group_id', short: 'pgl' },
       { table: 'user_locations', parent: 'users', fk: 'user_id', short: 'ul' },
@@ -3878,6 +4138,57 @@ async function ensureLocationSchema() {
                 SELECT 1 FROM \`${def.table}\` m WHERE m.\`${def.fk}\` = p.id
               )`
         );
+      }
+    }
+
+    // 6b. Ensure per-location override columns & one-time initial backfills on *_locations tables
+    await ensureJunctionOverrideColumns();
+
+    // 6c. Align *_locations table and JSON column collations with their parent tables so COALESCE()
+    // never mixes utf8mb4_general_ci / utf8mb4_unicode_ci / utf8mb4_bin across MariaDB installations.
+    const collationPairs = [
+      ['products', 'product_locations'],
+      ['categories', 'category_locations'],
+      ['modifiers', 'modifier_locations'],
+      ['modifier_sets', 'modifier_set_locations'],
+      ['payment_methods', 'payment_method_locations'],
+      ['tax_groups', 'tax_group_locations'],
+      ['coupons', 'coupon_locations'],
+      ['commission_groups', 'commission_group_locations'],
+      ['printer_groups', 'printer_group_locations'],
+      ['users', 'user_locations'],
+      ['smart_order_images', 'smart_order_image_locations'],
+    ];
+    for (const [parentTbl, junctionTbl] of collationPairs) {
+      if (!(await tableExists(parentTbl)) || !(await tableExists(junctionTbl))) continue;
+      const [[parentStatus]] = await db.execute(
+        `SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1`,
+        [parentTbl]
+      );
+      const [[junctionStatus]] = await db.execute(
+        `SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1`,
+        [junctionTbl]
+      );
+      const targetCollation = parentStatus?.TABLE_COLLATION;
+      if (targetCollation && junctionStatus?.TABLE_COLLATION && junctionStatus.TABLE_COLLATION !== targetCollation) {
+        const charset = targetCollation.split('_')[0] || 'utf8mb4';
+        await db.execute(
+          `ALTER TABLE \`${junctionTbl}\` CONVERT TO CHARACTER SET ${charset} COLLATE \`${targetCollation}\``
+        );
+        console.log(`🛠️  Aligned collation on ${junctionTbl} -> ${targetCollation}`);
+      }
+      const [pCols] = await db.execute(`SHOW FULL COLUMNS FROM \`${parentTbl}\``);
+      const [jCols] = await db.execute(`SHOW FULL COLUMNS FROM \`${junctionTbl}\``);
+      const pMap = new Map(pCols.map((c) => [c.Field, c]));
+      for (const jCol of jCols) {
+        const pCol = pMap.get(jCol.Field);
+        if (!pCol || !pCol.Collation || pCol.Collation === jCol.Collation) continue;
+        const nullableSql = jCol.Null === 'NO' ? 'NOT NULL' : 'NULL';
+        const charset = pCol.Collation.split('_')[0] || 'utf8mb4';
+        await db.execute(
+          `ALTER TABLE \`${junctionTbl}\` MODIFY COLUMN \`${jCol.Field}\` ${jCol.Type} CHARACTER SET ${charset} COLLATE \`${pCol.Collation}\` ${nullableSql}`
+        );
+        console.log(`🛠️  Aligned column collation ${junctionTbl}.${jCol.Field} -> ${pCol.Collation}`);
       }
     }
 

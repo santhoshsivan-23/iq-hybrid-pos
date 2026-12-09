@@ -3,9 +3,11 @@ const {
   parseLocationIds,
   getDefaultLocationForBusiness,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
 } = require('./locationValidator');
 
 const ACTIVE_TAX_GROUP_KEY = 'active_tax_group_id';
+const TAX_GROUP_OVERRIDE_COLS = ['status', 'is_default'];
 
 async function resolveTaxLocationId(runner, businessId, locationId = null) {
   if (locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
@@ -38,52 +40,36 @@ function parseJsonField(raw, fallback = null) {
   return fallback;
 }
 
-function normalizeTaxRow(row, locs = null) {
+function normalizeTaxRow(row) {
   if (!row) return null;
-  const base = {
+  return {
     id: Number(row.id),
     tax_id: Number(row.id),
     business_id: row.business_id != null ? String(row.business_id) : null,
-    location_id: Array.isArray(locs) && locs[0] ? locs[0].id : null,
     name: String(row.name || '').trim(),
     percentage: roundPct(row.percentage),
     status: row.status || 'Active',
     created_at: row.created_at || null,
     updated_at: row.updated_at || null,
   };
-  if (Array.isArray(locs)) {
-    base.location_ids = locs.map((l) => l.id);
-    base.locations = locs;
-  }
-  return base;
 }
 
 /**
- * Queries all (or active) individual taxes for a business, optionally filtered by location(s).
+ * Queries all (or active) individual taxes for a business (shared at business level).
  */
-async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = false, locationId = null, allowedLocationIds = null } = {}) {
+async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = false } = {}) {
   const bId = String(businessId || '').trim();
   if (!bId) return [];
   const params = [bId];
   let sql = `SELECT t.id, t.business_id, t.name, t.percentage, t.status, t.created_at, t.updated_at
-     FROM taxes t
-     WHERE t.business_id = ?`;
+               FROM taxes t
+              WHERE t.business_id = ?`;
   if (activeOnly) {
     sql += " AND t.status = 'Active'";
   }
-  if (locationId && Number.isFinite(Number(locationId))) {
-    sql += ' AND EXISTS (SELECT 1 FROM tax_locations tl WHERE tl.tax_id = t.id AND tl.location_id = ?)';
-    params.push(Number(locationId));
-  } else if (Array.isArray(allowedLocationIds)) {
-    const cleanAllowed = parseLocationIds(allowedLocationIds);
-    if (cleanAllowed.length === 0) return [];
-    sql += ` AND EXISTS (SELECT 1 FROM tax_locations tl WHERE tl.tax_id = t.id AND tl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
-    params.push(...cleanAllowed);
-  }
   sql += ' ORDER BY t.id ASC';
   const [rows] = await runner.execute(sql, params);
-  const locMap = await hydrateLocationsMap('tax_locations', 'tax_id', rows.map((r) => r.id), runner);
-  return rows.map((r) => normalizeTaxRow(r, locMap.get(Number(r.id)) || []));
+  return rows.map((r) => normalizeTaxRow(r));
 }
 
 /**
@@ -92,21 +78,35 @@ async function fetchTaxesForBusiness(runner = db, businessId, { activeOnly = fal
 async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly = false, locationId = null, allowedLocationIds = null } = {}) {
   const bId = String(businessId || '').trim();
   if (!bId) return [];
-  const params = [bId];
-  let sql = `SELECT g.id, g.business_id, g.name, g.description, g.status, g.created_at, g.updated_at
-     FROM tax_groups g
-     WHERE g.business_id = ?`;
-  if (activeOnly) {
-    sql += " AND g.status = 'Active'";
-  }
-  if (locationId && Number.isFinite(Number(locationId))) {
-    sql += ' AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id = ?)';
-    params.push(Number(locationId));
-  } else if (Array.isArray(allowedLocationIds)) {
-    const cleanAllowed = parseLocationIds(allowedLocationIds);
-    if (cleanAllowed.length === 0) return [];
-    sql += ` AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
-    params.push(...cleanAllowed);
+  const singleLocId = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const params = [];
+  let sql;
+  if (singleLocId) {
+    params.push(singleLocId, bId);
+    sql = `SELECT g.id, g.business_id, g.name, g.description,
+                  COALESCE(tgl_ov.status, g.status) AS status,
+                  COALESCE(tgl_ov.is_default, 0) AS is_default,
+                  g.created_at, COALESCE(tgl_ov.updated_at, g.updated_at) AS updated_at
+             FROM tax_groups g
+             INNER JOIN tax_group_locations tgl_ov ON tgl_ov.tax_group_id = g.id AND tgl_ov.location_id = ?
+            WHERE g.business_id = ?`;
+    if (activeOnly) {
+      sql += " AND COALESCE(tgl_ov.status, g.status) = 'Active'";
+    }
+  } else {
+    params.push(bId);
+    sql = `SELECT g.id, g.business_id, g.name, g.description, g.status, 0 AS is_default, g.created_at, g.updated_at
+             FROM tax_groups g
+            WHERE g.business_id = ?`;
+    if (activeOnly) {
+      sql += " AND g.status = 'Active'";
+    }
+    if (Array.isArray(allowedLocationIds)) {
+      const cleanAllowed = parseLocationIds(allowedLocationIds);
+      if (cleanAllowed.length === 0) return [];
+      sql += ` AND EXISTS (SELECT 1 FROM tax_group_locations tgl WHERE tgl.tax_group_id = g.id AND tgl.location_id IN (${cleanAllowed.map(() => '?').join(', ')}))`;
+      params.push(...cleanAllowed);
+    }
   }
   sql += ' ORDER BY g.id ASC';
   const [groupRows] = await runner.execute(sql, params);
@@ -115,14 +115,15 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
   const groupIds = groupRows.map((g) => Number(g.id));
   const placeholders = groupIds.map(() => '?').join(',');
   const taxStatusClause = activeOnly ? " AND t.status = 'Active'" : '';
+
   const [itemRows] = await runner.execute(
     `SELECT tgt.tax_group_id, tgt.display_order,
             t.id, t.business_id, t.name, t.percentage, t.status
-     FROM tax_group_taxes tgt
-     JOIN taxes t ON t.id = tgt.tax_id
-     WHERE tgt.tax_group_id IN (${placeholders})
-       AND t.business_id = ?${taxStatusClause}
-     ORDER BY tgt.tax_group_id ASC, tgt.display_order ASC, tgt.id ASC`,
+       FROM tax_group_taxes tgt
+       JOIN taxes t ON t.id = tgt.tax_id
+      WHERE tgt.tax_group_id IN (${placeholders})
+        AND t.business_id = ?${taxStatusClause}
+      ORDER BY tgt.tax_group_id ASC, tgt.display_order ASC, tgt.id ASC`,
     [...groupIds, bId]
   );
 
@@ -140,7 +141,10 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
     });
   }
 
-  const groupLocMap = await hydrateLocationsMap('tax_group_locations', 'tax_group_id', groupIds, runner);
+  const [groupLocMap, groupOvMap] = await Promise.all([
+    hydrateLocationsMap('tax_group_locations', 'tax_group_id', groupIds, runner),
+    hydrateLocationOverridesMap('tax_group_locations', 'tax_group_id', groupIds, TAX_GROUP_OVERRIDE_COLS, runner),
+  ]);
 
   return groupRows.map((g) => {
     const taxes = itemsByGroup.get(Number(g.id)) || [];
@@ -154,9 +158,11 @@ async function fetchTaxGroupsForBusiness(runner = db, businessId, { activeOnly =
       location_id: locs[0]?.id || null,
       location_ids: locs.map((l) => l.id),
       locations: locs,
+      location_overrides: groupOvMap.get(Number(g.id)) || [],
       name: String(g.name || '').trim(),
       description: g.description != null ? String(g.description) : null,
       status: g.status || 'Active',
+      is_default: Boolean(Number(g.is_default || 0)),
       total_percentage: totalPercentage,
       tax_ids: taxes.map((t) => t.id),
       taxes,
@@ -333,11 +339,22 @@ async function setBusinessActiveTaxGroup(runner = db, businessId, rawTaxGroupId,
      ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
     [ACTIVE_TAX_GROUP_KEY, valStr, bId, resolvedLocId]
   );
+  await runner.execute(
+    `UPDATE tax_group_locations SET is_default = 0 WHERE business_id = ? AND location_id = ?`,
+    [bId, resolvedLocId]
+  );
+  if (resolvedId) {
+    await runner.execute(
+      `UPDATE tax_group_locations SET is_default = 1 WHERE business_id = ? AND location_id = ? AND tax_group_id = ?`,
+      [bId, resolvedLocId, resolvedId]
+    );
+  }
   return resolvedId;
 }
 
 module.exports = {
   ACTIVE_TAX_GROUP_KEY,
+  TAX_GROUP_OVERRIDE_COLS,
   round2,
   roundPct,
   parseJsonField,

@@ -254,6 +254,7 @@
       <form id="coupon-form" novalidate>
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="coupon-edit-loc-banner" style="display:none;"></div>
           <input type="hidden" id="field-id" />
 
           <div class="field-row">
@@ -352,6 +353,13 @@
               <label for="field-end-time">End Time *</label>
               <input type="time" id="field-end-time" value="23:59" required />
             </div>
+          </div>
+
+          <div class="field" id="coupon-update-master-wrap" style="display:none;margin-bottom:10px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="coupon_update_master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update Coupon Name, Code &amp; Type across all locations</span>
+            </label>
           </div>
 
           <div id="coupon-location-picker"></div>

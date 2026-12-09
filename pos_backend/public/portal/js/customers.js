@@ -194,14 +194,11 @@
 
       var creditsVal = parseFloat(c.credits || 0);
       var pointsVal = parseInt(c.points || 0, 10) || 0;
-      var locHtml = (c.locations || c.location_ids)
-        ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(c, 2) + '</div>'
-        : '';
 
       return (
         '<tr>' +
           '<td><strong>#' + escapeHtml(String(c.id)) + '</strong></td>' +
-          '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong>' + locHtml + '</td>' +
+          '<td><strong style="color:var(--text);">' + escapeHtml(c.name) + '</strong></td>' +
           '<td>' + escapeHtml(c.phone) + '</td>' +
           '<td><strong style="color:var(--green-dark);">₹' + creditsVal.toFixed(2) + '</strong></td>' +
           '<td><strong style="color:#2563eb;">' + pointsVal.toLocaleString() + ' pts</strong></td>' +
@@ -354,10 +351,6 @@
     document.getElementById('cust-phone').value = '';
     document.getElementById('cust-status').value = 'Active';
     clearCustAlert();
-    customerLocPicker = Portal.LocationPicker.mount('customer-location-picker', {
-      mode: 'multi',
-      label: 'Available in Locations',
-    });
     Portal.openModal('customer-modal');
     document.getElementById('cust-name').focus();
   }
@@ -369,12 +362,6 @@
     document.getElementById('cust-phone').value = c.phone || '';
     document.getElementById('cust-status').value = c.status || 'Active';
     clearCustAlert();
-    customerLocPicker = Portal.LocationPicker.mount('customer-location-picker', {
-      mode: 'multi',
-      includeInactive: true,
-      selectedIds: c.location_ids || (c.location_id ? [c.location_id] : []),
-      label: 'Available in Locations',
-    });
     Portal.openModal('customer-modal');
     document.getElementById('cust-name').focus();
   }
@@ -395,14 +382,11 @@
       var status = document.getElementById('cust-status').value || 'Active';
       if (!name) return showCustAlert('Customer name is required.');
       if (!phone) return showCustAlert('Phone number is required.');
-      var locErr = customerLocPicker ? customerLocPicker.validate() : null;
-      if (locErr) return showCustAlert(locErr);
 
       var payload = {
         name: name,
         phone: phone,
         status: status,
-        location_ids: customerLocPicker ? customerLocPicker.getSelectedIds() : undefined,
       };
       if (custSaveBtn) { custSaveBtn.disabled = true; custSaveBtn.textContent = 'Saving…'; }
       var req = editingCustomerId

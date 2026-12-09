@@ -7,13 +7,28 @@ const {
 } = require('../services/commissionService');
 const {
   resolveWriteLocationIds,
+  validateLocationIdsForBusiness,
   buildLocationFilterSql,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getEntityLocationIds,
+  parseLocationIds,
   getDefaultLocationForBusiness,
 } = require('../utils/locationValidator');
+
+const COMMISSION_GROUP_OVERRIDE_COLS = [
+  'commission_type',
+  'minimum_units',
+  'minimum_order_amount',
+  'commission_value',
+  'status',
+];
 
 const round2 = (n) =>
   Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -331,13 +346,32 @@ async function upsertConfig(req, res) {
 // 2. Commission Group Management (Product & Category Groups)
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { req = null } = {}) {
-  let sql = `
-    SELECT cg.id, cg.business_id, cg.name, cg.target_type, cg.commission_type,
-           cg.minimum_units, cg.minimum_order_amount, cg.commission_value, cg.status, cg.created_at, cg.updated_at
-      FROM commission_groups cg
-     WHERE cg.business_id = ? AND cg.is_deleted = 0`;
-  const params = [businessId];
+async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { req = null, locationId = null } = {}) {
+  const explicitLocNum = Number(locationId);
+  const readLocId =
+    locationId !== null && locationId !== undefined && Number.isFinite(explicitLocNum) && explicitLocNum > 0
+      ? explicitLocNum
+      : (req && req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null);
+  const singleLoc = Boolean(readLocId);
+
+  let sql = singleLoc
+    ? `SELECT cg.id, cg.business_id, cg.name, cg.target_type,
+              COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
+              COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
+              COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
+              COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
+              COALESCE(cgl_ov.status, cg.status) AS status,
+              cg.created_at,
+              GREATEST(cg.updated_at, COALESCE(cgl_ov.updated_at, cg.updated_at)) AS updated_at
+         FROM commission_groups cg
+         LEFT JOIN commission_group_locations cgl_ov
+           ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
+        WHERE cg.business_id = ? AND cg.is_deleted = 0`
+    : `SELECT cg.id, cg.business_id, cg.name, cg.target_type, cg.commission_type,
+              cg.minimum_units, cg.minimum_order_amount, cg.commission_value, cg.status, cg.created_at, cg.updated_at
+         FROM commission_groups cg
+        WHERE cg.business_id = ? AND cg.is_deleted = 0`;
+  const params = singleLoc ? [readLocId, businessId] : [businessId];
 
   if (Array.isArray(groupIds) && groupIds.length > 0) {
     const placeholders = groupIds.map(() => '?').join(', ');
@@ -379,7 +413,10 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { r
     [businessId, ...ids]
   );
 
-  const locMap = await hydrateLocationsMap('commission_group_locations', 'commission_group_id', ids, runner);
+  const [locMap, ovMap] = await Promise.all([
+    hydrateLocationsMap('commission_group_locations', 'commission_group_id', ids, runner),
+    hydrateLocationOverridesMap('commission_group_locations', 'commission_group_id', ids, COMMISSION_GROUP_OVERRIDE_COLS, runner),
+  ]);
 
   const prodByGroup = new Map();
   for (const row of prodMaps) {
@@ -409,12 +446,14 @@ async function hydrateGroupsForBusiness(runner, businessId, groupIds = null, { r
     const prods = prodByGroup.get(g.id) || [];
     const cats = catByGroup.get(g.id) || [];
     const locs = locMap.get(Number(g.id)) || [];
+    const overrides = ovMap.get(Number(g.id)) || [];
     return {
       id: Number(g.id),
       business_id: g.business_id,
-      location_id: locs[0]?.id || null,
+      location_id: readLocId || locs[0]?.id || null,
       location_ids: locs.map((l) => l.id),
       locations: locs,
+      location_overrides: overrides,
       name: g.name,
       target_type: g.target_type,
       commission_type: g.commission_type,
@@ -456,8 +495,9 @@ async function verifyTargetAssignments(
             SELECT 1 FROM commission_group_locations cgl
              WHERE cgl.commission_group_id = cg.id
                AND cgl.location_id IN (${cleanLocIds.map(() => '?').join(', ')})
+               AND COALESCE(cgl.status, cg.status) = 'Active'
           )`
-      : '';
+      : ` AND cg.status = 'Active'`;
 
   if (targetType === 'Product') {
     const [owned] = await conn.execute(
@@ -481,7 +521,6 @@ async function verifyTargetAssignments(
          WHERE cgp.business_id = ?
            AND cg.business_id = ?
            AND cg.target_type = 'Product'
-           AND cg.status = 'Active'
            AND cg.is_deleted = 0
            AND cgp.product_id IN (${ph})${locOverlapSql}`;
       const conflictParams = [businessId, businessId, ...targetIds, ...cleanLocIds];
@@ -520,7 +559,6 @@ async function verifyTargetAssignments(
          WHERE cgc.business_id = ?
            AND cg.business_id = ?
            AND cg.target_type = 'Category'
-           AND cg.status = 'Active'
            AND cg.is_deleted = 0
            AND cgc.category_id IN (${ph})${locOverlapSql}`;
       const conflictParams = [businessId, businessId, ...targetIds, ...cleanLocIds];
@@ -670,7 +708,22 @@ async function createGroup(req, res) {
     );
     const groupId = insRes.insertId;
 
-    await syncEntityLocations(conn, 'commission_group_locations', 'commission_group_id', businessId, groupId, writeLocationIds);
+    const initOvValues = {
+      commission_type: v.commission_type,
+      minimum_units: v.minimum_units,
+      minimum_order_amount: v.minimum_order_amount,
+      commission_value: v.commission_value,
+      status: v.status,
+    };
+    await upsertEntityLocationOverrides(
+      conn,
+      'commission_group_locations',
+      'commission_group_id',
+      businessId,
+      groupId,
+      writeLocationIds.map((lid) => ({ location_id: lid, values: initOvValues })),
+      COMMISSION_GROUP_OVERRIDE_COLS
+    );
 
     if (v.target_type === 'Product') {
       for (const pid of targetIds) {
@@ -707,6 +760,68 @@ async function createGroup(req, res) {
   }
 }
 
+/**
+ * Validates and builds location override fields for a commission group.
+ */
+function buildCommissionGroupOverrideValues(input = {}, baseRow = {}) {
+  const commissionType = input.commission_type !== undefined ? input.commission_type : baseRow.commission_type;
+  const status = input.status !== undefined ? input.status : (baseRow.status || 'Active');
+  if (!GROUP_COMM_TYPES.includes(commissionType)) {
+    return { ok: false, message: 'commission_type must be Fixed or Percentage.' };
+  }
+  if (!STATUSES.includes(status)) {
+    return { ok: false, message: 'status must be Active or Inactive.' };
+  }
+
+  const rawUnitsSrc = input.minimum_units !== undefined ? input.minimum_units : baseRow.minimum_units;
+  const rawUnits = rawUnitsSrc === '' || rawUnitsSrc === null || rawUnitsSrc === undefined ? 0 : Number(rawUnitsSrc);
+  if (!Number.isFinite(rawUnits) || Math.floor(rawUnits) !== rawUnits || rawUnits < 0) {
+    return { ok: false, message: 'Minimum units must be a whole number of 0 or greater.' };
+  }
+
+  const rawMinAmt =
+    input.minimum_amount !== undefined && input.minimum_amount !== null && input.minimum_amount !== ''
+      ? input.minimum_amount
+      : (input.minimum_order_amount !== undefined && input.minimum_order_amount !== null && input.minimum_order_amount !== ''
+        ? input.minimum_order_amount
+        : baseRow.minimum_order_amount);
+  const minAmt = Number(rawMinAmt ?? 0);
+  const val = Number(input.commission_value !== undefined ? input.commission_value : (baseRow.commission_value ?? 0));
+  if (!Number.isFinite(minAmt) || minAmt < 0) {
+    return { ok: false, message: 'Minimum amount must be 0 or greater.' };
+  }
+  if (!Number.isFinite(val) || val < 0) {
+    return { ok: false, message: 'Commission value must be 0 or greater.' };
+  }
+  if (commissionType === 'Percentage' && val > 100) {
+    return { ok: false, message: 'Commission percentage cannot exceed 100%.' };
+  }
+
+  return {
+    ok: true,
+    values: {
+      commission_type: commissionType,
+      minimum_units: rawUnits,
+      minimum_order_amount: round2(minAmt),
+      commission_value: round2(val),
+      status,
+    },
+  };
+}
+
+async function loadGroupTargetIds(conn, businessId, groupId, targetType) {
+  const [mapped] = targetType === 'Product'
+    ? await conn.execute(
+      'SELECT product_id AS tid FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?',
+      [businessId, groupId]
+    )
+    : await conn.execute(
+      'SELECT category_id AS tid FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?',
+      [businessId, groupId]
+    );
+  return mapped.map((m) => Number(m.tid));
+}
+
 async function updateGroup(req, res) {
   const conn = await db.getConnection();
   try {
@@ -717,23 +832,26 @@ async function updateGroup(req, res) {
       return res.status(400).json({ success: false, message: 'Invalid commission group id.' });
     }
 
-    const parsed = validateGroupInput(req.body);
-    if (!parsed.ok) {
-      conn.release();
-      return res.status(400).json({ success: false, message: parsed.message });
-    }
-    const v = parsed.value;
-    const targetIds = v.target_type === 'Product' ? v.product_ids : v.category_ids;
+    const editScopeRaw = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitBodyLoc = req.body?.location_id !== undefined ? parseLocationIds([req.body.location_id])[0] || null : null;
+    const explicitQueryLoc = req.query?.location_id !== undefined ? parseLocationIds([req.query.location_id])[0] || null : null;
+    const targetLocId = explicitBodyLoc || explicitQueryLoc || resolveTargetLocationIdFromReq(req);
+    let newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
 
-    let nextLocationIds = null;
-    if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
-      const locCheck = await resolveWriteLocationIds(req, { multi: true });
-      if (!locCheck.valid) {
-        conn.release();
-        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+    const normalizeCgAssignments = (rawList, fallbackRow) => {
+      const normalized = [];
+      for (const item of rawList) {
+        const mode = String(item?.mode || 'same').toLowerCase();
+        if (mode === 'custom' || mode === 'another') {
+          const ov = buildCommissionGroupOverrideValues(item.values || {}, fallbackRow);
+          if (!ov.ok) return { ok: false, message: `Location ${item.location_id}: ${ov.message}` };
+          normalized.push({ location_id: item.location_id, mode: 'custom', values: ov.values });
+        } else {
+          normalized.push({ location_id: item.location_id, mode: 'same' });
+        }
       }
-      nextLocationIds = locCheck.locationIds;
-    }
+      return { ok: true, assignments: normalized };
+    };
 
     await conn.beginTransaction();
 
@@ -752,7 +870,252 @@ async function updateGroup(req, res) {
       });
     }
 
-    const effectiveLocIds = nextLocationIds || access.assignedLocIds;
+    if (editScopeRaw === 'assign_locations' && newLocationAssignments.length === 0 && Array.isArray(req.body?.location_ids)) {
+      newLocationAssignments = parseLocationIds(req.body.location_ids)
+        .filter((lid) => !(access.assignedLocIds || []).includes(lid))
+        .map((lid) => ({ location_id: lid, mode: 'same' }));
+    }
+
+    const [masterRows] = await conn.execute(
+      'SELECT * FROM commission_groups WHERE id = ? AND business_id = ? LIMIT 1',
+      [groupId, businessId]
+    );
+    const masterRow = masterRows[0];
+
+    // Mode A: Assign additional location(s) from the Edit popup
+    if (editScopeRaw === 'assign_locations') {
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      let baseRow = masterRow;
+      if (sourceLocId) {
+        const [srcRows] = await conn.execute(
+          `SELECT COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
+                  COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
+                  COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
+                  COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
+                  COALESCE(cgl_ov.status, cg.status) AS status
+             FROM commission_groups cg
+             LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
+            WHERE cg.id = ?`,
+          [sourceLocId, groupId]
+        );
+        if (srcRows.length > 0) baseRow = { ...masterRow, ...srcRows[0] };
+      }
+      const baseOv = buildCommissionGroupOverrideValues(req.body || {}, baseRow);
+      if (!baseOv.ok) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: baseOv.message });
+      }
+      const normRes = normalizeCgAssignments(newLocationAssignments, baseRow);
+      if (!normRes.ok) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: normRes.message });
+      }
+      if (normRes.assignments.length === 0) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Select at least one unassigned location to add.' });
+      }
+
+      const activeNewLocs = normRes.assignments
+        .filter((a) => (a.mode === 'custom' ? a.values.status : baseOv.values.status) === 'Active')
+        .map((a) => a.location_id);
+      if (activeNewLocs.length > 0) {
+        const existingTargetIds = await loadGroupTargetIds(conn, businessId, groupId, masterRow.target_type);
+        const conflictCheck = await verifyTargetAssignments(conn, {
+          businessId,
+          targetType: masterRow.target_type,
+          targetIds: existingTargetIds,
+          status: 'Active',
+          excludeGroupId: groupId,
+          locationIds: activeNewLocs,
+        });
+        if (!conflictCheck.ok) {
+          await conn.rollback();
+          conn.release();
+          return res.status(conflictCheck.statusCode).json({ success: false, message: conflictCheck.message });
+        }
+      }
+
+      const scopeRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'commission_group_locations',
+        fkColumn: 'commission_group_id',
+        businessId,
+        entityId: groupId,
+        targetLocationId: null,
+        currentValues: baseOv.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: COMMISSION_GROUP_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+      await conn.commit();
+      conn.release();
+
+      const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId], {
+        locationId: sourceLocId || scopeRes.updatedLocationIds[0] || null,
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Commission group assigned to additional location(s) successfully.',
+        updated_location_ids: scopeRes.updatedLocationIds,
+        group,
+      });
+    }
+
+    // Mode B: Single-location scoped edit
+    const isSingleLocationEdit =
+      editScopeRaw === 'location' ||
+      ((explicitBodyLoc !== null || explicitQueryLoc !== null) && editScopeRaw !== 'master' && editScopeRaw !== 'all');
+
+    if (isSingleLocationEdit) {
+      if (!targetLocId) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: 'location_id is required for location edit.' });
+      }
+      const locCheck = await validateLocationIdsForBusiness(businessId, [targetLocId], {
+        runner: conn,
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!locCheck.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+
+      const [prevRows] = await conn.execute(
+        `SELECT COALESCE(cgl_ov.commission_type, cg.commission_type) AS commission_type,
+                COALESCE(cgl_ov.minimum_units, cg.minimum_units) AS minimum_units,
+                COALESCE(cgl_ov.minimum_order_amount, cg.minimum_order_amount) AS minimum_order_amount,
+                COALESCE(cgl_ov.commission_value, cg.commission_value) AS commission_value,
+                COALESCE(cgl_ov.status, cg.status) AS status
+           FROM commission_groups cg
+           LEFT JOIN commission_group_locations cgl_ov ON cgl_ov.commission_group_id = cg.id AND cgl_ov.location_id = ?
+          WHERE cg.id = ?`,
+        [targetLocId, groupId]
+      );
+      const prevRow = { ...masterRow, ...(prevRows[0] || {}) };
+      const ovRes = buildCommissionGroupOverrideValues(req.body || {}, prevRow);
+      if (!ovRes.ok) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: ovRes.message });
+      }
+      const normRes = normalizeCgAssignments(newLocationAssignments, { ...prevRow, ...ovRes.values });
+      if (!normRes.ok) {
+        await conn.rollback();
+        conn.release();
+        return res.status(400).json({ success: false, message: normRes.message });
+      }
+
+      let activeTargetType = masterRow.target_type;
+      let activeTargetIds = await loadGroupTargetIds(conn, businessId, groupId, activeTargetType);
+      if (req.body?.update_master === true) {
+        const parsedMaster = validateGroupInput({ ...masterRow, ...req.body, ...ovRes.values });
+        if (!parsedMaster.ok) {
+          await conn.rollback();
+          conn.release();
+          return res.status(400).json({ success: false, message: parsedMaster.message });
+        }
+        const vm = parsedMaster.value;
+        activeTargetType = vm.target_type;
+        activeTargetIds = vm.target_type === 'Product' ? vm.product_ids : vm.category_ids;
+        await conn.execute(
+          'UPDATE commission_groups SET name = ?, target_type = ? WHERE id = ? AND business_id = ?',
+          [vm.name, vm.target_type, groupId, businessId]
+        );
+        await conn.execute('DELETE FROM commission_group_products WHERE business_id = ? AND commission_group_id = ?', [businessId, groupId]);
+        await conn.execute('DELETE FROM commission_group_categories WHERE business_id = ? AND commission_group_id = ?', [businessId, groupId]);
+        for (const tid of activeTargetIds) {
+          await conn.execute(
+            vm.target_type === 'Product'
+              ? 'INSERT INTO commission_group_products (business_id, commission_group_id, product_id) VALUES (?, ?, ?)'
+              : 'INSERT INTO commission_group_categories (business_id, commission_group_id, category_id) VALUES (?, ?, ?)',
+            [businessId, groupId, tid]
+          );
+        }
+      }
+
+      const activeLocsToCheck = [];
+      if (ovRes.values.status === 'Active') activeLocsToCheck.push(targetLocId);
+      for (const a of normRes.assignments) {
+        const aStatus = a.mode === 'custom' ? a.values.status : ovRes.values.status;
+        if (aStatus === 'Active') activeLocsToCheck.push(a.location_id);
+      }
+      if (activeLocsToCheck.length > 0) {
+        const conflictCheck = await verifyTargetAssignments(conn, {
+          businessId,
+          targetType: activeTargetType,
+          targetIds: activeTargetIds,
+          status: 'Active',
+          excludeGroupId: groupId,
+          locationIds: activeLocsToCheck,
+        });
+        if (!conflictCheck.ok) {
+          await conn.rollback();
+          conn.release();
+          return res.status(conflictCheck.statusCode).json({ success: false, message: conflictCheck.message });
+        }
+      }
+
+      const scopeRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'commission_group_locations',
+        fkColumn: 'commission_group_id',
+        businessId,
+        entityId: groupId,
+        targetLocationId: targetLocId,
+        currentValues: ovRes.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: COMMISSION_GROUP_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+
+      await conn.commit();
+      conn.release();
+
+      const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId], { locationId: targetLocId });
+      return res.status(200).json({
+        success: true,
+        message: 'Commission group updated for selected location.',
+        group,
+      });
+    }
+
+    // Mode C: Full master update
+    const parsed = validateGroupInput(req.body);
+    if (!parsed.ok) {
+      await conn.rollback();
+      conn.release();
+      return res.status(400).json({ success: false, message: parsed.message });
+    }
+    const v = parsed.value;
+    const targetIds = v.target_type === 'Product' ? v.product_ids : v.category_ids;
+
+    let nextLocationIds = null;
+    if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
+      const locCheck = await resolveWriteLocationIds(req, { multi: true });
+      if (!locCheck.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      nextLocationIds = locCheck.locationIds;
+    }
+
+    const oldLocIds = access.assignedLocIds || [];
+    const effectiveLocIds = nextLocationIds || oldLocIds;
 
     const check = await verifyTargetAssignments(conn, {
       businessId,
@@ -788,6 +1151,28 @@ async function updateGroup(req, res) {
 
     if (nextLocationIds) {
       await syncEntityLocations(conn, 'commission_group_locations', 'commission_group_id', businessId, groupId, nextLocationIds);
+    }
+    const addedLocs = effectiveLocIds.filter((lid) => !oldLocIds.includes(lid));
+    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocIds.length === 1 ? effectiveLocIds : addedLocs;
+    if (locsToWriteOv.length > 0) {
+      await upsertEntityLocationOverrides(
+        conn,
+        'commission_group_locations',
+        'commission_group_id',
+        businessId,
+        groupId,
+        locsToWriteOv.map((lid) => ({
+          location_id: lid,
+          values: {
+            commission_type: v.commission_type,
+            minimum_units: v.minimum_units,
+            minimum_order_amount: v.minimum_order_amount,
+            commission_value: v.commission_value,
+            status: v.status,
+          },
+        })),
+        COMMISSION_GROUP_OVERRIDE_COLS
+      );
     }
 
     await conn.execute(
@@ -862,6 +1247,8 @@ async function updateGroupStatus(req, res) {
       });
     }
 
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+
     if (status === 'Active') {
       const targetType = access.row.target_type;
       const [mapped] = targetType === 'Product'
@@ -880,7 +1267,7 @@ async function updateGroupStatus(req, res) {
         targetIds,
         status: 'Active',
         excludeGroupId: groupId,
-        locationIds: access.assignedLocIds,
+        locationIds: targetLocId ? [targetLocId] : access.assignedLocIds,
       });
       if (!check.ok) {
         await conn.rollback();
@@ -889,14 +1276,30 @@ async function updateGroupStatus(req, res) {
       }
     }
 
-    await conn.execute(
-      `UPDATE commission_groups SET status = ? WHERE id = ? AND business_id = ?`,
-      [status, groupId, businessId]
-    );
+    if (targetLocId) {
+      await upsertEntityLocationOverrides(
+        conn,
+        'commission_group_locations',
+        'commission_group_id',
+        businessId,
+        groupId,
+        [{ location_id: targetLocId, values: { status } }],
+        COMMISSION_GROUP_OVERRIDE_COLS
+      );
+    } else {
+      await conn.execute(
+        `UPDATE commission_groups SET status = ? WHERE id = ? AND business_id = ?`,
+        [status, groupId, businessId]
+      );
+      await conn.execute(
+        `UPDATE commission_group_locations SET status = ? WHERE commission_group_id = ? AND business_id = ?`,
+        [status, groupId, businessId]
+      );
+    }
     await conn.commit();
     conn.release();
 
-    const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId]);
+    const [group] = await hydrateGroupsForBusiness(db, businessId, [groupId], { locationId: targetLocId });
     return res.status(200).json({
       success: true,
       message: `Commission group marked ${status}.`,

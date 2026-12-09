@@ -761,10 +761,715 @@
     });
   }
 
+  // ── Multi-Location Edit Selector & Card Helper ──────────
+
+  function getEffectiveValuesForLocation(record, locationId) {
+    var base = Object.assign({}, record || {});
+    if (!record || !locationId) return base;
+    var ovList = Array.isArray(record.location_overrides) ? record.location_overrides : [];
+    var found = null;
+    for (var i = 0; i < ovList.length; i++) {
+      if (Number(ovList[i].location_id) === Number(locationId)) {
+        found = ovList[i];
+        break;
+      }
+    }
+    if (!found) return base;
+    var keys = Object.keys(found);
+    for (var k = 0; k < keys.length; k++) {
+      var key = keys[k];
+      if (key === 'id' || key === 'location_id' || key === 'updated_at') continue;
+      if (found[key] !== null && found[key] !== undefined) {
+        base[key] = found[key];
+      }
+    }
+    return base;
+  }
+
+  function renderEditingLocationBanner(containerOrId, locationObj, opts) {
+    var el = typeof containerOrId === 'string'
+      ? document.getElementById(containerOrId)
+      : containerOrId;
+    if (!el) return;
+    opts = opts || {};
+    if (!locationObj) {
+      el.innerHTML = '';
+      el.style.display = 'none';
+      return;
+    }
+    var locName = locationObj.name || ('Location #' + locationObj.id);
+    el.style.display = '';
+    el.innerHTML =
+      '<div class="loc-edit-banner">' +
+        '<div>' +
+          '<div><strong>Editing Location: ' + escapeHtml(locName) + '</strong>' +
+            (locationObj.location_code ? ' <span class="loc-picker-code">' + escapeHtml(locationObj.location_code) + '</span>' : '') +
+          '</div>' +
+          '<div class="loc-edit-banner-sub">' +
+            escapeHtml(opts.subtitle || 'Changes made here apply only to this location. Master ID stays shared across locations.') +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function buildFieldControlHtml(spec, values, locId) {
+    var val = values && values[spec.name] !== undefined && values[spec.name] !== null
+      ? values[spec.name]
+      : (spec.defaultValue !== undefined ? spec.defaultValue : '');
+    var fullClass = spec.fullWidth ? ' full-span' : '';
+    var inputAttr = 'data-loc-field="' + escapeHtml(spec.name) + '" data-loc-id="' + locId + '"';
+    var fieldId = 'loc-ov-' + locId + '-' + spec.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    if (spec.type === 'checkbox') {
+      var checked = (val === true || val === 1 || val === '1' || val === 'true') ? ' checked' : '';
+      return (
+        '<div class="field' + fullClass + '">' +
+          '<label for="' + fieldId + '" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:6px;">' +
+            '<input type="checkbox" id="' + fieldId + '" ' + inputAttr + checked + ' style="width:16px;height:16px;accent-color:#2563eb;" />' +
+            '<span>' + escapeHtml(spec.label) + '</span>' +
+          '</label>' +
+          (spec.hint ? '<span class="hint">' + escapeHtml(spec.hint) + '</span>' : '') +
+        '</div>'
+      );
+    }
+
+    if (spec.type === 'select') {
+      var optsHtml = (spec.options || []).map(function (opt) {
+        var oVal = typeof opt === 'object' ? opt.value : opt;
+        var oLbl = typeof opt === 'object' ? opt.label : opt;
+        var sel = String(val) === String(oVal) ? ' selected' : '';
+        return '<option value="' + escapeHtml(oVal) + '"' + sel + '>' + escapeHtml(oLbl) + '</option>';
+      }).join('');
+      return (
+        '<div class="field' + fullClass + '">' +
+          '<label for="' + fieldId + '">' + escapeHtml(spec.label) + '</label>' +
+          '<select id="' + fieldId + '" ' + inputAttr + '>' + optsHtml + '</select>' +
+        '</div>'
+      );
+    }
+
+    if (spec.type === 'multiselect') {
+      var selectedArr = Array.isArray(val) ? val.map(String) : [];
+      var itemsHtml = (spec.options || []).map(function (opt) {
+        var oVal = String(typeof opt === 'object' ? opt.value : opt);
+        var oLbl = String(typeof opt === 'object' ? opt.label : opt);
+        var checked = selectedArr.indexOf(oVal) !== -1 ? ' checked' : '';
+        return (
+          '<label>' +
+            '<input type="checkbox" data-loc-multi="' + escapeHtml(spec.name) + '" value="' + escapeHtml(oVal) + '"' + checked + ' />' +
+            '<span>' + escapeHtml(oLbl) + '</span>' +
+          '</label>'
+        );
+      }).join('');
+      return (
+        '<div class="field full-span">' +
+          '<label>' + escapeHtml(spec.label) + '</label>' +
+          '<div class="loc-sel-checkgrid">' + (itemsHtml || '<span class="hint">None available</span>') + '</div>' +
+        '</div>'
+      );
+    }
+
+    var inputType = spec.type || 'text';
+    var stepAttr = spec.step !== undefined ? ' step="' + escapeHtml(spec.step) + '"' : (inputType === 'number' ? ' step="any"' : '');
+    var minAttr = spec.min !== undefined ? ' min="' + escapeHtml(spec.min) + '"' : '';
+    var maxAttr = spec.max !== undefined ? ' max="' + escapeHtml(spec.max) + '"' : '';
+    var phAttr = spec.placeholder ? ' placeholder="' + escapeHtml(spec.placeholder) + '"' : '';
+    return (
+      '<div class="field' + fullClass + '">' +
+        '<label for="' + fieldId + '">' + escapeHtml(spec.label) + '</label>' +
+        '<input type="' + escapeHtml(inputType) + '" id="' + fieldId + '" ' + inputAttr +
+          stepAttr + minAttr + maxAttr + phAttr + ' value="' + escapeHtml(val) + '" />' +
+      '</div>'
+    );
+  }
+
+  function readLocationCardFieldValues(cardEl, fieldsSpec) {
+    var out = {};
+    for (var i = 0; i < (fieldsSpec || []).length; i++) {
+      var spec = fieldsSpec[i];
+      if (spec.type === 'multiselect') {
+        var multiCbs = cardEl.querySelectorAll('[data-loc-multi="' + spec.name + '"]');
+        var picked = [];
+        for (var m = 0; m < multiCbs.length; m++) {
+          if (multiCbs[m].checked) {
+            var n = parseInt(multiCbs[m].value, 10);
+            picked.push(!isNaN(n) && spec.valueType !== 'string' ? n : multiCbs[m].value);
+          }
+        }
+        out[spec.name] = picked;
+        continue;
+      }
+      var el = cardEl.querySelector('[data-loc-field="' + spec.name + '"]');
+      if (!el) continue;
+      if (spec.type === 'checkbox') {
+        out[spec.name] = spec.valueType === 'int' ? (el.checked ? 1 : 0) : Boolean(el.checked);
+      } else if (spec.type === 'number') {
+        var raw = String(el.value || '').trim();
+        out[spec.name] = raw === '' ? (spec.nullable ? null : 0) : Number(raw);
+      } else {
+        var txt = String(el.value || '').trim();
+        out[spec.name] = txt === '' && spec.nullable ? null : txt;
+      }
+    }
+    return out;
+  }
+
+  function summarizeOverride(loc, ov, fieldsSpec) {
+    if (!ov) return 'Uses master defaults';
+    var parts = [];
+    var specs = Array.isArray(fieldsSpec) ? fieldsSpec.slice(0, 3) : [];
+    for (var i = 0; i < specs.length; i++) {
+      var sp = specs[i];
+      var v = ov[sp.name];
+      if (v === null || v === undefined || v === '') continue;
+      if (sp.type === 'checkbox') parts.push(sp.label + ': ' + (v ? 'Yes' : 'No'));
+      else if (sp.type === 'multiselect') parts.push(sp.label + ': ' + (Array.isArray(v) ? v.length : 0));
+      else parts.push(sp.label + ': ' + v);
+    }
+    return parts.length > 0 ? parts.join(' • ') : 'Custom override saved';
+  }
+
+  /**
+   * Pre-creation location chooser popup (supports "All Locations" or specific location(s)).
+   */
+  var LocationAddSelector = {
+    open: function (opts) {
+      opts = opts || {};
+      return new Promise(function (resolve) {
+        function showWithLocs() {
+          var allLocs = global.Portal.Location ? global.Portal.Location.list() : [];
+          var locs = allLocs.filter(function (l) {
+            return opts.includeInactive ? true : l.status === 'Active';
+          });
+          if (locs.length === 0) locs = allLocs.slice();
+
+          var initIds = Array.isArray(opts.initialSelectedIds)
+            ? opts.initialSelectedIds.map(Number).filter(function (n) {
+                return locs.some(function (l) { return Number(l.id) === n; });
+              })
+            : [];
+          var state = {
+            selectedIds: initIds,
+          };
+
+          var backdrop = document.createElement('div');
+          backdrop.className = 'modal-backdrop show';
+
+          function closePopup(result) {
+            document.removeEventListener('keydown', onKey);
+            backdrop.remove();
+            resolve(result || null);
+          }
+
+          function onKey(e) {
+            if (e.key === 'Escape') closePopup(null);
+          }
+
+          function renderPopup() {
+            var allSelected = locs.length > 0 && locs.every(function (l) {
+              return state.selectedIds.indexOf(Number(l.id)) !== -1;
+            });
+
+            var listHtml = locs.map(function (loc) {
+              var checked = state.selectedIds.indexOf(Number(loc.id)) !== -1 ? ' checked' : '';
+              return (
+                '<label class="loc-picker-item" style="padding:10px 12px;border-radius:8px;border:1px solid ' +
+                (checked ? '#2563eb' : '#e2e8f0') + ';background:' + (checked ? '#eff6ff' : '#fff') + ';">' +
+                  '<input type="checkbox" class="loc-add-cb" value="' + loc.id + '"' + checked + ' />' +
+                  '<span class="loc-picker-name" style="font-weight:600;">' + escapeHtml(loc.name) + '</span>' +
+                  (loc.location_code ? '<span class="loc-picker-code">' + escapeHtml(loc.location_code) + '</span>' : '') +
+                  (loc.is_default ? '<span class="loc-picker-tag">Default</span>' : '') +
+                '</label>'
+              );
+            }).join('');
+
+            var continueLabel = 'Continue';
+            if (allSelected && locs.length > 1) {
+              continueLabel = 'Continue — All Locations (' + locs.length + ')';
+            } else if (state.selectedIds.length === 1) {
+              var one = locs.find(function (l) { return Number(l.id) === Number(state.selectedIds[0]); });
+              continueLabel = 'Continue — ' + (one ? one.name : '1 Location');
+            } else if (state.selectedIds.length > 1) {
+              continueLabel = 'Continue (' + state.selectedIds.length + ' Locations)';
+            }
+
+            backdrop.innerHTML =
+              '<div class="modal" style="max-width:520px;">' +
+                '<div class="modal-head">' +
+                  '<h3>' + escapeHtml(opts.title || 'Select Location(s)') + '</h3>' +
+                  '<button class="modal-close" type="button" data-act="close">&times;</button>' +
+                '</div>' +
+                '<div class="modal-body">' +
+                  '<p class="hint" style="margin:0 0 12px;">' +
+                    escapeHtml(opts.subtitle || 'Choose All Locations or select specific location(s).') +
+                  '</p>' +
+                  '<label class="loc-add-all-card' + (allSelected ? ' active' : '') + '" id="loc-add-all-card">' +
+                    '<div style="display:flex;align-items:center;gap:10px;">' +
+                      '<input type="checkbox" id="loc-add-all-cb"' + (allSelected ? ' checked' : '') + ' style="width:16px;height:16px;accent-color:#2563eb;" />' +
+                      '<div>' +
+                        '<div style="font-size:13.5px;font-weight:700;color:#0f172a;">All Locations</div>' +
+                        '<div style="font-size:11.5px;color:#64748b;">Create and assign identical data to all ' + locs.length + ' location(s)</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<span class="loc-picker-tag">' + locs.length + ' total</span>' +
+                  '</label>' +
+                  '<div class="hint" style="margin:0 0 6px;font-weight:600;color:#475569;">Or select specific location(s):</div>' +
+                  '<div class="loc-add-list">' +
+                    (listHtml || '<div class="hint" style="padding:8px;">No locations available.</div>') +
+                  '</div>' +
+                '</div>' +
+                '<div class="modal-foot">' +
+                  '<button type="button" class="btn btn-secondary" data-act="close">Cancel</button>' +
+                  '<button type="button" class="btn btn-primary" id="loc-add-continue-btn"' +
+                    (state.selectedIds.length === 0 ? ' disabled' : '') + '>' +
+                    escapeHtml(continueLabel) +
+                  '</button>' +
+                '</div>' +
+              '</div>';
+          }
+
+          backdrop.addEventListener('click', function (event) {
+            if (event.target === backdrop || event.target.closest('[data-act="close"]')) {
+              closePopup(null);
+              return;
+            }
+            if (event.target.closest('#loc-add-continue-btn')) {
+              if (state.selectedIds.length === 0) return;
+              var allSelected = locs.length > 0 && locs.every(function (l) {
+                return state.selectedIds.indexOf(Number(l.id)) !== -1;
+              });
+              closePopup({
+                locationIds: state.selectedIds.slice(),
+                allLocations: allSelected,
+              });
+            }
+          });
+
+          backdrop.addEventListener('change', function (event) {
+            if (event.target && event.target.id === 'loc-add-all-cb') {
+              state.selectedIds = event.target.checked
+                ? locs.map(function (l) { return Number(l.id); })
+                : [];
+              renderPopup();
+              return;
+            }
+            if (event.target && event.target.classList && event.target.classList.contains('loc-add-cb')) {
+              var cbs = backdrop.querySelectorAll('.loc-add-cb');
+              var next = [];
+              for (var i = 0; i < cbs.length; i++) {
+                if (cbs[i].checked) next.push(parseInt(cbs[i].value, 10));
+              }
+              state.selectedIds = next;
+              renderPopup();
+            }
+          });
+
+          renderPopup();
+          document.addEventListener('keydown', onKey);
+          document.body.appendChild(backdrop);
+        }
+
+        if (global.Portal.Location && typeof global.Portal.Location.ready === 'function') {
+          global.Portal.Location.ready().then(showWithLocs);
+        } else {
+          showWithLocs();
+        }
+      });
+    },
+  };
+
+  /**
+   * Multi-location Edit Selector popup supporting:
+   * 1) Picking an assigned location -> opens module Edit modal for that location only.
+   * 2) Adding unassigned active location(s) with confirmation:
+   *    "Do you also want to update the exact same details to <Location>?"
+   *    - "Yes" -> copy existing location's data directly to selected location(s).
+   *    - "Update Data" -> renders full Location-named cards inside this same popup
+   *      followed by "Save / Done".
+   */
+  var LocationEditSelector = {
+    open: function (opts) {
+      opts = opts || {};
+      return new Promise(function (resolve) {
+        var record = opts.record || {};
+        var allLocs = global.Portal.Location ? global.Portal.Location.list() : [];
+        var assignedIds = Array.isArray(record.location_ids) && record.location_ids.length > 0
+          ? record.location_ids.map(Number)
+          : (Array.isArray(record.locations) ? record.locations.map(function (l) { return Number(l.id); }) : []);
+
+        var assignedLocs = [];
+        var unassignedLocs = [];
+        for (var i = 0; i < allLocs.length; i++) {
+          var l = allLocs[i];
+          if (assignedIds.indexOf(Number(l.id)) !== -1) assignedLocs.push(l);
+          else if (l.status === 'Active') unassignedLocs.push(l);
+        }
+        // Fallback if record.locations has an entry missing from cache
+        if (assignedLocs.length === 0 && Array.isArray(record.locations) && record.locations.length > 0) {
+          assignedLocs = record.locations.slice();
+        }
+
+        var ovByLoc = {};
+        if (Array.isArray(record.location_overrides)) {
+          for (var oi = 0; oi < record.location_overrides.length; oi++) {
+            var ov = record.location_overrides[oi];
+            ovByLoc[Number(ov.location_id)] = ov;
+          }
+        }
+
+        var state = {
+          showAddPanel: assignedLocs.length === 0,
+          selectedNewIds: [],
+          assignMode: 'same', // 'same' | 'custom'
+          sourceLocId: assignedLocs[0] ? Number(assignedLocs[0].id) : null,
+          draftByLocId: {},
+          saving: false,
+          error: '',
+        };
+
+        var backdrop = document.createElement('div');
+        backdrop.className = 'modal-backdrop show';
+
+        function closePopup(result) {
+          document.removeEventListener('keydown', onKey);
+          backdrop.remove();
+          resolve(result || null);
+        }
+
+        function onKey(e) {
+          if (e.key === 'Escape' && !state.saving) closePopup(null);
+        }
+
+        function getBaseValues() {
+          if (typeof opts.getBaseValues === 'function') {
+            return opts.getBaseValues(record, state.sourceLocId);
+          }
+          return getEffectiveValuesForLocation(record, state.sourceLocId);
+        }
+
+        function snapshotOpenCards() {
+          var cards = backdrop.querySelectorAll('.loc-custom-card[data-loc-id]');
+          for (var c = 0; c < cards.length; c++) {
+            var lid = parseInt(cards[c].getAttribute('data-loc-id'), 10);
+            if (!lid) continue;
+            if (typeof opts.readLocationFields === 'function') {
+              var foundLoc = unassignedLocs.find(function (u) { return Number(u.id) === lid; });
+              state.draftByLocId[lid] = opts.readLocationFields(cards[c], foundLoc || { id: lid });
+            } else if (Array.isArray(opts.fields)) {
+              state.draftByLocId[lid] = readLocationCardFieldValues(cards[c], opts.fields);
+            }
+          }
+        }
+
+        function renderPopup() {
+          var assignedHtml = assignedLocs.map(function (loc) {
+            var ov = ovByLoc[Number(loc.id)] || null;
+            var summary = typeof opts.getLocationSummary === 'function'
+              ? opts.getLocationSummary(loc, ov, record)
+              : summarizeOverride(loc, ov, opts.fields);
+            return (
+              '<button type="button" class="loc-sel-card-btn" data-edit-loc-id="' + loc.id + '">' +
+                '<div class="loc-sel-card-main">' +
+                  '<div class="loc-sel-card-title">' +
+                    '<span>' + escapeHtml(loc.name) + '</span>' +
+                    (loc.location_code ? '<span class="loc-picker-code">' + escapeHtml(loc.location_code) + '</span>' : '') +
+                    (loc.is_default ? '<span class="loc-picker-tag">Default</span>' : '') +
+                    (loc.status !== 'Active' ? '<span class="loc-picker-tag inactive">Inactive</span>' : '') +
+                  '</div>' +
+                  '<div class="loc-sel-card-meta">' + escapeHtml(summary) + '</div>' +
+                '</div>' +
+                '<span class="loc-sel-edit-pill">Edit Location &rarr;</span>' +
+              '</button>'
+            );
+          }).join('');
+
+          var addSectionHtml = '';
+          if (unassignedLocs.length > 0) {
+            var unassignedChecks = unassignedLocs.map(function (loc) {
+              var checked = state.selectedNewIds.indexOf(Number(loc.id)) !== -1 ? ' checked' : '';
+              return (
+                '<label class="loc-picker-item">' +
+                  '<input type="checkbox" class="loc-sel-new-cb" value="' + loc.id + '"' + checked + ' />' +
+                  '<span class="loc-picker-name">' + escapeHtml(loc.name) + '</span>' +
+                  (loc.location_code ? '<span class="loc-picker-code">' + escapeHtml(loc.location_code) + '</span>' : '') +
+                '</label>'
+              );
+            }).join('');
+
+            var sourceSelectHtml = '';
+            if (assignedLocs.length > 1) {
+              sourceSelectHtml =
+                '<div class="field" style="margin-bottom:10px;">' +
+                  '<label>Copy Values From</label>' +
+                  '<select id="loc-sel-source-select">' +
+                    assignedLocs.map(function (al) {
+                      var sel = Number(al.id) === Number(state.sourceLocId) ? ' selected' : '';
+                      return '<option value="' + al.id + '"' + sel + '>' + escapeHtml(al.name) + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>';
+            }
+
+            var sourceLocObj = assignedLocs.find(function (al) { return Number(al.id) === Number(state.sourceLocId); }) || assignedLocs[0] || null;
+            var sourceLocName = sourceLocObj ? sourceLocObj.name : 'existing location';
+            var selectedNewNames = state.selectedNewIds.map(function (nid) {
+              var u = unassignedLocs.find(function (l) { return Number(l.id) === Number(nid); });
+              return u ? u.name : ('Location #' + nid);
+            }).join(', ');
+
+            var modeSectionHtml = '';
+            if (state.selectedNewIds.length > 0) {
+              modeSectionHtml =
+                sourceSelectHtml +
+                '<div class="loc-sel-confirm-box">' +
+                  '<div class="loc-sel-confirm-title">Do you also want to update the exact same details to ' + escapeHtml(selectedNewNames) + '?</div>' +
+                  '<div class="loc-sel-confirm-sub">Click <strong>Yes</strong> to copy data from <strong>' + escapeHtml(sourceLocName) + '</strong>, or click <strong>Update Data</strong> to enter different values.</div>' +
+                  '<div class="loc-sel-mode-row" style="margin:0;">' +
+                    '<button type="button" class="btn btn-primary" id="loc-sel-confirm-yes"' + (state.saving ? ' disabled' : '') + '>' +
+                      (state.saving && state.assignMode === 'same' ? 'Saving...' : 'Yes') +
+                    '</button>' +
+                    '<button type="button" class="btn ' + (state.assignMode === 'custom' ? 'btn-primary' : 'btn-secondary') + ' loc-sel-mode-btn" id="loc-sel-confirm-update" data-mode="custom"' + (state.saving ? ' disabled' : '') + ' style="flex:0 0 auto;flex-direction:row;align-items:center;">' +
+                      'Update Data' +
+                    '</button>' +
+                  '</div>' +
+                '</div>';
+
+              if (state.assignMode === 'custom') {
+                var baseVals = getBaseValues();
+                var cardsHtml = state.selectedNewIds.map(function (lid) {
+                  var locObj = unassignedLocs.find(function (u) { return Number(u.id) === Number(lid); });
+                  if (!locObj) return '';
+                  var vals = state.draftByLocId[lid] || baseVals;
+                  var bodyHtml = typeof opts.renderLocationFields === 'function'
+                    ? opts.renderLocationFields(locObj, vals)
+                    : (Array.isArray(opts.fields)
+                        ? opts.fields.map(function (sp) { return buildFieldControlHtml(sp, vals, lid); }).join('')
+                        : '');
+                  return (
+                    '<div class="loc-custom-card" data-loc-id="' + lid + '">' +
+                      '<div class="loc-custom-card-head">' +
+                        '<span class="loc-card-title">' + escapeHtml(locObj.name) +
+                          (locObj.location_code ? ' <span class="loc-picker-code">' + escapeHtml(locObj.location_code) + '</span>' : '') +
+                        '</span>' +
+                        '<span class="loc-picker-tag">Custom Values</span>' +
+                      '</div>' +
+                      '<div class="loc-custom-card-body">' + bodyHtml + '</div>' +
+                    '</div>'
+                  );
+                }).join('');
+                modeSectionHtml += '<div class="loc-custom-cards-wrap">' + cardsHtml + '</div>';
+              }
+            }
+
+            addSectionHtml =
+              '<div class="loc-sel-section">' +
+                '<div class="loc-sel-section-head">' +
+                  '<h4>Add / Assign Another Location (' + unassignedLocs.length + ' available)</h4>' +
+                  (assignedLocs.length > 0
+                    ? '<button type="button" class="btn btn-secondary btn-sm" id="loc-sel-toggle-add">' +
+                        (state.showAddPanel ? 'Hide' : '+ Add Another Location') +
+                      '</button>'
+                    : '') +
+                '</div>' +
+                (state.showAddPanel
+                  ? '<div class="loc-sel-add-box">' +
+                      '<div class="hint" style="margin-bottom:4px;">Select location(s) to assign this item to:</div>' +
+                      '<div class="loc-sel-unassigned-list">' + unassignedChecks + '</div>' +
+                      modeSectionHtml +
+                      (state.error ? '<div class="loc-sel-error">' + escapeHtml(state.error) + '</div>' : '') +
+                      (state.assignMode === 'custom' && state.selectedNewIds.length > 0
+                        ? '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">' +
+                            '<button type="button" class="btn btn-primary" id="loc-sel-assign-done"' +
+                              (state.saving ? ' disabled' : '') + '>' +
+                              (state.saving ? 'Saving...' : 'Save / Done (' + state.selectedNewIds.length + ')') +
+                            '</button>' +
+                          '</div>'
+                        : '') +
+                    '</div>'
+                  : '') +
+              '</div>';
+          } else {
+            addSectionHtml =
+              '<div class="hint" style="margin-top:6px;">This item is already assigned to all active locations.</div>';
+          }
+
+          backdrop.innerHTML =
+            '<div class="modal" style="max-width:' + (state.assignMode === 'custom' && state.selectedNewIds.length > 0 ? '680px' : '560px') + '">' +
+              '<div class="modal-head">' +
+                '<h3>' + escapeHtml(opts.entityTitle || 'Select Location to Edit') + '</h3>' +
+                '<button class="modal-close" type="button" data-act="close">&times;</button>' +
+              '</div>' +
+              '<div class="modal-body">' +
+                '<p class="hint" style="margin:0 0 12px;">' +
+                  escapeHtml(opts.subtitle || 'Choose a location to edit its configuration, or add another location.') +
+                '</p>' +
+                (assignedLocs.length > 0
+                  ? '<div class="loc-sel-section">' +
+                      '<div class="loc-sel-section-head"><h4>Assigned Locations (' + assignedLocs.length + ')</h4></div>' +
+                      '<div class="loc-sel-assigned-list">' + assignedHtml + '</div>' +
+                    '</div>'
+                  : '') +
+                addSectionHtml +
+              '</div>' +
+              '<div class="modal-foot">' +
+                '<button type="button" class="btn btn-secondary" data-act="close">Cancel</button>' +
+              '</div>' +
+            '</div>';
+
+          if (state.assignMode === 'custom' && typeof opts.afterRenderCards === 'function') {
+            var renderedCards = backdrop.querySelectorAll('.loc-custom-card[data-loc-id]');
+            for (var r = 0; r < renderedCards.length; r++) {
+              var rLid = parseInt(renderedCards[r].getAttribute('data-loc-id'), 10);
+              var rLoc = unassignedLocs.find(function (u) { return Number(u.id) === rLid; });
+              opts.afterRenderCards(renderedCards[r], rLoc || { id: rLid }, state.draftByLocId[rLid] || getBaseValues());
+            }
+          }
+        }
+
+        backdrop.addEventListener('click', async function (event) {
+          if (state.saving) return;
+          if (event.target === backdrop || event.target.closest('[data-act="close"]')) {
+            closePopup(null);
+            return;
+          }
+
+          var editBtn = event.target.closest('[data-edit-loc-id]');
+          if (editBtn) {
+            var editLocId = parseInt(editBtn.getAttribute('data-edit-loc-id'), 10);
+            var locObj = assignedLocs.find(function (l) { return Number(l.id) === editLocId; }) || { id: editLocId };
+            closePopup({ action: 'edit', location: locObj });
+            if (typeof opts.onSelectLocation === 'function') {
+              opts.onSelectLocation(locObj, ovByLoc[editLocId] || null);
+            }
+            return;
+          }
+
+          if (event.target.closest('#loc-sel-toggle-add')) {
+            state.showAddPanel = !state.showAddPanel;
+            state.error = '';
+            renderPopup();
+            return;
+          }
+
+          if (event.target.closest('#loc-sel-confirm-yes')) {
+            if (state.selectedNewIds.length === 0) return;
+            state.assignMode = 'same';
+            var sameAssignments = state.selectedNewIds.map(function (lid) {
+              return { location_id: lid, mode: 'same' };
+            });
+            if (typeof opts.onAssignLocations === 'function') {
+              state.saving = true;
+              state.error = '';
+              renderPopup();
+              try {
+                await opts.onAssignLocations(sameAssignments, state.sourceLocId);
+                closePopup({ action: 'assigned', assignments: sameAssignments });
+              } catch (err) {
+                state.saving = false;
+                state.error = (err && err.message) ? err.message : 'Failed to assign locations.';
+                renderPopup();
+              }
+            } else {
+              closePopup({ action: 'assigned', assignments: sameAssignments });
+            }
+            return;
+          }
+
+          var modeBtn = event.target.closest('.loc-sel-mode-btn[data-mode]');
+          if (modeBtn) {
+            var nextMode = modeBtn.getAttribute('data-mode');
+            if (nextMode !== state.assignMode) {
+              if (state.assignMode === 'custom') snapshotOpenCards();
+              state.assignMode = nextMode;
+              state.error = '';
+              renderPopup();
+            }
+            return;
+          }
+
+          if (event.target.closest('#loc-sel-assign-done')) {
+            if (state.selectedNewIds.length === 0) return;
+            if (state.assignMode === 'custom') snapshotOpenCards();
+            var assignments = [];
+            for (var idx = 0; idx < state.selectedNewIds.length; idx++) {
+              var lid = state.selectedNewIds[idx];
+              var locObj = unassignedLocs.find(function (u) { return Number(u.id) === Number(lid); });
+              if (state.assignMode === 'custom') {
+                var cardEl = backdrop.querySelector('.loc-custom-card[data-loc-id="' + lid + '"]');
+                var vals = cardEl
+                  ? (typeof opts.readLocationFields === 'function'
+                      ? opts.readLocationFields(cardEl, locObj || { id: lid })
+                      : (Array.isArray(opts.fields) ? readLocationCardFieldValues(cardEl, opts.fields) : state.draftByLocId[lid] || {}))
+                  : (state.draftByLocId[lid] || {});
+                if (typeof opts.validateCustomValues === 'function') {
+                  var errMsg = opts.validateCustomValues(vals, locObj || { id: lid });
+                  if (errMsg) {
+                    state.error = errMsg;
+                    renderPopup();
+                    return;
+                  }
+                }
+                assignments.push({ location_id: lid, mode: 'custom', values: vals });
+              } else {
+                assignments.push({ location_id: lid, mode: 'same' });
+              }
+            }
+
+            if (typeof opts.onAssignLocations === 'function') {
+              state.saving = true;
+              state.error = '';
+              renderPopup();
+              try {
+                await opts.onAssignLocations(assignments, state.sourceLocId);
+                closePopup({ action: 'assigned', assignments: assignments });
+              } catch (err) {
+                state.saving = false;
+                state.error = (err && err.message) ? err.message : 'Failed to assign locations.';
+                renderPopup();
+              }
+            } else {
+              closePopup({ action: 'assigned', assignments: assignments });
+            }
+          }
+        });
+
+        backdrop.addEventListener('change', function (event) {
+          if (state.saving) return;
+          if (event.target.classList && event.target.classList.contains('loc-sel-new-cb')) {
+            if (state.assignMode === 'custom') snapshotOpenCards();
+            var cbs = backdrop.querySelectorAll('.loc-sel-new-cb');
+            var nextIds = [];
+            for (var i = 0; i < cbs.length; i++) {
+              if (cbs[i].checked) nextIds.push(parseInt(cbs[i].value, 10));
+            }
+            state.selectedNewIds = nextIds;
+            state.error = '';
+            renderPopup();
+          } else if (event.target && event.target.id === 'loc-sel-source-select') {
+            if (state.assignMode === 'custom') snapshotOpenCards();
+            state.sourceLocId = parseInt(event.target.value, 10) || null;
+            state.draftByLocId = {};
+            renderPopup();
+          }
+        });
+
+        renderPopup();
+        document.addEventListener('keydown', onKey);
+        document.body.appendChild(backdrop);
+      });
+    },
+  };
+
   global.Portal.HOME = HOME;
   global.Portal.initPage = initPage;
   global.Portal.LocationPicker = LocationPicker;
+  global.Portal.LocationAddSelector = LocationAddSelector;
+  global.Portal.LocationEditSelector = LocationEditSelector;
   global.Portal.renderLocationBadges = renderLocationBadges;
+  global.Portal.renderEditingLocationBanner = renderEditingLocationBanner;
+  global.Portal.getEffectiveValuesForLocation = getEffectiveValuesForLocation;
+  global.Portal.buildLocationFieldControlHtml = buildFieldControlHtml;
+  global.Portal.readLocationCardFieldValues = readLocationCardFieldValues;
   global.Portal.openModal = openModal;
   global.Portal.closeModal = closeModal;
   global.Portal.bindModalDismiss = bindModalDismiss;

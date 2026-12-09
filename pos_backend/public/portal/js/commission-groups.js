@@ -212,6 +212,25 @@
       });
   }
 
+  var editingCgLoc = null;
+  var cgMasterToggle = document.getElementById('cg-update-master');
+  var cgMasterWrap = document.getElementById('cg-update-master-wrap');
+
+  function syncCgMasterLock() {
+    var locked = Boolean(editingCgLoc && !(cgMasterToggle && cgMasterToggle.checked));
+    nameInput.disabled = locked;
+    targetSelect.disabled = locked;
+    pickerSearchInput.disabled = locked;
+    var listEl = document.getElementById('cg-picker-list');
+    if (listEl) {
+      var cbs = listEl.querySelectorAll('input[type="checkbox"]');
+      for (var i = 0; i < cbs.length; i++) cbs[i].disabled = locked;
+    }
+  }
+  if (cgMasterToggle) {
+    cgMasterToggle.addEventListener('change', syncCgMasterLock);
+  }
+
   function mountLocationPicker(selectedIds) {
     state.locationPicker = Portal.LocationPicker.mount('cg-location-picker', {
       mode: 'multi',
@@ -223,10 +242,16 @@
 
   function openCreateModal() {
     state.editingId = null;
+    editingCgLoc = null;
     modalTitle.textContent = 'Add Commission Group';
     saveBtn.textContent = 'Create Group';
     form.reset();
     clearModalError();
+    Portal.renderEditingLocationBanner('cg-edit-loc-banner', null);
+    if (cgMasterWrap) cgMasterWrap.style.display = 'none';
+    syncCgMasterLock();
+    var cgHost = document.getElementById('cg-location-picker');
+    if (cgHost) cgHost.style.display = '';
     var defLoc = Portal.Location.resolveForWrite();
     mountLocationPicker(defLoc ? [defLoc] : undefined);
     state.targetType = 'Product';
@@ -245,33 +270,92 @@
     nameInput.focus();
   }
 
-  function openEditModal(g) {
+  function openEditFormForLocation(g, loc) {
     state.editingId = g.id;
-    modalTitle.textContent = 'Edit Commission Group';
+    editingCgLoc = loc || null;
+    var eff = (g && loc) ? Portal.getEffectiveValuesForLocation(g, loc.id) : g;
+
+    modalTitle.textContent = 'Edit Commission Group' + (loc ? (' — ' + loc.name) : '');
     saveBtn.textContent = 'Save Changes';
     clearModalError();
-    var locIds = Array.isArray(g.location_ids) && g.location_ids.length > 0
-      ? g.location_ids
-      : (g.location_id ? [g.location_id] : undefined);
-    mountLocationPicker(locIds);
+    Portal.renderEditingLocationBanner('cg-edit-loc-banner', editingCgLoc);
+
+    var cgHost = document.getElementById('cg-location-picker');
+    state.locationPicker = null;
+    if (cgHost) { cgHost.innerHTML = ''; cgHost.style.display = 'none'; }
+    if (cgMasterWrap) cgMasterWrap.style.display = '';
+    if (cgMasterToggle) cgMasterToggle.checked = false;
+
     nameInput.value = g.name || '';
     state.targetType = g.target_type || 'Product';
     targetSelect.value = state.targetType;
-    typeSelect.value = g.commission_type || 'Percentage';
-    valInput.value = String(g.commission_value != null ? g.commission_value : 0);
-    minUnitsInput.value = String(g.minimum_units != null ? g.minimum_units : 0);
-    minInput.value = String(g.minimum_amount != null ? g.minimum_amount : (g.minimum_order_amount != null ? g.minimum_order_amount : 0));
-    statusSelect.value = g.status || 'Active';
+    typeSelect.value = eff.commission_type || 'Percentage';
+    valInput.value = String(eff.commission_value != null ? eff.commission_value : 0);
+    minUnitsInput.value = String(eff.minimum_units != null ? eff.minimum_units : 0);
+    minInput.value = String(eff.minimum_amount != null ? eff.minimum_amount : (eff.minimum_order_amount != null ? eff.minimum_order_amount : 0));
+    statusSelect.value = eff.status || 'Active';
     state.selectedProductIds = new Set(Array.isArray(g.product_ids) ? g.product_ids : []);
     state.selectedCategoryIds = new Set(Array.isArray(g.category_ids) ? g.category_ids : []);
     state.pickerSearch = '';
     pickerSearchInput.value = '';
     syncTypeInput();
     renderPicker();
+    syncCgMasterLock();
     Portal.openModal('cg-modal');
   }
 
+  function openEditModal(g) {
+    var CG_FIELDS = [
+      { name: 'commission_type', label: 'Commission Type', type: 'select', options: ['Percentage', 'Fixed'], defaultValue: 'Percentage' },
+      { name: 'commission_value', label: 'Commission Value', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+      { name: 'minimum_units', label: 'Minimum Units', type: 'number', min: 0, step: 1, defaultValue: 0 },
+      { name: 'minimum_order_amount', label: 'Minimum Order Amount', type: 'number', min: 0, step: '0.01', defaultValue: 0 },
+      { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Commission Group — ' + (g.name || ''),
+      record: g,
+      fields: CG_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          commission_type: eff.commission_type || 'Percentage',
+          commission_value: eff.commission_value != null ? eff.commission_value : 0,
+          minimum_units: eff.minimum_units != null ? eff.minimum_units : 0,
+          minimum_order_amount: eff.minimum_order_amount != null ? eff.minimum_order_amount : (eff.minimum_amount != null ? eff.minimum_amount : 0),
+          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || g;
+        var valStr = eff.commission_type === 'Percentage' ? (eff.commission_value + '%') : ('₹' + eff.commission_value);
+        return valStr + ' • Min Units: ' + (eff.minimum_units || 0) + ' • ' + (eff.status || 'Active');
+      },
+      validateCustomValues: function (vals, loc) {
+        var v = Number(vals.commission_value);
+        if (!isFinite(v) || v < 0) return loc.name + ': Commission value must be >= 0.';
+        if (vals.commission_type === 'Percentage' && v > 100) return loc.name + ': Commission percentage cannot exceed 100%.';
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        openEditFormForLocation(g, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/sales-commission/groups/' + g.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Commission group assigned to selected location(s).');
+          return loadAll();
+        });
+      },
+    });
+  }
+
   function closeModal() {
+    editingCgLoc = null;
     Portal.closeModal('cg-modal');
   }
 
@@ -332,47 +416,71 @@
       return showModalError('Commission percentage cannot exceed 100%.');
     }
 
+    var isMasterAllowed = !editingCgLoc || (cgMasterToggle && cgMasterToggle.checked);
     var productIds = Array.from(state.selectedProductIds);
     var categoryIds = Array.from(state.selectedCategoryIds);
-    if (state.targetType === 'Product' && productIds.length === 0) {
+    if (isMasterAllowed && state.targetType === 'Product' && productIds.length === 0) {
       return showModalError('Select at least one product for this commission group.');
     }
-    if (state.targetType === 'Category' && categoryIds.length === 0) {
+    if (isMasterAllowed && state.targetType === 'Category' && categoryIds.length === 0) {
       return showModalError('Select at least one category for this commission group.');
     }
 
-    var locErr = state.locationPicker ? state.locationPicker.validate() : null;
+    var locErr = (!editingCgLoc && state.locationPicker) ? state.locationPicker.validate() : null;
     if (locErr) return showModalError(locErr);
 
-    var selectedLocationIds = state.locationPicker
-      ? state.locationPicker.getSelectedIds()
-      : [];
-    if (selectedLocationIds.length === 0) {
-      var fallbackLoc = Portal.Location.resolveForWrite();
-      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
-    }
+    var body;
+    var reqOpts;
+    if (state.editingId && editingCgLoc) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingCgLoc.id,
+        commission_type: typeSelect.value,
+        minimum_units: minUnits,
+        minimum_amount: minAmt,
+        minimum_order_amount: minAmt,
+        commission_value: val,
+        status: statusSelect.value || 'Active',
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.name = trimmedName;
+        body.target_type = state.targetType;
+        body.product_ids = state.targetType === 'Product' ? productIds : [];
+        body.category_ids = state.targetType === 'Category' ? categoryIds : [];
+      }
+      reqOpts = { locationId: editingCgLoc.id };
+    } else {
+      var selectedLocationIds = state.locationPicker
+        ? state.locationPicker.getSelectedIds()
+        : [];
+      if (selectedLocationIds.length === 0) {
+        var fallbackLoc = Portal.Location.resolveForWrite();
+        if (fallbackLoc) selectedLocationIds = [fallbackLoc];
+      }
 
-    var body = {
-      name: trimmedName,
-      location_ids: selectedLocationIds,
-      location_id: selectedLocationIds[0],
-      target_type: state.targetType,
-      commission_type: typeSelect.value,
-      minimum_units: minUnits,
-      minimum_amount: minAmt,
-      minimum_order_amount: minAmt,
-      commission_value: val,
-      status: statusSelect.value || 'Active',
-      product_ids: state.targetType === 'Product' ? productIds : [],
-      category_ids: state.targetType === 'Category' ? categoryIds : [],
-    };
+      body = {
+        name: trimmedName,
+        location_ids: selectedLocationIds,
+        location_id: selectedLocationIds[0],
+        target_type: state.targetType,
+        commission_type: typeSelect.value,
+        minimum_units: minUnits,
+        minimum_amount: minAmt,
+        minimum_order_amount: minAmt,
+        commission_value: val,
+        status: statusSelect.value || 'Active',
+        product_ids: state.targetType === 'Product' ? productIds : [],
+        category_ids: state.targetType === 'Category' ? categoryIds : [],
+      };
+      reqOpts = selectedLocationIds.length > 1
+        ? { locationId: 'all' }
+        : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
+    }
 
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var reqOpts = selectedLocationIds.length > 1
-      ? { locationId: 'all' }
-      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var req = state.editingId
       ? Api.put('/api/sales-commission/groups/' + state.editingId, body, reqOpts)
       : Api.post('/api/sales-commission/groups', body, reqOpts);

@@ -30,6 +30,7 @@
 
   var categories = [];
   var editingId = null;
+  var editingLocation = null;
 
   var host = document.getElementById('table-host');
   var paginationHost = document.getElementById('pagination-host');
@@ -186,6 +187,7 @@
       name: document.getElementById('cat_name').value,
       description: document.getElementById('cat_description').value,
       status: document.getElementById('cat_status').value,
+      display_order: document.getElementById('cat_display_order').value,
     };
   }
 
@@ -193,35 +195,138 @@
     document.getElementById('cat_name').value = draft.name || '';
     document.getElementById('cat_description').value = draft.description || '';
     document.getElementById('cat_status').value = draft.status || 'Active';
+    document.getElementById('cat_display_order').value =
+      draft.display_order !== undefined && draft.display_order !== null ? String(draft.display_order) : '0';
   }
 
   var categoryLocPicker = null;
+  var catMasterToggle = document.getElementById('cat_update_master');
+  if (catMasterToggle) {
+    catMasterToggle.addEventListener('change', function () {
+      var editable = !editingLocation || catMasterToggle.checked;
+      document.getElementById('cat_name').disabled = !editable;
+      document.getElementById('cat_description').disabled = !editable;
+    });
+  }
 
-  function openModal(category) {
+  function openCategoryFormModal(category, locationObj) {
     editingId = category ? category.id : null;
-    document.getElementById('modal-title').textContent =
-      category ? 'Edit Category' : 'Add Category';
-    document.getElementById('modal-save').textContent =
-      category ? 'Save Changes' : 'Save Category';
+    editingLocation = locationObj || null;
+    var eff = (category && locationObj)
+      ? Portal.getEffectiveValuesForLocation(category, locationObj.id)
+      : category;
 
-    writeForm(category
-      ? { name: category.name, description: category.description, status: category.status }
+    document.getElementById('modal-title').textContent =
+      eff ? ('Edit Category' + (locationObj ? ' — ' + locationObj.name : '')) : 'Add Category';
+    document.getElementById('modal-save').textContent =
+      eff ? 'Save Changes' : 'Save Category';
+
+    writeForm(eff
+      ? {
+          name: eff.name,
+          description: eff.description,
+          status: eff.status,
+          display_order: eff.display_order,
+        }
       : Form.emptyCategory());
 
     clearAlert();
-    categoryLocPicker = Portal.LocationPicker.mount('category-location-picker', {
-      mode: 'multi',
-      includeInactive: Boolean(category),
-      selectedIds: category ? (category.location_ids || (category.location_id ? [category.location_id] : [])) : undefined,
-      label: 'Visible in Locations *',
-    });
+    Portal.renderEditingLocationBanner('cat-edit-loc-banner', editingLocation);
+
+    var masterWrap = document.getElementById('cat-update-master-wrap');
+    var locPickerHost = document.getElementById('category-location-picker');
+    if (editingLocation) {
+      if (masterWrap) masterWrap.style.display = '';
+      if (catMasterToggle) catMasterToggle.checked = false;
+      document.getElementById('cat_name').disabled = true;
+      document.getElementById('cat_description').disabled = true;
+      categoryLocPicker = null;
+      if (locPickerHost) {
+        locPickerHost.innerHTML = '';
+        locPickerHost.style.display = 'none';
+      }
+    } else {
+      if (masterWrap) masterWrap.style.display = 'none';
+      document.getElementById('cat_name').disabled = false;
+      document.getElementById('cat_description').disabled = false;
+      if (locPickerHost) locPickerHost.style.display = '';
+      categoryLocPicker = Portal.LocationPicker.mount('category-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(category),
+        selectedIds: category ? (category.location_ids || (category.location_id ? [category.location_id] : [])) : undefined,
+        label: 'Visible in Locations *',
+      });
+    }
+
     Portal.openModal('category-modal');
-    document.getElementById('cat_name').focus();
+    if (!editingLocation) {
+      document.getElementById('cat_name').focus();
+    } else {
+      document.getElementById('cat_status').focus();
+    }
+  }
+
+  function openModal(category) {
+    if (!category) {
+      openCategoryFormModal(null, null);
+      return;
+    }
+
+    var CATEGORY_FIELDS = [
+      {
+        name: 'status',
+        label: 'Status',
+        type: 'select',
+        options: ['Active', 'Inactive'],
+        defaultValue: 'Active',
+      },
+      {
+        name: 'display_order',
+        label: 'Display Order',
+        type: 'number',
+        min: 0,
+        step: 1,
+        defaultValue: 0,
+      },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Category — ' + (category.name || ''),
+      record: category,
+      fields: CATEGORY_FIELDS,
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || category;
+        var st = eff.status || 'Active';
+        var ord = eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 0;
+        return st + ' • Display Order: ' + ord;
+      },
+      onSelectLocation: function (loc) {
+        Api.get('/api/categories/' + category.id, { locationId: loc.id })
+          .then(function (res) {
+            var latest = (res && res.category) ? res.category : category;
+            openCategoryFormModal(latest, loc);
+          })
+          .catch(function () {
+            openCategoryFormModal(category, loc);
+          });
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/categories/' + category.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Category assigned to selected location(s).');
+          return load();
+        });
+      },
+    });
   }
 
   function closeModal() {
     Portal.closeModal('category-modal');
     editingId = null;
+    editingLocation = null;
   }
 
   function submit(event) {
@@ -229,28 +334,49 @@
     clearAlert();
 
     var draft = readForm();
-    var errors = Form.validateCategory(draft);
-    if (errors.length > 0) {
-      showAlert(errors.join(' '));
-      return;
+    var isMasterAllowed = !editingLocation || (catMasterToggle && catMasterToggle.checked);
+    if (isMasterAllowed) {
+      var errors = Form.validateCategory(draft);
+      if (errors.length > 0) {
+        showAlert(errors.join(' '));
+        return;
+      }
     }
 
-    var locErr = categoryLocPicker ? categoryLocPicker.validate() : null;
+    var locErr = (!editingLocation && categoryLocPicker) ? categoryLocPicker.validate() : null;
     if (locErr) {
       showAlert(locErr);
       return;
     }
 
-    var body = Form.categoryToPayload(draft);
-    if (categoryLocPicker) {
-      body.location_ids = categoryLocPicker.getSelectedIds();
+    var body;
+    var reqOpts;
+    if (editingId && editingLocation) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingLocation.id,
+        status: draft.status === 'Inactive' ? 'Inactive' : 'Active',
+        display_order: Math.max(0, parseInt(draft.display_order, 10) || 0),
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.name = String(draft.name || '').trim();
+        body.description = String(draft.description || '').trim() || null;
+      }
+      reqOpts = { locationId: editingLocation.id };
+    } else {
+      body = Form.categoryToPayload(draft);
+      if (categoryLocPicker) {
+        body.location_ids = categoryLocPicker.getSelectedIds();
+      }
     }
+
     var saveBtn = document.getElementById('modal-save');
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
     var request = editingId
-      ? Api.put('/api/categories/' + editingId, body)
+      ? Api.put('/api/categories/' + editingId, body, reqOpts)
       : Api.post('/api/categories', body);
 
     request

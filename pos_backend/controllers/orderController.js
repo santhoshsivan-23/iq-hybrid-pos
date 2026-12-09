@@ -354,19 +354,7 @@ async function generateOrderNumber(runner = db, businessId = null) {
  * Returns { customerId, customerName, customerPhone }.
  */
 async function resolveCustomerRecord(runner, { customerId = null, customerName = null, customerPhone = null, authCustomer = null, businessId = null, locationId = null } = {}) {
-  const locIdNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
-    ? Number(locationId)
-    : null;
-  const ensureCustomerLocationLink = async (custId) => {
-    if (!custId || !businessId || !locIdNum) return;
-    try {
-      await runner.execute(
-        'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
-        [String(businessId).trim(), custId, locIdNum]
-      );
-    } catch (_) { }
-  };
-
+  // Customers remain shared across all business locations (scoped only by business_id).
   let resolvedId = customerId ? parseInt(customerId, 10) : (authCustomer?.id ? parseInt(authCustomer.id, 10) : null);
   if (isNaN(resolvedId) || resolvedId <= 0) {
     resolvedId = null;
@@ -389,7 +377,6 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
     if (cRows.length > 0 && (!businessId || !cRows[0].business_id || String(cRows[0].business_id).trim() === String(businessId).trim())) {
       nameVal = cRows[0].name;
       phoneVal = cRows[0].phone;
-      await ensureCustomerLocationLink(resolvedId);
       return {
         customerId: resolvedId,
         customerName: nameVal,
@@ -417,7 +404,6 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       if (nameVal && nameVal !== 'Customer' && existing[0].name !== nameVal) {
         await runner.execute('UPDATE customers SET name = ? WHERE id = ?', [nameVal, resolvedId]);
       }
-      await ensureCustomerLocationLink(resolvedId);
       return {
         customerId: resolvedId,
         customerName: nameVal,
@@ -432,7 +418,6 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
       [nameToSave, phoneVal, 'Active', businessId]
     );
-    await ensureCustomerLocationLink(ins.insertId);
     return {
       customerId: ins.insertId,
       customerName: nameToSave,
@@ -448,7 +433,6 @@ async function resolveCustomerRecord(runner, { customerId = null, customerName =
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, NULL, 0.00, 0, ?, ?)',
       [nameVal, 'Active', businessId]
     );
-    await ensureCustomerLocationLink(ins.insertId);
     return {
       customerId: ins.insertId,
       customerName: nameVal,
@@ -488,22 +472,33 @@ async function resolvePaymentMethod(rawMethod, { channel = 'POS', strict = true,
   const chanNorm = String(channel || '').trim().toLowerCase();
 
   const runMethodQuery = async () => {
-    let sql = 'SELECT pm.id, pm.name, pm.code, pm.available_in FROM payment_methods pm WHERE pm.is_enabled = 1';
-    const params = [];
+    const hasLoc = locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0;
+    const locNum = hasLoc ? Number(locationId) : null;
+    let sql = hasLoc
+      ? `SELECT pm.id, pm.name, pm.code, COALESCE(pml_ov.available_in, pm.available_in) AS available_in
+           FROM payment_methods pm
+           LEFT JOIN payment_method_locations pml_ov
+             ON pml_ov.payment_method_id = pm.id AND pml_ov.location_id = ?
+          WHERE COALESCE(pml_ov.is_enabled, pm.is_enabled) = 1`
+      : 'SELECT pm.id, pm.name, pm.code, pm.available_in FROM payment_methods pm WHERE pm.is_enabled = 1';
+    const params = hasLoc ? [locNum] : [];
     if (businessId) {
       sql += ' AND (pm.business_id = ? OR pm.business_id IS NULL)';
       params.push(String(businessId).trim());
     }
-    if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+    if (hasLoc) {
       sql += ` AND (EXISTS (SELECT 1 FROM payment_method_locations pml WHERE pml.payment_method_id = pm.id AND pml.location_id = ?) OR NOT EXISTS (SELECT 1 FROM payment_method_locations pml_any WHERE pml_any.payment_method_id = pm.id))`;
-      params.push(Number(locationId));
+      params.push(locNum);
     }
+    const availCol = hasLoc ? 'COALESCE(pml_ov.available_in, pm.available_in)' : 'pm.available_in';
     if (chanNorm === 'pos') {
-      sql += " AND pm.available_in IN ('POS', 'Both')";
+      sql += ` AND ${availCol} IN ('POS', 'Both')`;
     } else if (chanNorm === 'smart ordering' || chanNorm === 'smart_ordering' || chanNorm === 'smartordering') {
-      sql += " AND pm.available_in IN ('Smart Ordering', 'Both')";
+      sql += ` AND ${availCol} IN ('Smart Ordering', 'Both')`;
     }
-    sql += ' ORDER BY pm.display_order ASC, pm.id ASC';
+    sql += hasLoc
+      ? ' ORDER BY COALESCE(pml_ov.display_order, pm.display_order) ASC, pm.id ASC'
+      : ' ORDER BY pm.display_order ASC, pm.id ASC';
 
     const [resultRows] = await runner.execute(sql, params);
     return resultRows;
@@ -1543,6 +1538,100 @@ async function attachCouponDetails(orders, runner = db) {
 }
 
 /**
+ * Shared location-isolated stock delta helper for checkout, cancellation, and refund flows.
+ * Mutates `product_locations` ONLY when a per-location mapping exists so other branches' stock stays isolated.
+ */
+async function applyOrderLocationStockDelta(
+  conn,
+  {
+    productId,
+    locationId = null,
+    businessId,
+    delta,
+    orderId = null,
+    terminalId = null,
+    userId = null,
+    changeType = 'Sale',
+    notes = '',
+    mode = 'deduct',
+  }
+) {
+  if (!productId || !delta) return null;
+  const [prods] = await conn.execute(
+    'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
+    [productId]
+  );
+  if (prods.length === 0) return null;
+  const prod = prods[0];
+
+  const locNum = locationId !== undefined && locationId !== null && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+    ? Number(locationId)
+    : null;
+  let plRow = null;
+  if (locNum) {
+    const [plRows] = await conn.execute(
+      'SELECT id, track_stock, stock, stock_status FROM product_locations WHERE product_id = ? AND location_id = ? LIMIT 1 FOR UPDATE',
+      [productId, locNum]
+    );
+    if (plRows.length > 0) plRow = plRows[0];
+  }
+
+  const effTrack = plRow && plRow.track_stock !== null && plRow.track_stock !== undefined
+    ? Number(plRow.track_stock) === 1
+    : Number(prod.track_stock) === 1;
+  if (!effTrack) return null;
+
+  const prevStock = plRow && plRow.stock !== null && plRow.stock !== undefined
+    ? (parseInt(plRow.stock, 10) || 0)
+    : (parseInt(prod.stock, 10) || 0);
+  const prevStatus = (plRow && plRow.stock_status) ? plRow.stock_status : (prod.stock_status || 'InStock');
+
+  const newStock = Math.max(0, prevStock - delta);
+  const newStockStatus = mode === 'restore'
+    ? (newStock > 0 ? (prevStatus === 'OutOfStock' ? 'InStock' : prevStatus) : prevStatus)
+    : (newStock === 0 ? 'OutOfStock' : (prevStatus === 'OutOfStock' ? 'InStock' : prevStatus));
+
+  if (plRow) {
+    await conn.execute(
+      'UPDATE product_locations SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+      [newStock, newStockStatus, plRow.id]
+    );
+  } else {
+    await conn.execute(
+      'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+      [newStock, newStockStatus, productId]
+    );
+  }
+
+  await conn.execute(
+    `INSERT INTO stock_movements
+      (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      businessId,
+      locNum,
+      productId,
+      terminalId ?? null,
+      userId ?? null,
+      orderId ?? null,
+      changeType,
+      -delta,
+      prevStock,
+      newStock,
+      notes,
+    ]
+  );
+
+  return {
+    product_id: productId,
+    ...(locNum ? { location_id: locNum } : {}),
+    stock: newStock,
+    track_stock: true,
+    stock_status: newStockStatus,
+  };
+}
+
+/**
  * Atomically increment `coupons.redeemed_quantity` by each entry's quantity and
  * write immutable `sales_coupon_details` snapshot rows inside caller's transaction.
  */
@@ -1571,12 +1660,40 @@ async function redeemAndSnapshotCoupons(conn, { orderId, businessId, locationId 
     const unitDisc = round2(entry.unit_discount_amount ?? (Number(entry.actual_discount_amount || 0) / qty));
     const actualDisc = round2(entry.actual_discount_amount ?? 0);
 
-    const [redeemRes] = await conn.execute(
-      `UPDATE coupons
-          SET redeemed_quantity = redeemed_quantity + ?
-        WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
-      [qty, couponId, targetBiz, targetBiz, qty]
-    );
+    let redeemRes;
+    if (locIdVal) {
+      const [clCount] = await conn.execute(
+        'SELECT COUNT(*) AS cnt FROM coupon_locations WHERE coupon_id = ?',
+        [couponId]
+      );
+      if (Number(clCount[0]?.cnt || 0) > 0) {
+        const [clUpdate] = await conn.execute(
+          `UPDATE coupon_locations cl
+           INNER JOIN coupons c ON c.id = cl.coupon_id
+              SET cl.redeemed_quantity = COALESCE(cl.redeemed_quantity, 0) + ?,
+                  c.redeemed_quantity = COALESCE(c.redeemed_quantity, 0) + ?
+            WHERE cl.coupon_id = ? AND cl.location_id = ?
+              AND (c.business_id = ? OR ? = '')
+              AND (COALESCE(cl.total_quantity, c.total_quantity) - COALESCE(cl.redeemed_quantity, 0)) >= ?`,
+          [qty, qty, couponId, locIdVal, targetBiz, targetBiz, qty]
+        );
+        redeemRes = { affectedRows: clUpdate && clUpdate.affectedRows > 0 ? 1 : 0 };
+      } else {
+        [redeemRes] = await conn.execute(
+          `UPDATE coupons
+              SET redeemed_quantity = redeemed_quantity + ?
+            WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
+          [qty, couponId, targetBiz, targetBiz, qty]
+        );
+      }
+    } else {
+      [redeemRes] = await conn.execute(
+        `UPDATE coupons
+            SET redeemed_quantity = redeemed_quantity + ?
+          WHERE id = ? AND (business_id = ? OR ? = '') AND (total_quantity - redeemed_quantity) >= ?`,
+        [qty, couponId, targetBiz, targetBiz, qty]
+      );
+    }
 
     if (!redeemRes || redeemRes.affectedRows !== 1) {
       return {
@@ -2359,47 +2476,20 @@ async function createOrder(req, res) {
 
         if (delta === 0) continue;
 
-        const [prods] = await conn.execute(
-          'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
-          [prodId]
-        );
-        if (prods.length === 0) continue;
-
-        const prod = prods[0];
-        if (prod.track_stock === 1) {
-          const newStock = Math.max(0, prod.stock - delta);
-          const newStockStatus = newStock === 0 ? 'OutOfStock' : (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status);
-
-          await conn.execute(
-            'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-            [newStock, newStockStatus, prodId]
-          );
-
-          await conn.execute(
-            `INSERT INTO stock_movements 
-              (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              businessId,
-              orderLocationId,
-              prodId,
-              termId,
-              userId,
-              orderId,
-              delta > 0 ? 'Sale' : 'Restock',
-              -delta,
-              prod.stock,
-              newStock,
-              delta > 0 ? `Sold in Order #${finalOrderNum}` : `Item removed in Order #${finalOrderNum}`,
-            ]
-          );
-
-          stockUpdatesToBroadcast.push({
-            product_id: prodId,
-            stock: newStock,
-            track_stock: true,
-            stock_status: newStockStatus,
-          });
+        const stockUpdate = await applyOrderLocationStockDelta(conn, {
+          productId: prodId,
+          locationId: orderLocationId,
+          businessId,
+          delta,
+          orderId,
+          terminalId: termId,
+          userId,
+          changeType: delta > 0 ? 'Sale' : 'Restock',
+          notes: delta > 0 ? `Sold in Order #${finalOrderNum}` : `Item removed in Order #${finalOrderNum}`,
+          mode: delta > 0 ? 'deduct' : 'restore',
+        });
+        if (stockUpdate) {
+          stockUpdatesToBroadcast.push(stockUpdate);
         }
       }
     }
@@ -3863,44 +3953,20 @@ async function updateOrderStatus(req, res) {
         const qtyToRestore = parseInt(item.total_qty, 10) || 0;
         if (qtyToRestore <= 0) continue;
 
-        const [prods] = await conn.execute(
-          'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
-          [prodId]
-        );
-        if (prods.length > 0 && prods[0].track_stock === 1) {
-          const prod = prods[0];
-          const newStock = prod.stock + qtyToRestore;
-          const newStockStatus = newStock > 0 ? (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status) : prod.stock_status;
-
-          await conn.execute(
-            'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-            [newStock, newStockStatus, prodId]
-          );
-
-          await conn.execute(
-            `INSERT INTO stock_movements 
-              (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-             VALUES (?, ?, ?, ?, ?, ?, 'Cancellation', ?, ?, ?, ?)`,
-            [
-              orderBusinessId,
-              orderLocationId,
-              prodId,
-              actingTermOnUpdate?.id ?? null,
-              req.user?.id ?? null,
-              orderIdNum,
-              qtyToRestore,
-              prod.stock,
-              newStock,
-              `Restocked from Cancelled Order #${orderRow.order_number}`
-            ]
-          );
-
-          stockUpdatesOnStatusChange.push({
-            product_id: prodId,
-            stock: newStock,
-            track_stock: true,
-            stock_status: newStockStatus,
-          });
+        const stockUpdate = await applyOrderLocationStockDelta(conn, {
+          productId: prodId,
+          locationId: orderLocationId,
+          businessId: orderBusinessId,
+          delta: -qtyToRestore,
+          orderId: orderIdNum,
+          terminalId: actingTermOnUpdate?.id ?? null,
+          userId: req.user?.id ?? null,
+          changeType: 'Cancellation',
+          notes: `Restocked from Cancelled Order #${orderRow.order_number}`,
+          mode: 'restore',
+        });
+        if (stockUpdate) {
+          stockUpdatesOnStatusChange.push(stockUpdate);
         }
       }
     }
@@ -6193,44 +6259,20 @@ async function claimKitchenPrint(req, res) {
             const itemRow = itemMap.get(order_item_id) || dbItems.find(it => it.id === order_item_id);
             if (itemRow && itemRow.product_id && refund_quantity > 0) {
               const prodId = itemRow.product_id;
-              const [prods] = await conn.execute(
-                'SELECT id, name, track_stock, stock, stock_status FROM products WHERE id = ? FOR UPDATE',
-                [prodId]
-              );
-              if (prods.length > 0 && prods[0].track_stock === 1) {
-                const prod = prods[0];
-                const newStock = prod.stock + refund_quantity;
-                const newStockStatus = newStock > 0 ? (prod.stock_status === 'OutOfStock' ? 'InStock' : prod.stock_status) : prod.stock_status;
-
-                await conn.execute(
-                  'UPDATE products SET stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-                  [newStock, newStockStatus, prodId]
-                );
-
-                await conn.execute(
-                  `INSERT INTO stock_movements 
-                (business_id, location_id, product_id, terminal_id, user_id, order_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-               VALUES (?, ?, ?, ?, ?, ?, 'Refund', ?, ?, ?, ?)`,
-                  [
-                    businessId,
-                    refundLocationId,
-                    prodId,
-                    termId,
-                    userId,
-                    orderId,
-                    refund_quantity,
-                    prod.stock,
-                    newStock,
-                    `Restocked from Refund #${refundNumber}`
-                  ]
-                );
-
-                stockUpdatesOnRefund.push({
-                  product_id: prodId,
-                  stock: newStock,
-                  track_stock: true,
-                  stock_status: newStockStatus,
-                });
+              const stockUpdate = await applyOrderLocationStockDelta(conn, {
+                productId: prodId,
+                locationId: refundLocationId,
+                businessId,
+                delta: -refund_quantity,
+                orderId,
+                terminalId: termId,
+                userId,
+                changeType: 'Refund',
+                notes: `Restocked from Refund #${refundNumber}`,
+                mode: 'restore',
+              });
+              if (stockUpdate) {
+                stockUpdatesOnRefund.push(stockUpdate);
               }
             }
           }

@@ -13,11 +13,7 @@ const {
 } = require('../utils/customerSettingsHelper');
 const { attachOrderItemModifiersAndCombos } = require('../utils/modifierHelper');
 const {
-  buildLocationFilterSql,
-  buildJunctionLocationFilterSql,
   resolveWriteLocationIds,
-  hydrateLocationsMap,
-  syncEntityLocations,
   getDefaultLocationForBusiness,
 } = require('../utils/locationValidator');
 
@@ -36,20 +32,6 @@ async function resolvePublicCustomerLocationId(req, businessId) {
     if (def) return Number(def.id);
   }
   return null;
-}
-
-async function authorizeCustomerAccess(customerId, req) {
-  if (!req || !req.locationScope) return true;
-  const [rows] = await db.execute(
-    'SELECT location_id FROM customer_locations WHERE customer_id = ?',
-    [customerId]
-  );
-  if (rows.length === 0) return true;
-  const locIds = rows.map((r) => Number(r.location_id));
-  if (req.locationScope === 'all') {
-    return Array.isArray(req.locationIds) && locIds.some((id) => req.locationIds.includes(id));
-  }
-  return locIds.includes(Number(req.locationId));
 }
 
 const JWT_SECRET = process.env.JWT_SECRET || 'iq_pos_smart_ordering_jwt_secret_key_2026';
@@ -164,9 +146,6 @@ async function registerCustomer(req, res) {
     );
 
     const customerId = result.insertId;
-    if (pubLocId) {
-      await syncEntityLocations(db, 'customer_locations', 'customer_id', businessId, customerId, [pubLocId]);
-    }
 
     const token = jwt.sign(
       { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: businessId, type: 'customer' },
@@ -253,9 +232,6 @@ async function loginCustomer(req, res) {
           [trimmedName, trimmedPhone, null, 'Active', effectiveBiz]
         );
         const customerId = result.insertId;
-        if (pubLocId) {
-          await syncEntityLocations(db, 'customer_locations', 'customer_id', effectiveBiz, customerId, [pubLocId]);
-        }
         const token = jwt.sign(
           { id: customerId, name: trimmedName, phone: trimmedPhone, business_id: effectiveBiz, type: 'customer' },
           JWT_SECRET,
@@ -415,9 +391,9 @@ async function getAllCustomers(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    const locFilter = buildJunctionLocationFilterSql('customer_locations', 'customer_id', 'c', req);
-    const conditions = ['c.business_id = ?', locFilter.clause];
-    const params = [String(reqBiz).trim(), ...locFilter.params];
+    // Customers remain shared across all business locations (scoped by business_id only)
+    const conditions = ['c.business_id = ?'];
+    const params = [String(reqBiz).trim()];
 
     if (search) {
       conditions.push('(c.name LIKE ? OR c.phone LIKE ?)');
@@ -443,21 +419,14 @@ async function getAllCustomers(req, res) {
        LIMIT ${limit} OFFSET ${offset}`,
       params
     );
-    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', customers.map((c) => c.id), db);
 
     return res.status(200).json({
       success: true,
-      customers: customers.map((c) => {
-        const locs = locMap.get(Number(c.id)) || [];
-        return {
-          ...c,
-          location_id: locs[0]?.id || null,
-          location_ids: locs.map((l) => l.id),
-          locations: locs,
-          credits: parseFloat(c.credits || 0),
-          points: parseInt(c.points || 0, 10),
-        };
-      }),
+      customers: customers.map((c) => ({
+        ...c,
+        credits: parseFloat(c.credits || 0),
+        points: parseInt(c.points || 0, 10),
+      })),
       pagination: {
         total,
         page,
@@ -494,9 +463,6 @@ async function deleteCustomer(req, res) {
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found.' });
     }
-    if (!(await authorizeCustomerAccess(customerId, req))) {
-      return res.status(403).json({ success: false, message: 'Customer belongs to another business location.' });
-    }
 
     await db.execute('DELETE FROM customer_locations WHERE customer_id = ?', [customerId]);
     await db.execute('DELETE FROM customers WHERE id = ? AND business_id = ?', [customerId, reqBiz]);
@@ -531,27 +497,21 @@ async function lookupCustomerByPhone(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    // Search customers table using phone, business_id, and active location scope
-    const locFilter = buildJunctionLocationFilterSql('customer_locations', 'customer_id', 'c', req);
+    // Customers remain shared across all business locations (lookup by phone + business_id)
     const [rows] = await db.execute(
       `SELECT c.id, c.business_id, c.name, c.phone, c.credits, c.points, c.status
          FROM customers c
-        WHERE c.phone = ? AND c.business_id = ? AND ${locFilter.clause}
+        WHERE c.phone = ? AND c.business_id = ?
         LIMIT 1`,
-      [phone, reqBiz, ...locFilter.params]
+      [phone, reqBiz]
     );
 
     if (rows.length > 0) {
-      const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [rows[0].id], db);
-      const locs = locMap.get(Number(rows[0].id)) || [];
       return res.status(200).json({
         success: true,
         found: true,
         customer: {
           ...rows[0],
-          location_id: locs[0]?.id || null,
-          location_ids: locs.map((l) => l.id),
-          locations: locs,
           credits: parseFloat(rows[0].credits || 0),
           points: parseInt(rows[0].points || 0, 10),
         },
@@ -590,11 +550,6 @@ async function addCustomer(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
 
-    const locCheck = await resolveWriteLocationIds(req, { multi: true });
-    if (!locCheck.valid) {
-      return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
-    }
-    const writeLocationIds = locCheck.locationIds;
     const statusVal = body.status === 'Inactive' ? 'Inactive' : 'Active';
 
     const [existing] = await db.execute(
@@ -606,26 +561,11 @@ async function addCustomer(req, res) {
         await db.execute('UPDATE customers SET name = ? WHERE id = ? AND business_id = ?', [cleanName, existing[0].id, reqBiz]);
         existing[0].name = cleanName;
       }
-      if (body.location_ids !== undefined) {
-        await syncEntityLocations(db, 'customer_locations', 'customer_id', reqBiz, existing[0].id, writeLocationIds);
-      } else {
-        for (const lid of writeLocationIds) {
-          await db.execute(
-            'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
-            [String(reqBiz).trim(), existing[0].id, lid]
-          );
-        }
-      }
-      const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [existing[0].id], db);
-      const locs = locMap.get(Number(existing[0].id)) || [];
       return res.status(200).json({
         success: true,
         message: 'Customer found.',
         customer: {
           ...existing[0],
-          location_id: locs[0]?.id || null,
-          location_ids: locs.map((l) => l.id),
-          locations: locs,
           credits: parseFloat(existing[0].credits || 0),
           points: parseInt(existing[0].points || 0, 10),
         },
@@ -636,9 +576,6 @@ async function addCustomer(req, res) {
       'INSERT INTO customers (name, phone, credits, points, status, business_id) VALUES (?, ?, 0.00, 0, ?, ?)',
       [cleanName, cleanPhone, statusVal, reqBiz]
     );
-    await syncEntityLocations(db, 'customer_locations', 'customer_id', reqBiz, result.insertId, writeLocationIds);
-    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [result.insertId], db);
-    const locs = locMap.get(Number(result.insertId)) || [];
 
     return res.status(201).json({
       success: true,
@@ -646,9 +583,6 @@ async function addCustomer(req, res) {
       customer: {
         id: result.insertId,
         business_id: reqBiz,
-        location_id: writeLocationIds[0],
-        location_ids: locs.map((l) => l.id),
-        locations: locs,
         name: cleanName,
         phone: cleanPhone,
         credits: 0.0,
@@ -726,10 +660,6 @@ async function topupCustomerCredits(req, res) {
        (customer_id, business_id, location_id, amount, payment_method) 
        VALUES (?, ?, ?, ?, ?)`,
       [targetCustomerId, reqBiz, targetLocationId, topupAmount, paymentMethod]
-    );
-    await conn.execute(
-      'INSERT IGNORE INTO customer_locations (business_id, customer_id, location_id) VALUES (?, ?, ?)',
-      [String(reqBiz).trim(), targetCustomerId, targetLocationId]
     );
 
     // 3. Update customer's available credit balance
@@ -996,7 +926,7 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
-    const { name, phone, status, location_ids, location_id } = req.body;
+    const { name, phone, status } = req.body;
 
     if (!name || !name.trim()) {
       return res.status(400).json({
@@ -1023,25 +953,6 @@ async function updateCustomerProfile(req, res) {
         });
       }
       businessId = String(bizValidation.businessId).trim();
-    }
-
-    if (req.user && !(await authorizeCustomerAccess(customerId, req))) {
-      return res.status(403).json({
-        success: false,
-        message: 'Customer belongs to another business location.',
-      });
-    }
-
-    let nextLocationIds = null;
-    if (req.user && (location_ids !== undefined || location_id !== undefined)) {
-      const locCheck = await resolveWriteLocationIds(req, { multi: true });
-      if (!locCheck.valid) {
-        return res.status(locCheck.statusCode || 400).json({
-          success: false,
-          message: locCheck.message,
-        });
-      }
-      nextLocationIds = locCheck.locationIds;
     }
 
     const trimmedName = name.trim();
@@ -1080,9 +991,6 @@ async function updateCustomerProfile(req, res) {
     }
 
     await db.execute(updateQuery, updateParams);
-    if (nextLocationIds && businessId) {
-      await syncEntityLocations(db, 'customer_locations', 'customer_id', businessId, customerId, nextLocationIds);
-    }
 
     // Fetch updated record
     let fetchQuery = 'SELECT id, name, phone, credits, points, status, business_id, created_at, updated_at FROM customers WHERE id = ?';
@@ -1102,13 +1010,8 @@ async function updateCustomerProfile(req, res) {
       });
     }
 
-    const locMap = await hydrateLocationsMap('customer_locations', 'customer_id', [rows[0].id], db);
-    const locs = locMap.get(Number(rows[0].id)) || [];
     const updatedCustomer = {
       ...rows[0],
-      location_id: locs[0]?.id || null,
-      location_ids: locs.map((l) => l.id),
-      locations: locs,
       credits: parseFloat(rows[0].credits || 0),
       points: parseInt(rows[0].points || 0, 10),
       business_id: rows[0].business_id || businessId || null,

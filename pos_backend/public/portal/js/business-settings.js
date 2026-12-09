@@ -276,7 +276,6 @@
         });
     }
 
-    var taxItemLocPicker = null;
     var taxGroupLocPicker = null;
     var paymentLocPicker = null;
 
@@ -290,12 +289,9 @@
         var isActive = (t.status || 'Active') === 'Active';
         var badgeCls = isActive ? 'channel-both' : '';
         var badgeStyle = isActive ? '' : 'background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1;';
-        var locMeta = (t.locations || t.location_ids)
-          ? '<div style="margin-top:4px;">' + Portal.renderLocationBadges(t, 2) + '</div>'
-          : '';
         return (
           '<tr data-tax-id="' + t.id + '">' +
-            '<td><strong>' + escapeHtml(t.name) + '</strong>' + locMeta + '</td>' +
+            '<td><strong>' + escapeHtml(t.name) + '</strong></td>' +
             '<td><strong>' + fmtPct(t.percentage) + '%</strong></td>' +
             '<td><span class="channel-badge ' + badgeCls + '" style="' + badgeStyle + '">' + escapeHtml(t.status || 'Active') + '</span></td>' +
             '<td style="text-align: right; white-space: nowrap;">' +
@@ -351,6 +347,24 @@
       }).join('');
     }
 
+    var editingTaxGroupLocation = null;
+    var taxGroupUpdateMasterCb = document.getElementById('tax-group-update-master');
+    var taxGroupDefaultCb = document.getElementById('tax-group-is-default');
+    var taxGroupDefaultWrap = document.getElementById('tax-group-default-wrap');
+    var taxGroupMasterWrap = document.getElementById('tax-group-update-master-wrap');
+
+    if (taxGroupUpdateMasterCb) {
+      taxGroupUpdateMasterCb.addEventListener('change', function () {
+        var locked = Boolean(editingTaxGroupLocation && !taxGroupUpdateMasterCb.checked);
+        taxGroupName.disabled = locked;
+        taxGroupDesc.disabled = locked;
+        if (taxGroupTaxesHost) {
+          var cbs = taxGroupTaxesHost.querySelectorAll('input.tg-tax-cb');
+          for (var i = 0; i < cbs.length; i++) cbs[i].disabled = locked;
+        }
+      });
+    }
+
     function openTaxModal(taxObj) {
       clearTaxErr(taxItemErr);
       if (taxObj) {
@@ -366,14 +380,11 @@
         taxItemPct.value = '';
         taxItemStatus.value = 'Active';
       }
-      taxItemLocPicker = Portal.LocationPicker.mount('tax-item-location-picker', {
-        mode: 'multi',
-        includeInactive: Boolean(taxObj),
-        selectedIds: taxObj ? (taxObj.location_ids || (taxObj.location_id ? [taxObj.location_id] : [])) : undefined,
-        label: 'Apply Tax in Locations',
-      });
+      taxItemName.disabled = false;
       openModal('tax-item-modal');
-      setTimeout(function () { if (taxItemName) taxItemName.focus(); }, 60);
+      setTimeout(function () {
+        if (taxItemName) taxItemName.focus();
+      }, 60);
     }
 
     function renderGroupTaxCheckboxes(selectedIds) {
@@ -411,15 +422,25 @@
       taxGroupTotalBadge.textContent = 'Total: ' + fmtPct(sum) + '%';
     }
 
-    function openTaxGroupModal(groupObj) {
+    function openTaxGroupFormForLocation(groupObj, locationObj) {
       clearTaxErr(taxGroupErr);
-      if (groupObj) {
-        taxGroupTitle.textContent = 'Edit Tax Group';
+      editingTaxGroupLocation = locationObj || null;
+      var eff = (groupObj && locationObj)
+        ? Portal.getEffectiveValuesForLocation(groupObj, locationObj.id)
+        : groupObj;
+
+      if (eff) {
+        taxGroupTitle.textContent = 'Edit Tax Group' + (locationObj ? (' — ' + locationObj.name) : '');
         taxGroupId.value = String(groupObj.id);
-        taxGroupName.value = groupObj.name || '';
-        taxGroupDesc.value = groupObj.description || '';
-        taxGroupStatus.value = groupObj.status || 'Active';
+        taxGroupName.value = eff.name || '';
+        taxGroupDesc.value = eff.description || '';
+        taxGroupStatus.value = eff.status || 'Active';
         renderGroupTaxCheckboxes(groupObj.tax_ids || (groupObj.taxes || []).map(function (tx) { return tx.id; }));
+        if (taxGroupDefaultCb) {
+          var isDef = Boolean(eff.is_default) ||
+            (locationObj && Number(locationObj.id) === Number(Portal.Location.getHeaderValue()) && activeTaxGroupId && Number(activeTaxGroupId) === Number(groupObj.id));
+          taxGroupDefaultCb.checked = isDef;
+        }
       } else {
         taxGroupTitle.textContent = 'Create Tax Group';
         taxGroupId.value = '';
@@ -427,15 +448,93 @@
         taxGroupDesc.value = '';
         taxGroupStatus.value = 'Active';
         renderGroupTaxCheckboxes([]);
+        if (taxGroupDefaultCb) taxGroupDefaultCb.checked = false;
       }
-      taxGroupLocPicker = Portal.LocationPicker.mount('tax-group-location-picker', {
-        mode: 'multi',
-        includeInactive: Boolean(groupObj),
-        selectedIds: groupObj ? (groupObj.location_ids || (groupObj.location_id ? [groupObj.location_id] : [])) : undefined,
-        label: 'Apply Tax Group in Locations',
-      });
+
+      Portal.renderEditingLocationBanner('tax-group-edit-loc-banner', editingTaxGroupLocation);
+      var pickerHost = document.getElementById('tax-group-location-picker');
+      if (editingTaxGroupLocation) {
+        if (taxGroupDefaultWrap) taxGroupDefaultWrap.style.display = '';
+        if (taxGroupMasterWrap) taxGroupMasterWrap.style.display = '';
+        if (taxGroupUpdateMasterCb) taxGroupUpdateMasterCb.checked = false;
+        taxGroupName.disabled = true;
+        taxGroupDesc.disabled = true;
+        if (taxGroupTaxesHost) {
+          var cbs = taxGroupTaxesHost.querySelectorAll('input.tg-tax-cb');
+          for (var i = 0; i < cbs.length; i++) cbs[i].disabled = true;
+        }
+        taxGroupLocPicker = null;
+        if (pickerHost) { pickerHost.innerHTML = ''; pickerHost.style.display = 'none'; }
+      } else {
+        if (taxGroupDefaultWrap) taxGroupDefaultWrap.style.display = 'none';
+        if (taxGroupMasterWrap) taxGroupMasterWrap.style.display = 'none';
+        taxGroupName.disabled = false;
+        taxGroupDesc.disabled = false;
+        if (taxGroupTaxesHost) {
+          var cbsAll = taxGroupTaxesHost.querySelectorAll('input.tg-tax-cb');
+          for (var j = 0; j < cbsAll.length; j++) cbsAll[j].disabled = false;
+        }
+        if (pickerHost) pickerHost.style.display = '';
+        taxGroupLocPicker = Portal.LocationPicker.mount('tax-group-location-picker', {
+          mode: 'multi',
+          includeInactive: Boolean(groupObj),
+          selectedIds: groupObj ? (groupObj.location_ids || (groupObj.location_id ? [groupObj.location_id] : [])) : undefined,
+          label: 'Apply Tax Group in Locations',
+        });
+      }
       openModal('tax-group-modal');
-      setTimeout(function () { if (taxGroupName) taxGroupName.focus(); }, 60);
+      setTimeout(function () {
+        if (editingTaxGroupLocation && taxGroupStatus) taxGroupStatus.focus();
+        else if (taxGroupName) taxGroupName.focus();
+      }, 60);
+    }
+
+    function openTaxGroupModal(groupObj) {
+      if (!groupObj) {
+        openTaxGroupFormForLocation(null, null);
+        return;
+      }
+
+      var TAX_GROUP_FIELDS = [
+        { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+        { name: 'is_default', label: 'Default Tax Group for this Location', type: 'checkbox', valueType: 'int', defaultValue: 0 },
+      ];
+
+      Portal.LocationEditSelector.open({
+        entityTitle: 'Edit Tax Group — ' + (groupObj.name || ''),
+        record: groupObj,
+        fields: TAX_GROUP_FIELDS,
+        getBaseValues: function (rec, srcLocId) {
+          var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+            is_default: eff.is_default ? 1 : 0,
+          };
+        },
+        getLocationSummary: function (loc, ov) {
+          var eff = ov || groupObj;
+          return (eff.status || 'Active') + (eff.is_default ? ' • Default' : '');
+        },
+        onSelectLocation: function (loc) {
+          openTaxGroupFormForLocation(groupObj, loc);
+        },
+        onAssignLocations: function (assignments, sourceLocId) {
+          return Api.put(withBizQuery(API_TAX_GROUPS + '/' + groupObj.id), {
+            business_id: businessId,
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          }).then(function (data) {
+            if (Array.isArray(data.tax_groups)) taxGroupsList = data.tax_groups;
+            if (data.active_tax_group_id !== undefined) {
+              activeTaxGroupId = data.active_tax_group_id ? Number(data.active_tax_group_id) : null;
+            }
+            renderTaxGroupsTable();
+            renderActiveTaxGroupSelect();
+            toast('Tax group assigned to selected location(s).', 'success');
+          });
+        },
+      });
     }
 
     if (taxGroupTaxesHost) {
@@ -471,11 +570,6 @@
         showTaxErr(taxItemErr, 'Percentage must be a valid number between 0 and 100.');
         return;
       }
-      var locErr = taxItemLocPicker ? taxItemLocPicker.validate() : null;
-      if (locErr) {
-        showTaxErr(taxItemErr, locErr);
-        return;
-      }
 
       btnSaveTaxItem.disabled = true;
       btnSaveTaxItem.textContent = 'Saving…';
@@ -486,7 +580,6 @@
         name: name,
         percentage: pct,
         status: status,
-        location_ids: taxItemLocPicker ? taxItemLocPicker.getSelectedIds() : undefined,
       };
       (id ? Api.put(url, payload) : Api.post(url, payload))
         .then(function (data) {
@@ -519,16 +612,17 @@
       for (var i = 0; i < cbs.length; i++) {
         selectedTaxIds.push(parseInt(cbs[i].value, 10));
       }
+      var isMasterAllowed = !editingTaxGroupLocation || (taxGroupUpdateMasterCb && taxGroupUpdateMasterCb.checked);
 
-      if (!name) {
+      if (isMasterAllowed && !name) {
         showTaxErr(taxGroupErr, 'Tax group name is required.');
         return;
       }
-      if (!selectedTaxIds.length) {
+      if (isMasterAllowed && !selectedTaxIds.length) {
         showTaxErr(taxGroupErr, 'Please select at least one tax for this group.');
         return;
       }
-      var gLocErr = taxGroupLocPicker ? taxGroupLocPicker.validate() : null;
+      var gLocErr = (!editingTaxGroupLocation && taxGroupLocPicker) ? taxGroupLocPicker.validate() : null;
       if (gLocErr) {
         showTaxErr(taxGroupErr, gLocErr);
         return;
@@ -538,15 +632,34 @@
       btnSaveTaxGroup.textContent = 'Saving…';
 
       var url = id ? withBizQuery(API_TAX_GROUPS + '/' + id) : withBizQuery(API_TAX_GROUPS);
-      var payload = {
-        business_id: businessId,
-        name: name,
-        description: description || null,
-        tax_ids: selectedTaxIds,
-        status: status,
-        location_ids: taxGroupLocPicker ? taxGroupLocPicker.getSelectedIds() : undefined,
-      };
-      (id ? Api.put(url, payload) : Api.post(url, payload))
+      var payload;
+      var reqOpts;
+      if (id && editingTaxGroupLocation) {
+        payload = {
+          business_id: businessId,
+          edit_scope: 'location',
+          location_id: editingTaxGroupLocation.id,
+          status: status,
+          is_default: Boolean(taxGroupDefaultCb && taxGroupDefaultCb.checked),
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = name;
+          payload.description = description || null;
+          payload.tax_ids = selectedTaxIds;
+        }
+        reqOpts = { locationId: editingTaxGroupLocation.id };
+      } else {
+        payload = {
+          business_id: businessId,
+          name: name,
+          description: description || null,
+          tax_ids: selectedTaxIds,
+          status: status,
+          location_ids: taxGroupLocPicker ? taxGroupLocPicker.getSelectedIds() : undefined,
+        };
+      }
+      (id ? Api.put(url, payload, reqOpts) : Api.post(url, payload))
         .then(function (data) {
           btnSaveTaxGroup.disabled = false;
           btnSaveTaxGroup.textContent = 'Save Tax Group';
@@ -797,15 +910,27 @@
       }
     }
 
+    var editingPaymentLocation = null;
+    var bsPayUpdateMasterCb = document.getElementById('field-update-master');
+    var bsPayMasterWrap = document.getElementById('bs-payment-update-master-wrap');
+
+    function syncBsPaymentLock(m) {
+      var permanent = m ? isPermanentCash(m) : false;
+      var lockedByLoc = Boolean(editingPaymentLocation && !(bsPayUpdateMasterCb && bsPayUpdateMasterCb.checked));
+      var lock = permanent || lockedByLoc;
+      fieldName.readOnly = lock;
+      fieldCode.readOnly = lock;
+      fieldName.classList.toggle('field-readonly', lock);
+      fieldCode.classList.toggle('field-readonly', lock);
+    }
+
     function openPaymentAddModal() {
+      editingPaymentLocation = null;
       modalTitle.textContent = 'Add Payment Type';
       fieldId.value = '';
       fieldName.value = '';
-      fieldName.readOnly = false;
-      fieldName.classList.remove('field-readonly');
       fieldCode.value = '';
-      fieldCode.readOnly = false;
-      fieldCode.classList.remove('field-readonly');
+      syncBsPaymentLock(null);
       var maxOrder = paymentMethods.reduce(function (max, m) {
         return Math.max(max, Number(m.display_order) || 0);
       }, 0);
@@ -814,6 +939,10 @@
       cashNote.style.display = 'none';
       setSelectedAvailableIn('Both');
       showPaymentError('');
+      Portal.renderEditingLocationBanner('bs-payment-edit-loc-banner', null);
+      if (bsPayMasterWrap) bsPayMasterWrap.style.display = 'none';
+      var lp = document.getElementById('payment-location-picker');
+      if (lp) lp.style.display = '';
       paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
         mode: 'multi',
         includeInactive: false,
@@ -823,30 +952,74 @@
       fieldName.focus();
     }
 
-    function openPaymentEditModal(m) {
-      modalTitle.textContent = 'Edit Payment Type';
+    function openPaymentFormForLocation(m, loc) {
+      editingPaymentLocation = loc || null;
+      var eff = loc ? Portal.getEffectiveValuesForLocation(m, loc.id) : m;
+
+      modalTitle.textContent = 'Edit Payment Type' + (loc ? (' — ' + loc.name) : '');
       fieldId.value = m.id;
-      fieldName.value = m.name;
-      fieldCode.value = m.code;
-      fieldOrder.value = m.display_order;
-      fieldEnabled.checked = Number(m.is_enabled) === 1;
-      setSelectedAvailableIn(m.available_in);
+      fieldName.value = eff.name;
+      fieldCode.value = eff.code;
+      fieldOrder.value = eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 0;
+      fieldEnabled.checked = Number(eff.is_enabled) === 1 || eff.is_enabled === true;
+      setSelectedAvailableIn(eff.available_in || 'Both');
 
       var permanent = isPermanentCash(m);
-      fieldName.readOnly = permanent;
-      fieldCode.readOnly = permanent;
-      fieldName.classList.toggle('field-readonly', permanent);
-      fieldCode.classList.toggle('field-readonly', permanent);
       cashNote.style.display = permanent ? 'block' : 'none';
+      if (bsPayMasterWrap) bsPayMasterWrap.style.display = permanent ? 'none' : '';
+      if (bsPayUpdateMasterCb) {
+        bsPayUpdateMasterCb.checked = false;
+        bsPayUpdateMasterCb.onchange = function () { syncBsPaymentLock(m); };
+      }
+      syncBsPaymentLock(m);
 
       showPaymentError('');
-      paymentLocPicker = Portal.LocationPicker.mount('payment-location-picker', {
-        mode: 'multi',
-        includeInactive: true,
-        selectedIds: m.location_ids || (m.location_id ? [m.location_id] : []),
-        label: 'Enabled in Locations',
-      });
+      Portal.renderEditingLocationBanner('bs-payment-edit-loc-banner', editingPaymentLocation);
+      var lp = document.getElementById('payment-location-picker');
+      paymentLocPicker = null;
+      if (lp) { lp.innerHTML = ''; lp.style.display = 'none'; }
       openModal('payment-modal');
+    }
+
+    function openPaymentEditModal(m) {
+      var PAYMENT_FIELDS = [
+        { name: 'is_enabled', label: 'Enabled at Location', type: 'checkbox', valueType: 'int', defaultValue: 1 },
+        { name: 'display_order', label: 'Display Order', type: 'number', min: 0, step: 1, defaultValue: 1 },
+        { name: 'available_in', label: 'Available In', type: 'select', options: ['POS', 'Smart Ordering', 'Both'], defaultValue: 'Both' },
+      ];
+
+      Portal.LocationEditSelector.open({
+        entityTitle: 'Edit Payment Type — ' + (m.name || ''),
+        record: m,
+        fields: PAYMENT_FIELDS,
+        getBaseValues: function (rec, srcLocId) {
+          var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+          return {
+            is_enabled: Number(eff.is_enabled) === 1 || eff.is_enabled === true ? 1 : 0,
+            display_order: eff.display_order !== undefined && eff.display_order !== null ? eff.display_order : 1,
+            available_in: eff.available_in || 'Both',
+          };
+        },
+        getLocationSummary: function (loc, ov) {
+          var eff = ov || m;
+          var enabled = Number(eff.is_enabled) === 1 || eff.is_enabled === true;
+          return (enabled ? 'Enabled' : 'Disabled') + ' • ' + (eff.available_in || 'Both') + ' • Order: ' + (eff.display_order ?? 0);
+        },
+        onSelectLocation: function (loc) {
+          openPaymentFormForLocation(m, loc);
+        },
+        onAssignLocations: function (assignments, sourceLocId) {
+          return Api.put(withBizQuery(API_PAYMENTS + '/' + m.id), {
+            business_id: businessId,
+            edit_scope: 'assign_locations',
+            source_location_id: sourceLocId,
+            new_location_assignments: assignments,
+          }).then(function () {
+            toast('Payment type assigned to selected location(s).', 'success');
+            loadPaymentMethods();
+          });
+        },
+      });
     }
 
     function savePayment() {
@@ -856,18 +1029,19 @@
       var displayOrder = parseInt(fieldOrder.value, 10);
       var isEnabled = fieldEnabled.checked;
       var availableIn = getSelectedAvailableIn();
+      var isMasterAllowed = !editingPaymentLocation || (bsPayUpdateMasterCb && bsPayUpdateMasterCb.checked);
 
-      if (!name) {
+      if (isMasterAllowed && !name) {
         showPaymentError('Payment type name is required.');
         fieldName.focus();
         return;
       }
-      if (!code) {
+      if (isMasterAllowed && !code) {
         showPaymentError('Identifier code is required.');
         fieldCode.focus();
         return;
       }
-      var payLocErr = paymentLocPicker ? paymentLocPicker.validate() : null;
+      var payLocErr = (!id && paymentLocPicker) ? paymentLocPicker.validate() : null;
       if (payLocErr) {
         showPaymentError(payLocErr);
         return;
@@ -879,17 +1053,36 @@
 
       var isEdit = Boolean(id);
       var url = withBizQuery(isEdit ? (API_PAYMENTS + '/' + id) : API_PAYMENTS);
-      var payload = {
-        business_id: businessId,
-        name: name,
-        code: code,
-        display_order: isNaN(displayOrder) ? 1 : displayOrder,
-        is_enabled: isEnabled,
-        available_in: availableIn,
-        location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
-      };
+      var payload;
+      var reqOpts;
+      if (isEdit && editingPaymentLocation) {
+        payload = {
+          business_id: businessId,
+          edit_scope: 'location',
+          location_id: editingPaymentLocation.id,
+          display_order: isNaN(displayOrder) ? 1 : displayOrder,
+          is_enabled: isEnabled,
+          available_in: availableIn,
+        };
+        if (isMasterAllowed) {
+          payload.update_master = true;
+          payload.name = name;
+          payload.code = code;
+        }
+        reqOpts = { locationId: editingPaymentLocation.id };
+      } else {
+        payload = {
+          business_id: businessId,
+          name: name,
+          code: code,
+          display_order: isNaN(displayOrder) ? 1 : displayOrder,
+          is_enabled: isEnabled,
+          available_in: availableIn,
+          location_ids: paymentLocPicker ? paymentLocPicker.getSelectedIds() : undefined,
+        };
+      }
 
-      (isEdit ? Api.put(url, payload) : Api.post(url, payload))
+      (isEdit ? Api.put(url, payload, reqOpts) : Api.post(url, payload))
         .then(function () {
           btnSavePayment.disabled = false;
           btnSavePayment.textContent = 'Save Payment Type';

@@ -657,9 +657,22 @@
       <form id="banner-edit-form">
         <div class="modal-body">
           <div class="alert alert-error" id="banner-edit-alert"></div>
+          <div id="banner-edit-loc-banner" style="display:none;"></div>
           <div class="field">
             <label for="banner-edit-title">Title / Caption</label>
             <input type="text" id="banner-edit-title" placeholder="Optional asset title" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="banner-edit-order">Display Order</label>
+              <input type="number" id="banner-edit-order" min="0" step="1" value="0" />
+            </div>
+            <div class="field" style="display:flex;align-items:flex-end;padding-bottom:6px;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
+                <input type="checkbox" id="banner-edit-active" checked style="width:16px;height:16px;accent-color:#2563eb;" />
+                <span>Active at Location</span>
+              </label>
+            </div>
           </div>
           <div id="banner-edit-location-picker"></div>
         </div>

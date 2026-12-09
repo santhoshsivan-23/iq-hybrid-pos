@@ -70,6 +70,7 @@
       <form id="modifier-set-form">
         <div class="modal-body">
           <div class="alert alert-error" id="modal-alert"></div>
+          <div id="set-edit-loc-banner" style="display:none;"></div>
 
           <div class="field-row">
             <div class="field">
@@ -83,6 +84,13 @@
                 <option value="Inactive">Inactive</option>
               </select>
             </div>
+          </div>
+
+          <div class="field" id="set-update-master-wrap" style="display:none;margin-top:-2px;margin-bottom:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;">
+              <input type="checkbox" id="set_update_master" style="width:15px;height:15px;accent-color:#2563eb;" />
+              <span>Also update shared Set Name, Products &amp; Modifiers across all locations</span>
+            </label>
           </div>
 
           <div class="mod-limits-grid">

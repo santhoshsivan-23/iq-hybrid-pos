@@ -154,12 +154,15 @@ async function getAuthorizedLocationsForUser(
   const role = user && user.role ? String(user.role).trim() : null;
 
   if (role === 'Staff' && user.id) {
+    const staffStatusFilter = includeInactive
+      ? ''
+      : " AND l.status = 'Active' AND (ul.status IS NULL OR ul.status = 'Active')";
     const [mappedRows] = await runner.execute(
       `SELECT ${LOCATION_SELECT_FIELDS_L}
          FROM locations l
          INNER JOIN user_locations ul ON ul.location_id = l.id
         WHERE ul.user_id = ?
-          AND l.business_id = ?${statusFilter}
+          AND l.business_id = ?${staffStatusFilter}
         ORDER BY l.is_default DESC, l.name ASC`,
       [user.id, bizId]
     );
@@ -445,7 +448,8 @@ async function hydrateLocationsMap(junctionTable, fkColumn, entityIds = [], runn
 }
 
 /**
- * Replace all location assignments for a multi-location entity inside an active DB connection/runner.
+ * Sync assigned location IDs for an entity without wiping existing override columns on
+ * retained locations (deletes only unassigned locations, inserts newly added ones).
  */
 async function syncEntityLocations(runner, junctionTable, fkColumn, businessId, entityId, locationIds = []) {
   const cleanIds = parseLocationIds(locationIds);
@@ -453,9 +457,19 @@ async function syncEntityLocations(runner, junctionTable, fkColumn, businessId, 
   const bizId = String(businessId || '').trim();
   if (!bizId || !Number.isFinite(eid) || eid <= 0) return [];
 
+  if (cleanIds.length === 0) {
+    await runner.execute(
+      `DELETE FROM \`${junctionTable}\` WHERE \`${fkColumn}\` = ? AND business_id = ?`,
+      [eid, bizId]
+    );
+    return [];
+  }
+
+  const placeholders = cleanIds.map(() => '?').join(', ');
   await runner.execute(
-    `DELETE FROM \`${junctionTable}\` WHERE \`${fkColumn}\` = ? AND business_id = ?`,
-    [eid, bizId]
+    `DELETE FROM \`${junctionTable}\`
+      WHERE \`${fkColumn}\` = ? AND business_id = ? AND location_id NOT IN (${placeholders})`,
+    [eid, bizId, ...cleanIds]
   );
 
   for (const locId of cleanIds) {
@@ -481,11 +495,292 @@ async function getEntityLocationIds(runner, junctionTable, fkColumn, entityId) {
   return rows.map((r) => Number(r.location_id)).filter((n) => Number.isFinite(n) && n > 0);
 }
 
+/**
+ * Batch-load per-location override rows `{ entityId -> [{ location_id, location_name, location_code, ...cols }] }`.
+ */
+async function hydrateLocationOverridesMap(
+  junctionTable,
+  fkColumn,
+  entityIds = [],
+  overrideCols = [],
+  runner = db
+) {
+  const ids = [...new Set((entityIds || []).map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0))];
+  const map = new Map();
+  if (ids.length === 0) return map;
+
+  const cleanCols = (overrideCols || []).filter((c) => /^[a-zA-Z0-9_]+$/.test(c));
+  const extraSelect = cleanCols.map((c) => `m.\`${c}\``).join(', ');
+  const selectSql = `m.\`${fkColumn}\` AS entity_id, m.location_id, l.name AS location_name, l.location_code, l.is_default, l.status AS location_status${extraSelect ? ', ' + extraSelect : ''}`;
+  const placeholders = ids.map(() => '?').join(',');
+
+  const [rows] = await runner.execute(
+    `SELECT ${selectSql}
+       FROM \`${junctionTable}\` m
+       INNER JOIN locations l ON l.id = m.location_id
+      WHERE m.\`${fkColumn}\` IN (${placeholders})
+      ORDER BY l.is_default DESC, l.name ASC`,
+    ids
+  );
+
+  for (const r of rows) {
+    const eid = Number(r.entity_id);
+    if (!map.has(eid)) map.set(eid, []);
+    const entry = {
+      location_id: Number(r.location_id),
+      location_name: r.location_name,
+      location_code: r.location_code,
+      is_default: Boolean(r.is_default),
+      location_status: r.location_status,
+    };
+    for (const c of cleanCols) {
+      entry[c] = r[c];
+    }
+    map.get(eid).push(entry);
+  }
+  return map;
+}
+
+/**
+ * Upsert per-location override rows for an entity without touching any non-listed locations.
+ * `entries` is `[{ location_id, values: { col: val, ... } }]`.
+ */
+async function upsertEntityLocationOverrides(
+  runner,
+  junctionTable,
+  fkColumn,
+  businessId,
+  entityId,
+  entries = [],
+  allowedCols = []
+) {
+  const bizId = String(businessId || '').trim();
+  const eid = parseInt(entityId, 10);
+  if (!bizId || !Number.isFinite(eid) || eid <= 0 || !Array.isArray(entries) || entries.length === 0) {
+    return [];
+  }
+
+  const validCols = (allowedCols || []).filter((c) => /^[a-zA-Z0-9_]+$/.test(c));
+  const updatedLocationIds = [];
+
+  for (const rawEntry of entries) {
+    if (!rawEntry) continue;
+    const locId = parseInt(rawEntry.location_id ?? rawEntry.locationId, 10);
+    if (!Number.isFinite(locId) || locId <= 0) continue;
+
+    const vals = rawEntry.values && typeof rawEntry.values === 'object' ? rawEntry.values : {};
+    const colsToSet = [];
+    const paramsToSet = [];
+    for (const c of validCols) {
+      if (Object.prototype.hasOwnProperty.call(vals, c) && vals[c] !== undefined) {
+        colsToSet.push(c);
+        paramsToSet.push(vals[c]);
+      }
+    }
+
+    const insertCols = ['business_id', fkColumn, 'location_id', ...colsToSet];
+    const insertVals = [bizId, eid, locId, ...paramsToSet];
+    const placeholders = insertCols.map(() => '?').join(', ');
+
+    if (colsToSet.length > 0) {
+      const updateClause = colsToSet.map((c) => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
+      await runner.execute(
+        `INSERT INTO \`${junctionTable}\` (${insertCols.map((c) => `\`${c}\``).join(', ')})
+         VALUES (${placeholders})
+         ON DUPLICATE KEY UPDATE ${updateClause}`,
+        insertVals
+      );
+    } else {
+      await runner.execute(
+        `INSERT IGNORE INTO \`${junctionTable}\` (${insertCols.map((c) => `\`${c}\``).join(', ')})
+         VALUES (${placeholders})`,
+        insertVals
+      );
+    }
+    updatedLocationIds.push(locId);
+  }
+  return updatedLocationIds;
+}
+
+/**
+ * Parse and validate `new_location_assignments` from Edit payloads and apply them along with
+ * an optional single-location update (`targetLocationId`, `currentValues`) without altering
+ * any other existing assigned locations.
+ */
+async function applyLocationScopedEdit(
+  runner,
+  {
+    junctionTable,
+    fkColumn,
+    businessId,
+    entityId,
+    targetLocationId = null,
+    currentValues = null,
+    newLocationAssignments = [],
+    allowedCols = [],
+    user = null,
+  }
+) {
+  const bizId = String(businessId || '').trim();
+  const eid = parseInt(entityId, 10);
+  if (!bizId || !Number.isFinite(eid) || eid <= 0) {
+    return { valid: false, statusCode: 400, message: 'Invalid entity or business ID.' };
+  }
+
+  const entries = [];
+  const parsedTargetLoc = parseInt(targetLocationId, 10);
+  if (Number.isFinite(parsedTargetLoc) && parsedTargetLoc > 0 && currentValues) {
+    entries.push({ location_id: parsedTargetLoc, values: currentValues });
+  }
+
+  const rawAssignments = Array.isArray(newLocationAssignments) ? newLocationAssignments : [];
+  const newLocIds = [];
+  for (const item of rawAssignments) {
+    const lid = parseInt(item?.location_id ?? item?.locationId, 10);
+    if (Number.isFinite(lid) && lid > 0) newLocIds.push(lid);
+  }
+
+  if (newLocIds.length > 0) {
+    const check = await validateLocationIdsForBusiness(bizId, newLocIds, {
+      runner,
+      requireActive: false,
+      user,
+    });
+    if (!check.valid) return check;
+  }
+
+  for (const item of rawAssignments) {
+    const lid = parseInt(item?.location_id ?? item?.locationId, 10);
+    if (!Number.isFinite(lid) || lid <= 0) continue;
+    const mode = String(item?.mode || 'same').toLowerCase();
+    const isCustomMode = mode === 'custom' || mode === 'another';
+    const customVals = item?.values && typeof item.values === 'object' ? item.values : {};
+    const mergedVals = isCustomMode
+      ? { ...(currentValues || {}), ...customVals }
+      : { ...(currentValues || {}) };
+    entries.push({ location_id: lid, values: mergedVals });
+  }
+
+  if (entries.length > 0) {
+    await upsertEntityLocationOverrides(runner, junctionTable, fkColumn, bizId, eid, entries, allowedCols);
+  }
+
+  return { valid: true, updatedLocationIds: entries.map((e) => e.location_id) };
+}
+
+/**
+ * Parse `new_location_assignments` from JSON or multipart form-data body.
+ */
+function parseNewLocationAssignments(raw) {
+  if (!raw) return [];
+  let arr = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      arr = JSON.parse(trimmed);
+    } catch (_) {
+      return [];
+    }
+  }
+  return Array.isArray(arr) ? arr : [];
+}
+
+/**
+ * Resolve a concrete target location_id for single-location Edit / Read requests.
+ */
+function resolveTargetLocationIdFromReq(req) {
+  const candidates = [
+    req.body?.edit_location_id,
+    req.body?.location_id,
+    req.body?.locationId,
+    req.query?.location_id,
+    req.query?.locationId,
+    req.locationScope === 'single' ? req.locationId : null,
+  ];
+  for (const c of candidates) {
+    if (c !== undefined && c !== null && String(c).trim() !== '' && !isAllLocationsToken(c)) {
+      const n = parseInt(c, 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hydrate `locations`, `location_ids`, `location_id`, and `location_overrides` onto entity rows.
+ */
+async function attachLocationMetadata(
+  rows,
+  { junctionTable, fkColumn, overrideCols = [], runner = db }
+) {
+  if (!rows || rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  const [locMap, ovMap] = await Promise.all([
+    hydrateLocationsMap(junctionTable, fkColumn, ids, runner),
+    hydrateLocationOverridesMap(junctionTable, fkColumn, ids, overrideCols, runner),
+  ]);
+  return rows.map((r) => {
+    const locs = locMap.get(Number(r.id)) || [];
+    const overrides = ovMap.get(Number(r.id)) || [];
+    return {
+      ...r,
+      location_id: r.location_id || locs[0]?.id || null,
+      location_ids: locs.map((l) => l.id),
+      locations: locs,
+      location_overrides: overrides,
+    };
+  });
+}
+
+const PRODUCT_OVERRIDE_COLS = [
+  'price',
+  'stock',
+  'track_stock',
+  'stock_status',
+  'status',
+  'serving_start_date',
+  'serving_end_date',
+  'serving_start_time',
+  'serving_end_time',
+  'serving_days',
+  'serving_sequence',
+];
+
+/**
+ * Shared SELECT projection for products with location overrides when `singleLoc` is true.
+ */
+function buildEffectiveProductSelectSql(alias = 'p', ovAlias = 'pl_ov', { singleLoc = false } = {}) {
+  if (!singleLoc) {
+    return `${alias}.*`;
+  }
+  return `${alias}.id, ${alias}.business_id, ${alias}.name, ${alias}.subtitle, ${alias}.category_id,
+          ${alias}.sku, ${alias}.barcode, ${alias}.brand,
+          COALESCE(${ovAlias}.price, ${alias}.price) AS price,
+          COALESCE(${ovAlias}.stock, ${alias}.stock, 0) AS stock,
+          COALESCE(${ovAlias}.track_stock, ${alias}.track_stock) AS track_stock,
+          ${alias}.label_printer_enabled,
+          COALESCE(${ovAlias}.status, ${alias}.status) AS status,
+          COALESCE(${ovAlias}.stock_status, ${alias}.stock_status) AS stock_status,
+          ${alias}.image_url, ${alias}.product_type, ${alias}.created_at,
+          GREATEST(${alias}.updated_at, COALESCE(${ovAlias}.updated_at, ${alias}.updated_at)) AS updated_at,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_start_date ELSE ${alias}.serving_start_date END AS serving_start_date,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_end_date ELSE ${alias}.serving_end_date END AS serving_end_date,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_start_time ELSE ${alias}.serving_start_time END AS serving_start_time,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_end_time ELSE ${alias}.serving_end_time END AS serving_end_time,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_days ELSE ${alias}.serving_days END AS serving_days,
+          CASE WHEN ${ovAlias}.price IS NOT NULL THEN ${ovAlias}.serving_sequence ELSE ${alias}.serving_sequence END AS serving_sequence`;
+}
+
 module.exports = {
   LOCATION_SELECT_FIELDS,
+  PRODUCT_OVERRIDE_COLS,
+  buildEffectiveProductSelectSql,
   extractRawLocationId,
   isAllLocationsToken,
   parseLocationIds,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getDefaultLocationForBusiness,
   getAuthorizedLocationsForUser,
   resolveLocationIdFromContext,
@@ -495,6 +790,10 @@ module.exports = {
   buildOptionalLocationFilterSql,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
+  attachLocationMetadata,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
   getEntityLocationIds,
 };

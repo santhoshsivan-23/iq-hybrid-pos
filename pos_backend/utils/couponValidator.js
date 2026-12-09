@@ -3,6 +3,37 @@ const db = require('../config/db');
 const VALID_COUPON_TYPES = ['Discount', 'Promo Code', 'Voucher'];
 const VALID_DISCOUNT_TYPES = ['fixed', 'percentage'];
 const VALID_STATUSES = ['Active', 'Inactive'];
+const COUPON_OVERRIDE_COLS = [
+  'discount_type',
+  'discount_value',
+  'min_purchase_amount',
+  'min_quantity',
+  'total_quantity',
+  'redeemed_quantity',
+  'start_date',
+  'end_date',
+  'start_time',
+  'end_time',
+  'status',
+];
+
+function buildEffectiveCouponSelectSql(alias = 'c', ovAlias = 'cpl_ov', { singleLoc = false } = {}) {
+  if (!singleLoc) return `${alias}.*`;
+  return `${alias}.id, ${alias}.business_id, ${alias}.coupon_name, ${alias}.coupon_code, ${alias}.coupon_type,
+          COALESCE(${ovAlias}.discount_type, ${alias}.discount_type) AS discount_type,
+          COALESCE(${ovAlias}.discount_value, ${alias}.discount_value) AS discount_value,
+          COALESCE(${ovAlias}.min_purchase_amount, ${alias}.min_purchase_amount) AS min_purchase_amount,
+          COALESCE(${ovAlias}.min_quantity, ${alias}.min_quantity) AS min_quantity,
+          COALESCE(${ovAlias}.total_quantity, ${alias}.total_quantity) AS total_quantity,
+          COALESCE(${ovAlias}.redeemed_quantity, ${alias}.redeemed_quantity, 0) AS redeemed_quantity,
+          COALESCE(${ovAlias}.start_date, ${alias}.start_date) AS start_date,
+          COALESCE(${ovAlias}.end_date, ${alias}.end_date) AS end_date,
+          COALESCE(${ovAlias}.start_time, ${alias}.start_time) AS start_time,
+          COALESCE(${ovAlias}.end_time, ${alias}.end_time) AS end_time,
+          COALESCE(${ovAlias}.status, ${alias}.status) AS status,
+          ${alias}.created_at,
+          GREATEST(${alias}.updated_at, COALESCE(${ovAlias}.updated_at, ${alias}.updated_at)) AS updated_at`;
+}
 
 function round2(num) {
   return Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
@@ -245,7 +276,7 @@ function getLocalDateParts(now = new Date()) {
   };
 }
 
-function formatCouponRow(row, locs = null) {
+function formatCouponRow(row, locs = null, overrides = null, explicitLocId = null) {
   if (!row) return null;
   const startDate = toYmd(row.start_date);
   const endDate = toYmd(row.end_date);
@@ -256,7 +287,7 @@ function formatCouponRow(row, locs = null) {
   const base = {
     id: row.id,
     business_id: String(row.business_id || '100'),
-    location_id: Array.isArray(locs) && locs[0] ? locs[0].id : null,
+    location_id: explicitLocId ? Number(explicitLocId) : (Array.isArray(locs) && locs[0] ? locs[0].id : null),
     coupon_name: row.coupon_name,
     coupon_code: row.coupon_code,
     coupon_type: row.coupon_type,
@@ -279,6 +310,9 @@ function formatCouponRow(row, locs = null) {
   if (Array.isArray(locs)) {
     base.location_ids = locs.map((l) => l.id);
     base.locations = locs;
+  }
+  if (Array.isArray(overrides)) {
+    base.location_overrides = overrides;
   }
   return base;
 }
@@ -674,17 +708,27 @@ async function validateCouponForCart({
     };
   }
 
+  const parsedLocId =
+    locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0
+      ? Number(locationId)
+      : null;
   const lockSql = lockForUpdate ? ' FOR UPDATE' : '';
+  const selectFields = buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: Boolean(parsedLocId) });
+  const joinSql = parsedLocId
+    ? ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?'
+    : '';
   let rows;
   if (parsedId && !isNaN(parsedId)) {
+    const params = parsedLocId ? [parsedLocId, parsedId, bId] : [parsedId, bId];
     [rows] = await runner.execute(
-      `SELECT * FROM coupons WHERE id = ? AND business_id = ? LIMIT 1${lockSql}`,
-      [parsedId, bId]
+      `SELECT ${selectFields} FROM coupons c${joinSql} WHERE c.id = ? AND c.business_id = ? LIMIT 1${lockSql}`,
+      params
     );
   } else {
+    const params = parsedLocId ? [parsedLocId, bId, cleanCode] : [bId, cleanCode];
     [rows] = await runner.execute(
-      `SELECT * FROM coupons WHERE business_id = ? AND UPPER(TRIM(coupon_code)) = ? LIMIT 1${lockSql}`,
-      [bId, cleanCode]
+      `SELECT ${selectFields} FROM coupons c${joinSql} WHERE c.business_id = ? AND UPPER(TRIM(c.coupon_code)) = ? LIMIT 1${lockSql}`,
+      params
     );
   }
 
@@ -698,12 +742,12 @@ async function validateCouponForCart({
     };
   }
 
-  if (locationId && Number.isFinite(Number(locationId)) && Number(locationId) > 0) {
+  if (parsedLocId) {
     const [clRows] = await runner.execute(
       'SELECT location_id FROM coupon_locations WHERE coupon_id = ?',
       [rows[0].id]
     );
-    if (clRows.length > 0 && !clRows.some((r) => Number(r.location_id) === Number(locationId))) {
+    if (clRows.length > 0 && !clRows.some((r) => Number(r.location_id) === parsedLocId)) {
       return {
         ok: false,
         statusCode: 400,
@@ -826,6 +870,8 @@ module.exports = {
   VALID_COUPON_TYPES,
   VALID_DISCOUNT_TYPES,
   VALID_STATUSES,
+  COUPON_OVERRIDE_COLS,
+  buildEffectiveCouponSelectSql,
   round2,
   roundPct,
   allocateProportionalPaise,

@@ -15,8 +15,15 @@ const {
 const {
   resolveWriteLocationIds,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getEntityLocationIds,
 } = require('../utils/locationValidator');
+
+const MODIFIER_OVERRIDE_COLS = ['price', 'status'];
+const MODIFIER_SET_OVERRIDE_COLS = ['min_selection', 'max_selection', 'status'];
 
 function getOriginTerminalId(req) {
   return (
@@ -209,7 +216,18 @@ exports.createModifier = async (req, res) => {
     );
 
     const createdId = Number(result.insertId);
-    await syncEntityLocations(conn, 'modifier_locations', 'modifier_id', businessId, createdId, targetLocationIds);
+    await upsertEntityLocationOverrides(
+      conn,
+      'modifier_locations',
+      'modifier_id',
+      businessId,
+      createdId,
+      targetLocationIds.map((lid) => ({
+        location_id: lid,
+        values: { price: value.price, status: value.status },
+      })),
+      MODIFIER_OVERRIDE_COLS
+    );
     await conn.commit();
     conn.release();
 
@@ -261,7 +279,152 @@ exports.updateModifier = async (req, res) => {
       conn.release();
       return res.status(404).json({ success: false, message: 'Modifier not found.' });
     }
-    const oldLocIds = existingList[0].location_ids || [];
+    const existingMaster = existingList[0];
+    const oldLocIds = existingMaster.location_ids || [];
+    const scope = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    if (scope === 'assign_locations') {
+      if (newLocationAssignments.length === 0) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
+      }
+      let baseValues = { price: existingMaster.price, status: existingMaster.status };
+      const baseLocId = parseInt(req.body?.base_location_id, 10) || targetLocId;
+      if (baseLocId) {
+        const [baseRows] = await fetchModifiersForBusiness(db, businessId, { ids: [id], locationId: baseLocId });
+        if (baseRows) baseValues = { price: baseRows.price, status: baseRows.status };
+      }
+      await conn.beginTransaction();
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'modifier_locations',
+        fkColumn: 'modifier_id',
+        businessId,
+        entityId: id,
+        currentValues: baseValues,
+        newLocationAssignments,
+        allowedCols: MODIFIER_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      await conn.commit();
+      conn.release();
+
+      const assignedLocIds = applyRes.updatedLocationIds || [];
+      const [updated] = await fetchModifiersForBusiness(db, businessId, { ids: [id] });
+      const { affectedSetIds, affectedProductIds, parentComboIds } =
+        await collectAffectedEntitiesForModifier(db, businessId, id);
+      if (assignedLocIds.length > 0) {
+        await markCascadeSync({
+          businessId,
+          originTerminalId: getOriginTerminalId(req),
+          locationIds: assignedLocIds,
+          modifiers: [{ id, changeType: 'created' }],
+          modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
+          productIds: affectedProductIds,
+          parentComboIds,
+        });
+      }
+      return res.json({
+        success: true,
+        message: 'Modifier assigned to selected location(s) successfully.',
+        modifier: updated,
+      });
+    }
+
+    if (scope === 'location') {
+      if (!targetLocId) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Target location_id is required for location-scoped edit.' });
+      }
+      const locCheck = await resolveWriteLocationIds({ ...req, body: { ...req.body, location_id: targetLocId } }, { multi: false, requireActive: false });
+      if (!locCheck.valid) {
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      const payloadInput = {
+        name: req.body?.name !== undefined ? req.body.name : existingMaster.name,
+        price: req.body?.price !== undefined ? req.body.price : existingMaster.price,
+        status: req.body?.status !== undefined ? req.body.status : existingMaster.status,
+      };
+      const { error, value } = validateModifierPayload(payloadInput);
+      if (error) {
+        conn.release();
+        return res.status(400).json({ success: false, message: error });
+      }
+
+      await conn.beginTransaction();
+      if (req.body?.update_master === true && req.body?.name !== undefined) {
+        const [dupes] = await conn.execute(
+          `SELECT id FROM modifiers
+            WHERE business_id = ? AND is_deleted = 0 AND LOWER(name) = LOWER(?) AND id <> ? LIMIT 1`,
+          [businessId, value.name, id]
+        );
+        if (dupes.length > 0) {
+          await conn.rollback();
+          conn.release();
+          return res.status(409).json({
+            success: false,
+            message: `Another modifier named "${value.name}" already exists.`,
+          });
+        }
+        await conn.execute(
+          `UPDATE modifiers SET name = ? WHERE id = ? AND business_id = ? AND is_deleted = 0`,
+          [value.name, id, businessId]
+        );
+      }
+
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'modifier_locations',
+        fkColumn: 'modifier_id',
+        businessId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: { price: value.price, status: value.status },
+        newLocationAssignments,
+        allowedCols: MODIFIER_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      await conn.commit();
+      conn.release();
+
+      const touchedLocIds = applyRes.updatedLocationIds || [targetLocId];
+      const [updated] = await fetchModifiersForBusiness(db, businessId, { ids: [id], locationId: targetLocId });
+      const { affectedSetIds, affectedProductIds, parentComboIds } =
+        await collectAffectedEntitiesForModifier(db, businessId, id);
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: touchedLocIds,
+        modifiers: [{ id, changeType: 'updated' }],
+        modifierSets: affectedSetIds.map((sid) => ({ id: sid, changeType: 'updated' })),
+        productIds: affectedProductIds,
+        parentComboIds,
+      });
+      emitToBusiness(businessId, 'modifier.updated', {
+        business_id: businessId,
+        location_id: targetLocId,
+        location_ids: touchedLocIds,
+        modifier_id: id,
+        modifier: updated,
+        affected_set_ids: affectedSetIds,
+      });
+      return res.json({
+        success: true,
+        message: 'Modifier updated for selected location.',
+        modifier: updated,
+      });
+    }
 
     const { error, value } = validateModifierPayload(req.body || {});
     if (error) {
@@ -589,7 +752,22 @@ exports.createModifierSet = async (req, res) => {
       [businessId, value.name, value.min_selection, value.max_selection, value.status]
     );
     const setId = Number(ins.insertId);
-    await syncEntityLocations(conn, 'modifier_set_locations', 'modifier_set_id', businessId, setId, targetLocationIds);
+    await upsertEntityLocationOverrides(
+      conn,
+      'modifier_set_locations',
+      'modifier_set_id',
+      businessId,
+      setId,
+      targetLocationIds.map((lid) => ({
+        location_id: lid,
+        values: {
+          min_selection: value.min_selection,
+          max_selection: value.max_selection,
+          status: value.status,
+        },
+      })),
+      MODIFIER_SET_OVERRIDE_COLS
+    );
 
     for (let i = 0; i < value.product_ids.length; i += 1) {
       await conn.execute(
@@ -657,6 +835,202 @@ exports.updateModifierSet = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid modifier set id.' });
     }
 
+    const [existingRows] = await db.execute(
+      `SELECT * FROM modifier_sets WHERE id = ? AND business_id = ? AND is_deleted = 0`,
+      [id, businessId]
+    );
+    if (existingRows.length === 0) {
+      conn.release();
+      return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
+    }
+    const existingSet = existingRows[0];
+    const oldLocIds = await getEntityLocationIds(db, 'modifier_set_locations', 'modifier_set_id', id);
+    if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
+      conn.release();
+      return res.status(403).json({ success: false, message: 'Forbidden: Modifier Set outside your authorized locations.' });
+    }
+
+    const scope = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+
+    if (scope === 'assign_locations') {
+      if (newLocationAssignments.length === 0) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'At least one new location assignment is required.' });
+      }
+      let baseValues = {
+        min_selection: Number(existingSet.min_selection || 0),
+        max_selection: Math.max(1, Number(existingSet.max_selection || 1)),
+        status: existingSet.status || 'Active',
+      };
+      const baseLocId = parseInt(req.body?.base_location_id, 10) || targetLocId;
+      if (baseLocId) {
+        const [baseRows] = await fetchModifierSetsForBusiness(db, businessId, { ids: [id], locationId: baseLocId });
+        if (baseRows) {
+          baseValues = {
+            min_selection: baseRows.min_selection,
+            max_selection: baseRows.max_selection,
+            status: baseRows.status,
+          };
+        }
+      }
+      await conn.beginTransaction();
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'modifier_set_locations',
+        fkColumn: 'modifier_set_id',
+        businessId,
+        entityId: id,
+        currentValues: baseValues,
+        newLocationAssignments,
+        allowedCols: MODIFIER_SET_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      await conn.commit();
+      conn.release();
+
+      const [updated] = await fetchModifierSetsForBusiness(db, businessId, { ids: [id] });
+      const prodIds = updated ? updated.product_ids : [];
+      const parentComboIds = await getParentComboProductIdsForChildIds(db, businessId, prodIds);
+      const assignedLocIds = applyRes.updatedLocationIds || [];
+      if (assignedLocIds.length > 0) {
+        await markCascadeSync({
+          businessId,
+          originTerminalId: getOriginTerminalId(req),
+          locationIds: assignedLocIds,
+          modifierSets: [{ id, changeType: 'created' }],
+          productIds: prodIds,
+          parentComboIds,
+        });
+      }
+      return res.json({
+        success: true,
+        message: 'Modifier Set assigned to selected location(s) successfully.',
+        modifier_set: updated,
+      });
+    }
+
+    if (scope === 'location') {
+      if (!targetLocId) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Target location_id is required for location-scoped edit.' });
+      }
+      const locCheck = await resolveWriteLocationIds({ ...req, body: { ...req.body, location_id: targetLocId } }, { multi: false, requireActive: false });
+      if (!locCheck.valid) {
+        conn.release();
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      const minSel = req.body?.min_selection !== undefined ? Number(req.body.min_selection) : Number(existingSet.min_selection || 0);
+      const maxSel = req.body?.max_selection !== undefined ? Number(req.body.max_selection) : Math.max(1, Number(existingSet.max_selection || 1));
+      const locStatus = req.body?.status !== undefined
+        ? (String(req.body.status).trim().toLowerCase() === 'inactive' ? 'Inactive' : 'Active')
+        : (existingSet.status || 'Active');
+
+      if (!Number.isInteger(minSel) || minSel < 0) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Minimum selection must be a whole number >= 0.' });
+      }
+      if (!Number.isInteger(maxSel) || maxSel < 1) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Maximum selection must be a whole number >= 1.' });
+      }
+      if (minSel > maxSel) {
+        conn.release();
+        return res.status(400).json({ success: false, message: 'Minimum selection cannot exceed Maximum selection.' });
+      }
+
+      await conn.beginTransaction();
+      if (req.body?.update_master === true) {
+        const { error, value } = validateModifierSetPayload({
+          name: req.body?.name !== undefined ? req.body.name : existingSet.name,
+          min_selection: minSel,
+          max_selection: maxSel,
+          status: locStatus,
+          modifier_ids: req.body?.modifier_ids,
+          product_ids: req.body?.product_ids || [],
+        });
+        if (error) {
+          await conn.rollback();
+          conn.release();
+          return res.status(400).json({ success: false, message: error });
+        }
+        const [dupes] = await conn.execute(
+          `SELECT id FROM modifier_sets WHERE business_id = ? AND is_deleted = 0 AND LOWER(name) = LOWER(?) AND id <> ? LIMIT 1`,
+          [businessId, value.name, id]
+        );
+        if (dupes.length > 0) {
+          await conn.rollback();
+          conn.release();
+          return res.status(409).json({ success: false, message: `Another modifier set named "${value.name}" already exists.` });
+        }
+        await conn.execute(`UPDATE modifier_sets SET name = ? WHERE id = ? AND business_id = ?`, [value.name, id, businessId]);
+        await conn.execute(`DELETE FROM modifier_set_products WHERE business_id = ? AND modifier_set_id = ?`, [businessId, id]);
+        for (let i = 0; i < value.product_ids.length; i += 1) {
+          await conn.execute(
+            `INSERT INTO modifier_set_products (business_id, modifier_set_id, product_id, display_order) VALUES (?, ?, ?, ?)`,
+            [businessId, id, value.product_ids[i], i]
+          );
+        }
+        await conn.execute(`DELETE FROM modifier_set_modifiers WHERE business_id = ? AND modifier_set_id = ?`, [businessId, id]);
+        for (let i = 0; i < value.modifier_ids.length; i += 1) {
+          await conn.execute(
+            `INSERT INTO modifier_set_modifiers (business_id, modifier_set_id, modifier_id, display_order) VALUES (?, ?, ?, ?)`,
+            [businessId, id, value.modifier_ids[i], i]
+          );
+        }
+      }
+
+      const applyRes = await applyLocationScopedEdit(conn, {
+        junctionTable: 'modifier_set_locations',
+        fkColumn: 'modifier_set_id',
+        businessId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: { min_selection: minSel, max_selection: maxSel, status: locStatus },
+        newLocationAssignments,
+        allowedCols: MODIFIER_SET_OVERRIDE_COLS,
+        user: req.user,
+      });
+      if (!applyRes.valid) {
+        await conn.rollback();
+        conn.release();
+        return res.status(applyRes.statusCode || 400).json({ success: false, message: applyRes.message });
+      }
+      await conn.commit();
+      conn.release();
+
+      const [updated] = await fetchModifierSetsForBusiness(db, businessId, { ids: [id], locationId: targetLocId });
+      const touchedLocIds = applyRes.updatedLocationIds || [targetLocId];
+      const prodIds = updated ? updated.product_ids : [];
+      const parentComboIds = await getParentComboProductIdsForChildIds(db, businessId, prodIds);
+      await markCascadeSync({
+        businessId,
+        originTerminalId: getOriginTerminalId(req),
+        locationIds: touchedLocIds,
+        modifierSets: [{ id, changeType: 'updated' }],
+        productIds: prodIds,
+        parentComboIds,
+      });
+      emitToBusiness(businessId, 'modifier_set.updated', {
+        business_id: businessId,
+        location_id: targetLocId,
+        location_ids: touchedLocIds,
+        modifier_set_id: id,
+        modifier_set: updated,
+        affected_product_ids: prodIds,
+      });
+      return res.json({
+        success: true,
+        message: 'Modifier Set updated for selected location.',
+        modifier_set: updated,
+      });
+    }
+
     const { error, value } = validateModifierSetPayload(req.body || {});
     if (error) {
       conn.release();
@@ -664,22 +1038,6 @@ exports.updateModifierSet = async (req, res) => {
     }
 
     await conn.beginTransaction();
-
-    const [existingRows] = await conn.execute(
-      `SELECT id FROM modifier_sets WHERE id = ? AND business_id = ? AND is_deleted = 0`,
-      [id, businessId]
-    );
-    if (existingRows.length === 0) {
-      await conn.rollback();
-      conn.release();
-      return res.status(404).json({ success: false, message: 'Modifier Set not found.' });
-    }
-    const oldLocIds = await getEntityLocationIds(conn, 'modifier_set_locations', 'modifier_set_id', id);
-    if (req.user?.role === 'Staff' && !oldLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
-      await conn.rollback();
-      conn.release();
-      return res.status(403).json({ success: false, message: 'Forbidden: Modifier Set outside your authorized locations.' });
-    }
 
     let nextLocationIds = oldLocIds;
     if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {

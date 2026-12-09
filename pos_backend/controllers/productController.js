@@ -21,12 +21,19 @@ const {
   syncLegacyModifiersToProductSet,
 } = require('../utils/modifierHelper');
 const {
+  PRODUCT_OVERRIDE_COLS,
+  buildEffectiveProductSelectSql,
   validateLocationIdsForBusiness,
   resolveWriteLocationIds,
   buildLocationFilterSql,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getEntityLocationIds,
   parseLocationIds,
   getDefaultLocationForBusiness,
@@ -226,15 +233,26 @@ ensureTablesExist();
 // ─────────────────────────────────────────
 // HELPER FUNCTIONS FOR MODIFIERS & COMBOS
 // ─────────────────────────────────────────
-async function getComboItemsForProduct(comboId) {
+async function getComboItemsForProduct(comboId, locationId = null) {
+  const locIdNum = locationId && Number.isFinite(Number(locationId)) ? Number(locationId) : null;
+  const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(locIdNum) });
+  const joinLocSql = locIdNum
+    ? 'LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+    : '';
+  const joinCatSql = locIdNum
+    ? 'LEFT JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?'
+    : '';
+  const params = locIdNum ? [locIdNum, locIdNum, comboId] : [comboId];
   const [rows] = await db.execute(
-    `SELECT p.*, c.name AS category_name
-     FROM combo_items ci
-     JOIN products p ON ci.item_product_id = p.id
-     LEFT JOIN categories c ON p.category_id = c.id
-     WHERE ci.combo_id = ?
-     ORDER BY p.id ASC`,
-    [comboId]
+    `SELECT ${selectFields}, c.name AS category_name
+       FROM combo_items ci
+       JOIN products p ON ci.item_product_id = p.id
+       ${joinLocSql}
+       LEFT JOIN categories c ON p.category_id = c.id
+       ${joinCatSql}
+      WHERE ci.combo_id = ?
+      ORDER BY p.id ASC`,
+    params
   );
 
   const formattedItems = [];
@@ -366,17 +384,35 @@ async function formatProduct(p, options = {}) {
     if (locs[0]) product.location_id = locs[0].id;
   }
 
+  if (options.overridesMap instanceof Map) {
+    product.location_overrides = options.overridesMap.get(Number(product.id)) || [];
+  } else if (!options.skipLocations) {
+    const ovMap = await hydrateLocationOverridesMap(
+      'product_locations',
+      'product_id',
+      [product.id],
+      PRODUCT_OVERRIDE_COLS
+    );
+    product.location_overrides = ovMap.get(Number(product.id)) || [];
+  }
+
+  if (options.locationId) {
+    product.location_id = Number(options.locationId);
+  }
+
   product.modifiers = [];
 
   if (product.product_type === 'combo') {
-    product.combo_items = await getComboItemsForProduct(product.id);
+    product.combo_items = await getComboItemsForProduct(product.id, options.locationId || null);
   } else {
     product.combo_items = [];
   }
 
   product.modifier_sets = [];
   if (!options.skipModifierSets) {
-    await attachModifierSetsToFormattedProducts(db, product.business_id, [product]);
+    await attachModifierSetsToFormattedProducts(db, product.business_id, [product], {
+      locationId: options.locationId || null,
+    });
   }
 
   return product;
@@ -524,17 +560,40 @@ async function createProductForBusiness({
 
   const productId = result.insertId;
   const bId = businessId;
-  await syncEntityLocations(db, 'product_locations', 'product_id', bId, productId, assignedLocationIds);
+  const initialOverrideValues = {
+    price: productPrice,
+    stock: productStock,
+    track_stock: trackStockVal,
+    stock_status: productStockStatus,
+    status: productStatus,
+    serving_start_date: schedule.serving_start_date,
+    serving_end_date: schedule.serving_end_date,
+    serving_start_time: schedule.serving_start_time,
+    serving_end_time: schedule.serving_end_time,
+    serving_days: schedule.serving_days,
+    serving_sequence: schedule.serving_sequence,
+  };
+  await upsertEntityLocationOverrides(
+    db,
+    'product_locations',
+    'product_id',
+    bId,
+    productId,
+    assignedLocationIds.map((lid) => ({ location_id: lid, values: initialOverrideValues })),
+    PRODUCT_OVERRIDE_COLS
+  );
 
   if (trackStockBool && productStock > 0) {
-    try {
-      await db.execute(
-        `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
-         VALUES (?, ?, ?, ?, 'Initial', ?, 0, ?, 'Product created')`,
-        [bId, assignedLocationIds[0] || null, productId, userId || null, productStock, productStock]
-      );
-    } catch (smErr) {
-      console.error('Failed to log stock movement on addProduct:', smErr.message);
+    for (const lid of assignedLocationIds) {
+      try {
+        await db.execute(
+          `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+           VALUES (?, ?, ?, ?, 'Initial', ?, 0, ?, 'Product created')`,
+          [bId, lid, productId, userId || null, productStock, productStock]
+        );
+      } catch (smErr) {
+        console.error('Failed to log stock movement on addProduct:', smErr.message);
+      }
     }
   }
 
@@ -750,22 +809,44 @@ async function getProducts(req, res) {
     }
 
     const { page = 1, limit = 20, search = '', status = '', category_id = '', product_type = '', product_type_not = '', updated_since = '', all = 'false' } = req.query;
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
     const catLocFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
 
     if (all === 'true') {
+      const allJoinSql = singleLocId
+        ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+        : '';
+      const allWhere = singleLocId ? 'p.business_id = ?' : `p.business_id = ? AND ${prodLocFilter.clause}`;
+      const allParams = singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params];
+      const allSelect = singleLocId
+        ? `p.id, p.business_id, p.name, COALESCE(pl_ov.price, p.price) AS price, p.sku, p.category_id,
+           COALESCE(pl_ov.status, p.status) AS status, p.product_type, p.image_url, p.label_printer_enabled,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_start_date ELSE p.serving_start_date END AS serving_start_date,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_end_date ELSE p.serving_end_date END AS serving_end_date,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_start_time ELSE p.serving_start_time END AS serving_start_time,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_end_time ELSE p.serving_end_time END AS serving_end_time,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_days ELSE p.serving_days END AS serving_days,
+           CASE WHEN pl_ov.price IS NOT NULL THEN pl_ov.serving_sequence ELSE p.serving_sequence END AS serving_sequence,
+           c.name AS category_name`
+        : `p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
+           p.product_type, p.image_url, p.label_printer_enabled,
+           p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
+           p.serving_days, p.serving_sequence,
+           c.name AS category_name`;
       const [rows] = await db.execute(`
-        SELECT p.id, p.business_id, p.name, p.price, p.sku, p.category_id, p.status,
-               p.product_type, p.image_url, p.label_printer_enabled,
-               p.serving_start_date, p.serving_end_date, p.serving_start_time, p.serving_end_time,
-               p.serving_days, p.serving_sequence,
-               c.name AS category_name
+        SELECT ${allSelect}
         FROM products p
+        ${allJoinSql}
         LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.business_id = ? AND ${prodLocFilter.clause}
+        WHERE ${allWhere}
         ORDER BY p.name ASC
-      `, [businessId, ...prodLocFilter.params]);
-      const locMap = await hydrateLocationsMap('product_locations', 'product_id', rows.map((r) => r.id));
+      `, allParams);
+      const rowIds = rows.map((r) => r.id);
+      const [locMap, ovMap] = await Promise.all([
+        hydrateLocationsMap('product_locations', 'product_id', rowIds),
+        hydrateLocationOverridesMap('product_locations', 'product_id', rowIds, PRODUCT_OVERRIDE_COLS),
+      ]);
       return res.status(200).json({
         success: true,
         business_id: businessId,
@@ -775,9 +856,10 @@ async function getProducts(req, res) {
           return {
             ...r,
             ...formatProductServingSchedule(r),
-            location_id: locs[0]?.id || null,
+            location_id: singleLocId || locs[0]?.id || null,
             location_ids: locs.map((l) => l.id),
             locations: locs,
+            location_overrides: ovMap.get(Number(r.id)) || [],
             price: parseFloat(r.price) || 0.0,
             label_printer_enabled: Boolean(r.label_printer_enabled),
           };
@@ -789,19 +871,25 @@ async function getProducts(req, res) {
     const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
     const offset = (pageNum - 1) * limitNum;
 
+    const joinSql = singleLocId
+      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+      : '';
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
     let countSql = `
       SELECT COUNT(*) as total
       FROM products p
+      ${joinSql}
       LEFT JOIN categories c ON p.category_id = c.id
     `;
     let dataSql = `
-      SELECT p.*, c.name AS category_name 
-      FROM products p 
+      SELECT ${selectFields}, c.name AS category_name
+      FROM products p
+      ${joinSql}
       LEFT JOIN categories c ON p.category_id = c.id
     `;
 
-    const whereClauses = ['p.business_id = ?', prodLocFilter.clause];
-    const queryParams = [businessId, ...prodLocFilter.params];
+    const whereClauses = singleLocId ? ['p.business_id = ?'] : ['p.business_id = ?', prodLocFilter.clause];
+    const queryParams = singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params];
 
     const hasSearch = Boolean(search && String(search).trim() !== '');
     if (hasSearch) {
@@ -813,7 +901,7 @@ async function getProducts(req, res) {
     }
 
     if (status && (status === 'Active' || status === 'Inactive')) {
-      whereClauses.push('p.status = ?');
+      whereClauses.push(singleLocId ? 'COALESCE(pl_ov.status, p.status) = ?' : 'p.status = ?');
       queryParams.push(status);
     }
 
@@ -835,7 +923,11 @@ async function getProducts(req, res) {
     if (updated_since && String(updated_since).trim() !== '') {
       const parsedSince = new Date(updated_since);
       if (!isNaN(parsedSince.getTime())) {
-        whereClauses.push('p.updated_at > ?');
+        whereClauses.push(
+          singleLocId
+            ? 'GREATEST(p.updated_at, COALESCE(pl_ov.updated_at, p.updated_at)) > ?'
+            : 'p.updated_at > ?'
+        );
         queryParams.push(parsedSince);
       }
     }
@@ -851,31 +943,50 @@ async function getProducts(req, res) {
     const total = countResult[0].total;
 
     const [rows] = await db.execute(dataSql, queryParams);
-    const locationsMap = await hydrateLocationsMap('product_locations', 'product_id', rows.map((r) => r.id));
+    const rowIds = rows.map((r) => r.id);
+    const [locationsMap, overridesMap] = await Promise.all([
+      hydrateLocationsMap('product_locations', 'product_id', rowIds),
+      hydrateLocationOverridesMap('product_locations', 'product_id', rowIds, PRODUCT_OVERRIDE_COLS),
+    ]);
 
     const formattedProducts = await Promise.all(
-      rows.map((row) => formatProduct(row, { skipModifierSets: true, locationsMap }))
+      rows.map((row) =>
+        formatProduct(row, {
+          skipModifierSets: true,
+          locationsMap,
+          overridesMap,
+          locationId: singleLocId,
+        })
+      )
     );
-    await attachModifierSetsToFormattedProducts(db, businessId, formattedProducts);
+    await attachModifierSetsToFormattedProducts(db, businessId, formattedProducts, {
+      locationId: singleLocId,
+    });
 
     const totalPages = Math.ceil(total / limitNum) || 1;
 
     // Aggregate statistics scoped strictly to business_id & selected/authorized location(s)
     const [statTotalProds] = await db.execute(
-      `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND ${prodLocFilter.clause}`,
-      [businessId, ...prodLocFilter.params]
+      singleLocId
+        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ?`
+        : `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND ${prodLocFilter.clause}`,
+      singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params]
     );
     const [statCategories] = await db.execute(
       `SELECT COUNT(*) as cnt FROM categories c WHERE c.business_id = ? AND ${catLocFilter.clause}`,
       [businessId, ...catLocFilter.params]
     );
     const [statActiveItems] = await db.execute(
-      `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.status = 'Active' AND ${prodLocFilter.clause}`,
-      [businessId, ...prodLocFilter.params]
+      singleLocId
+        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.status, p.status) = 'Active'`
+        : `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.status = 'Active' AND ${prodLocFilter.clause}`,
+      singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params]
     );
     const [statLowStock] = await db.execute(
-      `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.track_stock = 1 AND p.stock < 10 AND ${prodLocFilter.clause}`,
-      [businessId, ...prodLocFilter.params]
+      singleLocId
+        ? `SELECT COUNT(*) as cnt FROM products p INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ? WHERE p.business_id = ? AND COALESCE(pl_ov.track_stock, p.track_stock) = 1 AND COALESCE(pl_ov.stock, p.stock, 0) < 10`
+        : `SELECT COUNT(*) as cnt FROM products p WHERE p.business_id = ? AND p.track_stock = 1 AND p.stock < 10 AND ${prodLocFilter.clause}`,
+      singleLocId ? [singleLocId, businessId] : [businessId, ...prodLocFilter.params]
     );
 
     // Every Product API call from POS sends terminal_id (query param or header).
@@ -918,12 +1029,18 @@ async function getProductById(req, res) {
   try {
     const { id } = req.params;
     const businessId = resolveExplicitBusinessId(req);
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
-    let sql = `SELECT p.*, c.name AS category_name 
-       FROM products p 
-       LEFT JOIN categories c ON p.category_id = c.id 
-       WHERE p.id = ? AND ${prodLocFilter.clause}`;
-    const params = [id, ...prodLocFilter.params];
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
+    const joinSql = singleLocId
+      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+      : '';
+    let sql = `SELECT ${selectFields}, c.name AS category_name
+       FROM products p
+       ${joinSql}
+       LEFT JOIN categories c ON p.category_id = c.id
+       WHERE p.id = ?${singleLocId ? '' : ` AND ${prodLocFilter.clause}`}`;
+    const params = singleLocId ? [singleLocId, id] : [id, ...prodLocFilter.params];
     if (businessId) {
       sql += ' AND p.business_id = ?';
       params.push(businessId);
@@ -937,7 +1054,7 @@ async function getProductById(req, res) {
       });
     }
 
-    const formattedProduct = await formatProduct(rows[0]);
+    const formattedProduct = await formatProduct(rows[0], { locationId: singleLocId });
 
     return res.status(200).json({
       success: true,
@@ -991,12 +1108,18 @@ async function getProductByBarcode(req, res) {
     }
 
     const businessId = resolveExplicitBusinessId(req);
+    const singleLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
     const prodLocFilter = buildJunctionLocationFilterSql('product_locations', 'product_id', 'p', req);
-    let sql = `SELECT p.*, c.name AS category_name
+    const selectFields = buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(singleLocId) });
+    const joinSql = singleLocId
+      ? 'INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?'
+      : '';
+    let sql = `SELECT ${selectFields}, c.name AS category_name
          FROM products p
+         ${joinSql}
          LEFT JOIN categories c ON p.category_id = c.id
-        WHERE (p.sku = ? OR p.barcode = ?) AND ${prodLocFilter.clause}`;
-    const params = [code, code, ...prodLocFilter.params];
+        WHERE (p.sku = ? OR p.barcode = ?)${singleLocId ? '' : ` AND ${prodLocFilter.clause}`}`;
+    const params = singleLocId ? [singleLocId, code, code] : [code, code, ...prodLocFilter.params];
     if (businessId) {
       sql += ' AND p.business_id = ?';
       params.push(businessId);
@@ -1014,7 +1137,7 @@ async function getProductByBarcode(req, res) {
       });
     }
 
-    const formattedBarcodeProd = await formatProduct(rows[0]);
+    const formattedBarcodeProd = await formatProduct(rows[0], { locationId: singleLocId });
     return res.status(200).json({
       success: true,
       found: true,
@@ -1027,6 +1150,192 @@ async function getProductByBarcode(req, res) {
       found: false,
       message: 'Internal server error.',
     });
+  }
+}
+
+/**
+ * Parses and validates location-override product columns (price, stock, tracking,
+ * status, and serving schedule) against an optional fallback row.
+ */
+function buildProductLocationOverrideValues(input = {}, baseRow = {}, { requirePrice = false } = {}) {
+  const rawPrice = input.price !== undefined ? input.price : baseRow.price;
+  if (requirePrice && (rawPrice === undefined || rawPrice === null || isNaN(parseFloat(rawPrice)))) {
+    return { ok: false, message: 'Valid price is required.' };
+  }
+  const productPrice =
+    rawPrice !== undefined && rawPrice !== null && !isNaN(parseFloat(rawPrice))
+      ? parseFloat(rawPrice)
+      : parseFloat(baseRow.price || 0);
+
+  const trackStockProvided = input.track_stock !== undefined;
+  const trackStockBool = trackStockProvided
+    ? (input.track_stock === true || input.track_stock === 1 || input.track_stock === '1' || input.track_stock === 'true')
+    : Boolean(baseRow.track_stock);
+  const trackStockVal = trackStockBool ? 1 : 0;
+
+  let productStock = 0;
+  if (trackStockBool) {
+    productStock =
+      input.stock !== undefined
+        ? Math.max(0, parseInt(input.stock, 10) || 0)
+        : (parseInt(baseRow.stock, 10) || 0);
+  }
+
+  let productStockStatus;
+  if (trackStockBool) {
+    if (productStock === 0) {
+      productStockStatus = 'OutOfStock';
+    } else {
+      productStockStatus =
+        input.stock_status !== undefined
+          ? normalizeStockStatus(input.stock_status)
+          : (baseRow.stock_status === 'OutOfStock' ? 'InStock' : normalizeStockStatus(baseRow.stock_status));
+    }
+  } else {
+    productStockStatus = normalizeStockStatus(
+      input.stock_status,
+      normalizeStockStatus(baseRow.stock_status)
+    );
+  }
+
+  const statusInput = input.status !== undefined ? input.status : baseRow.status;
+  const productStatus = statusInput === 'Inactive' ? 'Inactive' : 'Active';
+
+  const schedRes = parseServingScheduleInput(input, baseRow);
+  if (!schedRes.ok) {
+    return { ok: false, message: schedRes.message };
+  }
+  const schedule = schedRes.schedule;
+
+  return {
+    ok: true,
+    trackStockBool,
+    productStock,
+    values: {
+      price: productPrice,
+      stock: productStock,
+      track_stock: trackStockVal,
+      stock_status: productStockStatus,
+      status: productStatus,
+      serving_start_date: schedule.serving_start_date,
+      serving_end_date: schedule.serving_end_date,
+      serving_start_time: schedule.serving_start_time,
+      serving_end_time: schedule.serving_end_time,
+      serving_days: schedule.serving_days,
+      serving_sequence: schedule.serving_sequence,
+    },
+  };
+}
+
+/**
+ * Normalizes `new_location_assignments` payloads into validated override entries.
+ */
+function normalizeProductNewAssignments(rawAssignments = [], fallbackRow = {}) {
+  const normalized = [];
+  for (const entry of rawAssignments) {
+    const mode = String(entry?.mode || 'same').toLowerCase();
+    if (mode === 'custom' || mode === 'another') {
+      const ovRes = buildProductLocationOverrideValues(entry.values || {}, fallbackRow, { requirePrice: false });
+      if (!ovRes.ok) {
+        return { ok: false, message: `Location ${entry.location_id}: ${ovRes.message}` };
+      }
+      normalized.push({ location_id: entry.location_id, mode: 'custom', values: ovRes.values });
+    } else {
+      normalized.push({ location_id: entry.location_id, mode: 'same' });
+    }
+  }
+  return { ok: true, assignments: normalized };
+}
+
+/**
+ * Broadcasts terminal delta sync markers and Socket.IO product/stock updates
+ * scoped strictly to the impacted locations.
+ */
+async function emitProductUpdateAndSync({
+  productId,
+  effectiveBizId,
+  updatedLocationIds = [],
+  removedLocIds = [],
+  formattedProduct,
+  originTerminalId = null,
+}) {
+  let parentComboIds = [];
+  try {
+    parentComboIds = await getParentComboProductIdsForChildIds(
+      db,
+      effectiveBizId,
+      [parseInt(productId, 10)]
+    );
+  } catch (_) {}
+
+  const syncEntities = [];
+  if (updatedLocationIds.length > 0) {
+    syncEntities.push({
+      entityType: 'product',
+      entityId: productId,
+      changeType: 'updated',
+      locationIds: updatedLocationIds,
+    });
+    for (const cid of parentComboIds) {
+      if (cid !== parseInt(productId, 10)) {
+        syncEntities.push({
+          entityType: 'product',
+          entityId: cid,
+          changeType: 'updated',
+          locationIds: updatedLocationIds,
+        });
+      }
+    }
+  }
+  if (removedLocIds.length > 0) {
+    syncEntities.push({
+      entityType: 'product',
+      entityId: productId,
+      changeType: 'deleted',
+      locationIds: removedLocIds,
+    });
+  }
+
+  const syncTrack = await markEntitiesUpdatedForAllTerminals(
+    syncEntities,
+    effectiveBizId,
+    { excludeTerminalId: originTerminalId }
+  );
+  const emitBizId = syncTrack.businessId || effectiveBizId;
+
+  if (emitBizId) {
+    try {
+      if (updatedLocationIds.length > 0) {
+        emitToBusiness(emitBizId, 'product.updated', {
+          ...formattedProduct,
+          business_id: emitBizId,
+          location_id: updatedLocationIds[0],
+          location_ids: updatedLocationIds,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+        });
+        emitToBusiness(emitBizId, 'stock.updated', {
+          business_id: emitBizId,
+          location_id: updatedLocationIds[0],
+          location_ids: updatedLocationIds,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+          updates: [{
+            product_id: formattedProduct.id,
+            stock: formattedProduct.stock,
+            track_stock: formattedProduct.track_stock,
+            stock_status: formattedProduct.stock_status,
+          }],
+        });
+      }
+      if (removedLocIds.length > 0) {
+        emitToBusiness(emitBizId, 'product.deleted', {
+          business_id: emitBizId,
+          product_id: parseInt(productId, 10),
+          location_id: removedLocIds[0],
+          location_ids: removedLocIds,
+          ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
+        });
+      }
+    } catch (_) { }
   }
 }
 
@@ -1057,9 +1366,7 @@ async function updateProduct(req, res) {
 
     const explicitBizId = resolveExplicitBusinessId(req);
 
-    let checkSql = `SELECT id, business_id, name, product_type, stock, track_stock, label_printer_enabled, stock_status, barcode, image_url,
-      serving_start_date, serving_end_date, serving_start_time, serving_end_time, serving_days, serving_sequence
-      FROM products WHERE id = ?`;
+    let checkSql = 'SELECT * FROM products WHERE id = ?';
     const checkParams = [id];
     if (explicitBizId) {
       checkSql += ' AND business_id = ?';
@@ -1078,6 +1385,255 @@ async function updateProduct(req, res) {
       return res.status(403).json({ success: false, message: 'Forbidden: Product outside your authorized locations.' });
     }
 
+    const originTerminalId = resolveOriginTerminalId(req);
+    const editScopeRaw = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitBodyLoc = req.body?.location_id !== undefined ? parseLocationIds([req.body.location_id])[0] || null : null;
+    const explicitQueryLoc = req.query?.location_id !== undefined ? parseLocationIds([req.query.location_id])[0] || null : null;
+    const targetLocId = explicitBodyLoc || explicitQueryLoc || resolveTargetLocationIdFromReq(req);
+
+    let newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    if (editScopeRaw === 'assign_locations' && newLocationAssignments.length === 0 && Array.isArray(req.body?.location_ids)) {
+      const requestedIds = parseLocationIds(req.body.location_ids);
+      newLocationAssignments = requestedIds
+        .filter((lid) => !oldLocIds.includes(lid))
+        .map((lid) => ({ location_id: lid, mode: 'same' }));
+    }
+
+    // Mode A: Assigning additional location(s) from the Edit location picker popup
+    if (editScopeRaw === 'assign_locations') {
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      let baseRow = existing[0];
+      if (sourceLocId) {
+        const [srcRows] = await db.execute(
+          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}
+           FROM products p
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+           WHERE p.id = ?`,
+          [sourceLocId, id]
+        );
+        if (srcRows.length > 0) baseRow = srcRows[0];
+      }
+
+      const baseOvRes = buildProductLocationOverrideValues(req.body || {}, baseRow, { requirePrice: false });
+      if (!baseOvRes.ok) {
+        return res.status(400).json({ success: false, message: baseOvRes.message });
+      }
+      const normRes = normalizeProductNewAssignments(newLocationAssignments, baseRow);
+      if (!normRes.ok) {
+        return res.status(400).json({ success: false, message: normRes.message });
+      }
+      if (normRes.assignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'Select at least one unassigned location to add.' });
+      }
+
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'product_locations',
+        fkColumn: 'product_id',
+        businessId: effectiveBizId,
+        entityId: id,
+        targetLocationId: null,
+        currentValues: baseOvRes.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: PRODUCT_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+
+      for (const assignment of normRes.assignments) {
+        const isCustom = assignment.mode === 'custom' || assignment.mode === 'another';
+        const vals = isCustom ? assignment.values : baseOvRes.values;
+        if (vals.track_stock && vals.stock > 0) {
+          try {
+            await db.execute(
+              `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+               VALUES (?, ?, ?, ?, 'Initial', ?, 0, ?, 'Initial stock on location assign')`,
+              [effectiveBizId, assignment.location_id, id, req.user?.id || null, vals.stock, vals.stock]
+            );
+          } catch (smErr) {
+            console.error('Failed to log stock movement on assign_locations:', smErr.message);
+          }
+        }
+      }
+
+      const previewLocId = sourceLocId || scopeRes.updatedLocationIds[0] || null;
+      const [updatedRows] = previewLocId
+        ? await db.execute(
+          `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+           WHERE p.id = ?`,
+          [previewLocId, id]
+        )
+        : await db.execute(
+          `SELECT p.*, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+           WHERE p.id = ?`,
+          [id]
+        );
+      const formattedProduct = await formatProduct(updatedRows[0], { locationId: previewLocId });
+
+      await emitProductUpdateAndSync({
+        productId: id,
+        effectiveBizId,
+        updatedLocationIds: scopeRes.updatedLocationIds,
+        removedLocIds: [],
+        formattedProduct,
+        originTerminalId,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Location(s) assigned to product successfully.',
+        updated_location_ids: scopeRes.updatedLocationIds,
+        product: formattedProduct,
+      });
+    }
+
+    // Mode B: Single-location scoped edit (updates ONLY targetLocId + optional newly assigned locations)
+    const isSingleLocationEdit =
+      editScopeRaw === 'location' ||
+      ((explicitBodyLoc !== null || explicitQueryLoc !== null) && editScopeRaw !== 'master' && editScopeRaw !== 'all');
+
+    if (isSingleLocationEdit) {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'location_id is required for location edit.' });
+      }
+      const targetCheck = await validateLocationIdsForBusiness(effectiveBizId, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!targetCheck.valid) {
+        return res.status(targetCheck.statusCode || 400).json({ success: false, message: targetCheck.message });
+      }
+
+      const [prevLocRows] = await db.execute(
+        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}
+         FROM products p
+         LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+         WHERE p.id = ?`,
+        [targetLocId, id]
+      );
+      const prevLocRow = prevLocRows[0] || existing[0];
+      const prevLocStock = parseInt(prevLocRow.stock, 10) || 0;
+
+      const locOvRes = buildProductLocationOverrideValues(req.body || {}, prevLocRow, { requirePrice: true });
+      if (!locOvRes.ok) {
+        return res.status(400).json({ success: false, message: locOvRes.message });
+      }
+
+      const normRes = normalizeProductNewAssignments(newLocationAssignments, {
+        ...prevLocRow,
+        ...locOvRes.values,
+      });
+      if (!normRes.ok) {
+        return res.status(400).json({ success: false, message: normRes.message });
+      }
+
+      if (req.body?.update_master === true) {
+        if (!name || String(name).trim() === '') {
+          return res.status(400).json({ success: false, message: 'Product name is required.' });
+        }
+        const validProductType = ['normal', 'modifier', 'combo'].includes(product_type) ? product_type : existing[0].product_type;
+        const trimmedName = String(name).trim();
+        const trimmedSubtitle = subtitle !== undefined ? (subtitle ? String(subtitle).trim() : null) : existing[0].subtitle;
+        const trimmedSku = sku !== undefined ? normalizeCode(sku) : existing[0].sku;
+        const normalizedBarcode = barcode === undefined ? normalizeCode(existing[0].barcode) : normalizeCode(barcode);
+        const trimmedBrand = brand !== undefined ? (brand ? String(brand).trim() : null) : existing[0].brand;
+        const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
+        const labelPrinterBool = label_printer_enabled !== undefined ? parseLabelPrinterEnabled(label_printer_enabled) : Boolean(existing[0].label_printer_enabled);
+        const catId = category_id !== undefined ? (category_id ? parseInt(category_id, 10) : null) : existing[0].category_id;
+
+        const conflict = await skuConflict(trimmedSku, id, effectiveBizId);
+        if (conflict) return res.status(409).json({ success: false, message: conflict });
+
+        if (normalizedBarcode !== null) {
+          const [clash] = await db.execute(
+            `SELECT id, name FROM products WHERE barcode = ? AND id <> ? ${effectiveBizId ? 'AND business_id = ?' : ''} LIMIT 1`,
+            effectiveBizId ? [normalizedBarcode, id, effectiveBizId] : [normalizedBarcode, id]
+          );
+          if (clash.length > 0) {
+            return res.status(409).json({ success: false, message: `Barcode ${normalizedBarcode} is already used by "${clash[0].name}".` });
+          }
+        }
+
+        await db.execute(
+          `UPDATE products
+           SET name = ?, subtitle = ?, category_id = ?, sku = ?, barcode = ?, brand = ?, label_printer_enabled = ?, image_url = ?, product_type = ?
+           WHERE id = ?`,
+          [trimmedName, trimmedSubtitle, catId, trimmedSku, normalizedBarcode, trimmedBrand, labelPrinterBool ? 1 : 0, trimmedImageUrl, validProductType, id]
+        );
+        await db.execute('DELETE FROM combo_items WHERE combo_id = ?', [id]);
+        if (validProductType === 'combo' && Array.isArray(combo_item_ids) && combo_item_ids.length > 0) {
+          for (const itemId of combo_item_ids) {
+            const itemInt = parseInt(itemId, 10);
+            if (!isNaN(itemInt)) {
+              await db.execute(
+                'INSERT INTO combo_items (combo_id, item_product_id) VALUES (?, ?)',
+                [id, itemInt]
+              );
+            }
+          }
+        }
+      }
+
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'product_locations',
+        fkColumn: 'product_id',
+        businessId: effectiveBizId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: locOvRes.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: PRODUCT_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+
+      if (locOvRes.trackStockBool && locOvRes.productStock !== prevLocStock) {
+        try {
+          await db.execute(
+            `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
+             VALUES (?, ?, ?, ?, 'Adjustment', ?, ?, ?, 'Stock updated in product location edit')`,
+            [effectiveBizId, targetLocId, id, req.user?.id || null, locOvRes.productStock - prevLocStock, prevLocStock, locOvRes.productStock]
+          );
+        } catch (smErr) {
+          console.error('Failed to log stock movement on location updateProduct:', smErr.message);
+        }
+      }
+
+      const [updated] = await db.execute(
+        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
+         FROM products p
+         LEFT JOIN categories c ON p.category_id = c.id
+         LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+         WHERE p.id = ?`,
+        [targetLocId, id]
+      );
+      const formattedProduct = await formatProduct(updated[0], { locationId: targetLocId });
+
+      await emitProductUpdateAndSync({
+        productId: id,
+        effectiveBizId,
+        updatedLocationIds: scopeRes.updatedLocationIds,
+        removedLocIds: [],
+        formattedProduct,
+        originTerminalId,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Product updated for selected location.',
+        product: formattedProduct,
+      });
+    }
+
+    // Mode C: Full master update (no single-location isolation)
     let nextLocationIds = oldLocIds;
     const hasExplicitLocPayload = req.body?.location_ids !== undefined || req.body?.location_id !== undefined;
     if (hasExplicitLocPayload) {
@@ -1119,13 +1675,6 @@ async function updateProduct(req, res) {
 
     const trimmedBrand = brand ? String(brand).trim() : null;
     const trimmedImageUrl = image_url === undefined ? normalizeImageUrl(existing[0].image_url) : normalizeImageUrl(image_url);
-    const productPrice = parseFloat(price);
-
-    const trackStockProvided = track_stock !== undefined;
-    const trackStockBool = trackStockProvided
-      ? (track_stock === true || track_stock === 1 || track_stock === '1' || track_stock === 'true')
-      : Boolean(existing[0].track_stock);
-    const trackStockVal = trackStockBool ? 1 : 0;
 
     const labelPrinterProvided = label_printer_enabled !== undefined;
     const labelPrinterBool = labelPrinterProvided
@@ -1133,38 +1682,18 @@ async function updateProduct(req, res) {
       : Boolean(existing[0].label_printer_enabled);
     const labelPrinterVal = labelPrinterBool ? 1 : 0;
 
-    let productStock = 0;
-    if (trackStockBool) {
-      productStock = stock !== undefined ? Math.max(0, parseInt(stock, 10) || 0) : (parseInt(existing[0].stock, 10) || 0);
-    }
-
-    const productStatus = status === 'Inactive' ? 'Inactive' : 'Active';
     const catId = category_id ? parseInt(category_id, 10) : null;
 
-    let productStockStatus;
-    if (trackStockBool) {
-      if (productStock === 0) {
-        productStockStatus = 'OutOfStock';
-      } else {
-        productStockStatus = stock_status !== undefined
-          ? normalizeStockStatus(stock_status)
-          : (existing[0].stock_status === 'OutOfStock' ? 'InStock' : existing[0].stock_status);
-      }
-    } else {
-      productStockStatus = normalizeStockStatus(
-        stock_status,
-        normalizeStockStatus(existing[0].stock_status)
-      );
-    }
-
-    const schedRes = parseServingScheduleInput(req.body, existing[0]);
-    if (!schedRes.ok) {
+    const masterOvRes = buildProductLocationOverrideValues(req.body || {}, existing[0], { requirePrice: true });
+    if (!masterOvRes.ok) {
       return res.status(400).json({
         success: false,
-        message: schedRes.message,
+        message: masterOvRes.message,
       });
     }
-    const schedule = schedRes.schedule;
+    const trackStockBool = masterOvRes.trackStockBool;
+    const productStock = masterOvRes.productStock;
+    const mv = masterOvRes.values;
 
     const conflict = await skuConflict(trimmedSku, id, effectiveBizId);
     if (conflict) {
@@ -1200,26 +1729,44 @@ async function updateProduct(req, res) {
         trimmedSku,
         normalizedBarcode,
         trimmedBrand,
-        productPrice,
-        productStock,
-        trackStockVal,
+        mv.price,
+        mv.stock,
+        mv.track_stock,
         labelPrinterVal,
-        productStatus,
-        productStockStatus,
+        mv.status,
+        mv.stock_status,
         trimmedImageUrl,
         validProductType,
-        schedule.serving_start_date,
-        schedule.serving_end_date,
-        schedule.serving_start_time,
-        schedule.serving_end_time,
-        schedule.serving_days,
-        schedule.serving_sequence,
+        mv.serving_start_date,
+        mv.serving_end_date,
+        mv.serving_start_time,
+        mv.serving_end_time,
+        mv.serving_days,
+        mv.serving_sequence,
         id,
       ]
     );
 
     if (hasExplicitLocPayload) {
       await syncEntityLocations(db, 'product_locations', 'product_id', effectiveBizId, id, nextLocationIds);
+    }
+
+    // Seed newly added locations and push to single/all-location targets when requested
+    const addedLocIds = nextLocationIds.filter((lid) => !oldLocIds.includes(lid));
+    const locsToWriteOv =
+      req.body?.apply_to_all_locations === true || nextLocationIds.length === 1
+        ? nextLocationIds
+        : addedLocIds;
+    if (locsToWriteOv.length > 0) {
+      await upsertEntityLocationOverrides(
+        db,
+        'product_locations',
+        'product_id',
+        effectiveBizId,
+        id,
+        locsToWriteOv.map((lid) => ({ location_id: lid, values: mv })),
+        PRODUCT_OVERRIDE_COLS
+      );
     }
 
     const bId = effectiveBizId;
@@ -1275,85 +1822,15 @@ async function updateProduct(req, res) {
     );
 
     const formattedProduct = await formatProduct(updated[0]);
-    const originTerminalId = resolveOriginTerminalId(req);
-
-    // Record pending synchronization for all other active terminals
-    // (excludes Primary POS terminal ID when updated from Primary POS).
-    let parentComboIds = [];
-    try {
-      parentComboIds = await getParentComboProductIdsForChildIds(
-        db,
-        effectiveBizId,
-        [parseInt(id, 10)]
-      );
-    } catch (_) {}
     const removedLocIds = oldLocIds.filter((lid) => !nextLocationIds.includes(lid));
-    const syncEntities = [];
-    if (nextLocationIds.length > 0) {
-      syncEntities.push({
-        entityType: 'product',
-        entityId: id,
-        changeType: 'updated',
-        locationIds: nextLocationIds,
-      });
-      for (const cid of parentComboIds) {
-        if (cid !== parseInt(id, 10)) {
-          syncEntities.push({
-            entityType: 'product',
-            entityId: cid,
-            changeType: 'updated',
-            locationIds: nextLocationIds,
-          });
-        }
-      }
-    }
-    if (removedLocIds.length > 0) {
-      syncEntities.push({
-        entityType: 'product',
-        entityId: id,
-        changeType: 'deleted',
-        locationIds: removedLocIds,
-      });
-    }
-    const syncTrack = await markEntitiesUpdatedForAllTerminals(
-      syncEntities,
+    await emitProductUpdateAndSync({
+      productId: id,
       effectiveBizId,
-      { excludeTerminalId: originTerminalId }
-    );
-    const emitBizId = syncTrack.businessId || effectiveBizId;
-
-    if (emitBizId) {
-      try {
-        if (nextLocationIds.length > 0) {
-          emitToBusiness(emitBizId, 'product.updated', {
-            ...formattedProduct,
-            business_id: emitBizId,
-            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          });
-          emitToBusiness(emitBizId, 'stock.updated', {
-            business_id: emitBizId,
-            location_id: nextLocationIds[0],
-            location_ids: nextLocationIds,
-            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-            updates: [{
-              product_id: formattedProduct.id,
-              stock: formattedProduct.stock,
-              track_stock: formattedProduct.track_stock,
-              stock_status: formattedProduct.stock_status,
-            }],
-          });
-        }
-        if (removedLocIds.length > 0) {
-          emitToBusiness(emitBizId, 'product.deleted', {
-            business_id: emitBizId,
-            product_id: parseInt(id, 10),
-            location_id: removedLocIds[0],
-            location_ids: removedLocIds,
-            ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
-          });
-        }
-      } catch (_) { }
-    }
+      updatedLocationIds: nextLocationIds,
+      removedLocIds,
+      formattedProduct,
+      originTerminalId,
+    });
 
     return res.status(200).json({
       success: true,
@@ -1497,28 +1974,67 @@ async function updateStockStatus(req, res) {
       return res.status(403).json({ success: false, message: 'Forbidden: Product outside your authorized locations.' });
     }
 
-    await db.execute('UPDATE products SET stock_status = ? WHERE id = ?', [
-      stock_status,
-      id,
-    ]);
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+    let affectedLocIds = oldLocIds;
 
-    const [rows] = await db.execute(
-      `SELECT p.*, c.name AS category_name
-         FROM products p
-         LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.id = ?`,
-      [id]
-    );
+    if (targetLocId) {
+      const targetCheck = await validateLocationIdsForBusiness(effectiveBizId, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!targetCheck.valid) {
+        return res.status(targetCheck.statusCode || 400).json({ success: false, message: targetCheck.message });
+      }
+      if (oldLocIds.length > 0 && !oldLocIds.includes(targetLocId)) {
+        return res.status(400).json({ success: false, message: 'Product is not assigned to the selected location.' });
+      }
+      await upsertEntityLocationOverrides(
+        db,
+        'product_locations',
+        'product_id',
+        effectiveBizId,
+        id,
+        [{ location_id: targetLocId, values: { stock_status } }],
+        PRODUCT_OVERRIDE_COLS
+      );
+      affectedLocIds = [targetLocId];
+    } else {
+      await db.execute('UPDATE products SET stock_status = ? WHERE id = ?', [
+        stock_status,
+        id,
+      ]);
+      await db.execute('UPDATE product_locations SET stock_status = ? WHERE product_id = ?', [
+        stock_status,
+        id,
+      ]);
+    }
 
-    const formattedProduct = await formatProduct(rows[0]);
+    const [rows] = targetLocId
+      ? await db.execute(
+        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+          WHERE p.id = ?`,
+        [targetLocId, id]
+      )
+      : await db.execute(
+        `SELECT p.*, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+          WHERE p.id = ?`,
+        [id]
+      );
+
+    const formattedProduct = await formatProduct(rows[0], { locationId: targetLocId || null });
     const originTerminalId = resolveOriginTerminalId(req);
 
-    // Record pending synchronization for all other active terminals
+    // Record pending synchronization for impacted terminals
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
       effectiveBizId,
       'updated',
-      { excludeTerminalId: originTerminalId, locationIds: oldLocIds }
+      { excludeTerminalId: originTerminalId, locationIds: affectedLocIds }
     );
     const bId = syncTrack.businessId || effectiveBizId;
 
@@ -1526,7 +2042,7 @@ async function updateStockStatus(req, res) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
-          ...(oldLocIds.length > 0 ? { location_id: oldLocIds[0], location_ids: oldLocIds } : {}),
+          ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
@@ -1579,10 +2095,40 @@ async function adjustStock(req, res) {
     if (req.user?.role === 'Staff' && !prodLocIds.some((lid) => (req.allowedLocationIds || []).includes(lid))) {
       return res.status(403).json({ success: false, message: 'Forbidden: Product outside your authorized locations.' });
     }
-    const movementLocId = req.locationId || prodLocIds[0] || null;
+
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+    if (targetLocId) {
+      const targetCheck = await validateLocationIdsForBusiness(effectiveBizId, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!targetCheck.valid) {
+        return res.status(targetCheck.statusCode || 400).json({ success: false, message: targetCheck.message });
+      }
+      if (prodLocIds.length > 0 && !prodLocIds.includes(targetLocId)) {
+        return res.status(400).json({ success: false, message: 'Product is not assigned to the selected location.' });
+      }
+    }
+
+    let effectiveRow = product;
+    if (targetLocId) {
+      const [locRows] = await db.execute(
+        `SELECT COALESCE(pl.track_stock, p.track_stock) AS track_stock,
+                COALESCE(pl.stock, p.stock, 0) AS stock,
+                COALESCE(pl.stock_status, p.stock_status) AS stock_status
+         FROM products p
+         LEFT JOIN product_locations pl ON pl.product_id = p.id AND pl.location_id = ?
+         WHERE p.id = ?`,
+        [targetLocId, id]
+      );
+      if (locRows.length > 0) effectiveRow = locRows[0];
+    }
+
+    const affectedLocIds = targetLocId ? [targetLocId] : prodLocIds;
+    const movementLocId = targetLocId || prodLocIds[0] || null;
 
     // Determine whether stock tracking is enabled or explicitly toggled
-    let isTracking = product.track_stock === 1 || product.track_stock === true;
+    let isTracking = effectiveRow.track_stock === 1 || effectiveRow.track_stock === true;
     if (track_stock !== undefined && track_stock !== null) {
       isTracking = Boolean(track_stock);
     } else if (new_stock !== undefined && new_stock !== null && !isTracking) {
@@ -1591,17 +2137,33 @@ async function adjustStock(req, res) {
 
     if (!isTracking) {
       // Stock tracking disabled (unlimited stock)
-      await db.execute(
-        'UPDATE products SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE id = ?',
-        [id]
-      );
+      if (targetLocId) {
+        await upsertEntityLocationOverrides(
+          db,
+          'product_locations',
+          'product_id',
+          effectiveBizId,
+          id,
+          [{ location_id: targetLocId, values: { track_stock: 0, stock: null, stock_status: 'InStock' } }],
+          PRODUCT_OVERRIDE_COLS
+        );
+      } else {
+        await db.execute(
+          'UPDATE products SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE id = ?',
+          [id]
+        );
+        await db.execute(
+          'UPDATE product_locations SET track_stock = 0, stock = NULL, stock_status = "InStock", updated_at = NOW() WHERE product_id = ?',
+          [id]
+        );
+      }
 
       const originTerminalId = resolveOriginTerminalId(req);
       const syncTrack = await markProductUpdatedForAllTerminals(
         id,
         effectiveBizId,
         'updated',
-        { excludeTerminalId: originTerminalId, locationIds: prodLocIds }
+        { excludeTerminalId: originTerminalId, locationIds: affectedLocIds }
       );
       const bId = syncTrack.businessId || effectiveBizId;
       if (bId) {
@@ -1609,7 +2171,7 @@ async function adjustStock(req, res) {
           await db.execute(
             `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [bId, movementLocId, id, req.user?.id || null, 'Adjustment', -(product.stock || 0), product.stock || 0, 0, notes || 'Disabled stock tracking']
+            [bId, movementLocId, id, req.user?.id || null, 'Adjustment', -(effectiveRow.stock || 0), effectiveRow.stock || 0, 0, notes || 'Disabled stock tracking']
           );
         } catch (smErr) {
           console.error('Failed to log stock movement on adjustStock:', smErr.message);
@@ -1618,7 +2180,7 @@ async function adjustStock(req, res) {
         try {
           emitToBusiness(bId, 'stock.updated', {
             business_id: bId,
-            ...(prodLocIds.length > 0 ? { location_id: prodLocIds[0], location_ids: prodLocIds } : {}),
+            ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
             ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
             updates: [{
               product_id: parseInt(id, 10),
@@ -1635,6 +2197,7 @@ async function adjustStock(req, res) {
         message: 'Stock tracking disabled successfully.',
         product: {
           id: parseInt(id, 10),
+          ...(targetLocId ? { location_id: targetLocId } : {}),
           stock: null,
           track_stock: false,
           stock_status: 'InStock',
@@ -1642,37 +2205,53 @@ async function adjustStock(req, res) {
       });
     }
 
-    let finalStock = product.stock != null ? product.stock : 0;
+    let finalStock = effectiveRow.stock != null ? effectiveRow.stock : 0;
     let qtyChanged = 0;
     let changeType = 'Adjustment';
 
     if (new_stock !== undefined && new_stock !== null) {
       const parsedNew = Math.max(0, parseInt(new_stock, 10) || 0);
-      qtyChanged = parsedNew - (product.stock || 0);
+      qtyChanged = parsedNew - (effectiveRow.stock || 0);
       finalStock = parsedNew;
       changeType = qtyChanged >= 0 ? 'Restock' : 'Adjustment';
     } else if (adjustment !== undefined && adjustment !== null) {
       const parsedAdj = parseInt(adjustment, 10) || 0;
       qtyChanged = parsedAdj;
-      finalStock = Math.max(0, (product.stock || 0) + parsedAdj);
+      finalStock = Math.max(0, (effectiveRow.stock || 0) + parsedAdj);
       changeType = parsedAdj >= 0 ? 'Restock' : 'Adjustment';
     } else {
-      finalStock = product.stock != null ? product.stock : 0;
+      finalStock = effectiveRow.stock != null ? effectiveRow.stock : 0;
     }
 
     const newStockStatus = finalStock > 0 ? 'InStock' : 'OutOfStock';
 
-    await db.execute(
-      'UPDATE products SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
-      [finalStock, newStockStatus, id]
-    );
+    if (targetLocId) {
+      await upsertEntityLocationOverrides(
+        db,
+        'product_locations',
+        'product_id',
+        effectiveBizId,
+        id,
+        [{ location_id: targetLocId, values: { track_stock: 1, stock: finalStock, stock_status: newStockStatus } }],
+        PRODUCT_OVERRIDE_COLS
+      );
+    } else {
+      await db.execute(
+        'UPDATE products SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE id = ?',
+        [finalStock, newStockStatus, id]
+      );
+      await db.execute(
+        'UPDATE product_locations SET track_stock = 1, stock = ?, stock_status = ?, updated_at = NOW() WHERE product_id = ?',
+        [finalStock, newStockStatus, id]
+      );
+    }
 
     const originTerminalId = resolveOriginTerminalId(req);
     const syncTrack = await markProductUpdatedForAllTerminals(
       id,
       effectiveBizId,
       'updated',
-      { excludeTerminalId: originTerminalId, locationIds: prodLocIds }
+      { excludeTerminalId: originTerminalId, locationIds: affectedLocIds }
     );
     const bId = syncTrack.businessId || effectiveBizId;
     if (bId) {
@@ -1680,7 +2259,7 @@ async function adjustStock(req, res) {
         await db.execute(
           `INSERT INTO stock_movements (business_id, location_id, product_id, user_id, change_type, quantity_changed, previous_stock, new_stock, notes)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [bId, movementLocId, id, req.user?.id || null, changeType, qtyChanged, product.stock || 0, finalStock, notes || 'Manual adjustment']
+          [bId, movementLocId, id, req.user?.id || null, changeType, qtyChanged, effectiveRow.stock || 0, finalStock, notes || 'Manual adjustment']
         );
       } catch (smErr) {
         console.error('Failed to log stock movement on adjustStock:', smErr.message);
@@ -1689,7 +2268,7 @@ async function adjustStock(req, res) {
       try {
         emitToBusiness(bId, 'stock.updated', {
           business_id: bId,
-          ...(prodLocIds.length > 0 ? { location_id: prodLocIds[0], location_ids: prodLocIds } : {}),
+          ...(affectedLocIds.length > 0 ? { location_id: affectedLocIds[0], location_ids: affectedLocIds } : {}),
           ...(originTerminalId ? { origin_terminal_id: originTerminalId } : {}),
           updates: [{
             product_id: parseInt(id, 10),
@@ -1701,14 +2280,23 @@ async function adjustStock(req, res) {
       } catch (_) { }
     }
 
-    const [updatedRows] = await db.execute(
-      `SELECT p.*, c.name AS category_name
-         FROM products p
-         LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.id = ?`,
-      [id]
-    );
-    const formatted = await formatProduct(updatedRows[0]);
+    const [updatedRows] = targetLocId
+      ? await db.execute(
+        `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: true })}, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+           LEFT JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?
+          WHERE p.id = ?`,
+        [targetLocId, id]
+      )
+      : await db.execute(
+        `SELECT p.*, c.name AS category_name
+           FROM products p
+           LEFT JOIN categories c ON p.category_id = c.id
+          WHERE p.id = ?`,
+        [id]
+      );
+    const formatted = await formatProduct(updatedRows[0], { locationId: targetLocId || null });
 
     return res.status(200).json({
       success: true,
@@ -1839,25 +2427,26 @@ async function getProductSyncDelta(req, res) {
 
     if (delta.upsert_product_ids.length > 0) {
       const placeholders = delta.upsert_product_ids.map(() => '?').join(', ');
-      let selectSql = `SELECT p.*, c.name AS category_name
+      let selectSql = `SELECT ${buildEffectiveProductSelectSql('p', 'pl_ov', { singleLoc: Boolean(syncLocId) })}, c.name AS category_name
            FROM products p
-           LEFT JOIN categories c ON p.category_id = c.id
-          WHERE p.id IN (${placeholders})`;
-      const selectParams = [...delta.upsert_product_ids];
+           LEFT JOIN categories c ON p.category_id = c.id`;
+      const selectParams = [];
+      if (syncLocId) {
+        selectSql += ' INNER JOIN product_locations pl_ov ON pl_ov.product_id = p.id AND pl_ov.location_id = ?';
+        selectParams.push(syncLocId);
+      }
+      selectSql += ` WHERE p.id IN (${placeholders})`;
+      selectParams.push(...delta.upsert_product_ids);
       if (bizIdToFilter) {
         selectSql += ' AND p.business_id = ?';
         selectParams.push(bizIdToFilter);
-      }
-      if (syncLocId) {
-        selectSql += ' AND EXISTS (SELECT 1 FROM product_locations pl WHERE pl.product_id = p.id AND pl.location_id = ?)';
-        selectParams.push(syncLocId);
       }
       selectSql += ' ORDER BY p.id ASC';
 
       const [rows] = await db.execute(selectSql, selectParams);
 
       const formattedBatch = await Promise.all(
-        rows.map((row) => formatProduct(row, { skipModifierSets: true }))
+        rows.map((row) => formatProduct(row, { skipModifierSets: true, locationId: syncLocId || null }))
       );
       await attachModifierSetsToFormattedProducts(db, bizIdToFilter, formattedBatch, {
         locationId: syncLocId,
@@ -1928,10 +2517,23 @@ async function getProductSyncDelta(req, res) {
     let categories = [];
     if (upsertedProducts.length > 0 || deletedProductIds.length > 0 || delta.all_product_ids.length > 0) {
       const catLocFilter = buildJunctionLocationFilterSql('category_locations', 'category_id', 'c', req);
-      const [catRows] = await db.execute(
-        `SELECT c.* FROM categories c WHERE c.business_id = ? AND ${catLocFilter.clause} ORDER BY c.id ASC`,
-        [bizIdToFilter, ...catLocFilter.params]
-      );
+      const catParams = [];
+      let catSql;
+      if (syncLocId) {
+        catSql = `SELECT c.id, c.business_id, c.name, c.description,
+                         COALESCE(cl_ov.status, c.status) AS status,
+                         COALESCE(cl_ov.display_order, c.display_order, 0) AS display_order,
+                         c.created_at, c.updated_at
+                    FROM categories c
+                    INNER JOIN category_locations cl_ov ON cl_ov.category_id = c.id AND cl_ov.location_id = ?
+                   WHERE c.business_id = ?
+                   ORDER BY COALESCE(cl_ov.display_order, c.display_order, 0) ASC, c.id ASC`;
+        catParams.push(syncLocId, bizIdToFilter);
+      } else {
+        catSql = `SELECT c.* FROM categories c WHERE c.business_id = ? AND ${catLocFilter.clause} ORDER BY COALESCE(c.display_order, 0) ASC, c.id ASC`;
+        catParams.push(bizIdToFilter, ...catLocFilter.params);
+      }
+      const [catRows] = await db.execute(catSql, catParams);
       categories = catRows;
     }
 

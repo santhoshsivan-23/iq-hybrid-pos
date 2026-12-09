@@ -472,15 +472,37 @@
 
   var setLocPicker = null;
 
-  function applyModalData(source) {
+  var editingLoc = null;
+  var setMasterToggle = document.getElementById('set_update_master');
+  function syncSetMasterLockState() {
+    var locked = Boolean(editingLoc && !(setMasterToggle && setMasterToggle.checked));
+    document.getElementById('set_name').disabled = locked;
+    var pSearch = document.getElementById('product-picker-search');
+    var mSearch = document.getElementById('modifier-picker-search');
+    if (pSearch) pSearch.disabled = locked;
+    if (mSearch) mSearch.disabled = locked;
+  }
+  if (setMasterToggle) {
+    setMasterToggle.addEventListener('change', syncSetMasterLockState);
+  }
+
+  function applyModalData(source, locationObj) {
     editingId = source ? source.id : null;
-    document.getElementById('modal-title').textContent = source ? 'Edit Modifier Set' : 'Add Modifier Set';
-    document.getElementById('modal-save').textContent = source ? 'Save Changes' : 'Create Modifier Set';
-    document.getElementById('set_name').value = source ? (source.name || '') : '';
-    document.getElementById('set_status').value = source && source.status === 'Inactive' ? 'Inactive' : 'Active';
-    document.getElementById('set_min').value = source && source.min_selection !== undefined ? String(source.min_selection) : '0';
-    document.getElementById('set_max').value = source && source.max_selection !== undefined ? String(source.max_selection) : '1';
+    editingLoc = locationObj || null;
+    var eff = (source && locationObj)
+      ? Portal.getEffectiveValuesForLocation(source, locationObj.id)
+      : source;
+
+    document.getElementById('modal-title').textContent =
+      eff ? ('Edit Modifier Set' + (locationObj ? ' — ' + locationObj.name : '')) : 'Add Modifier Set';
+    document.getElementById('modal-save').textContent = eff ? 'Save Changes' : 'Create Modifier Set';
+    document.getElementById('set_name').value = eff ? (eff.name || '') : '';
+    document.getElementById('set_status').value = eff && eff.status === 'Inactive' ? 'Inactive' : 'Active';
+    document.getElementById('set_min').value = eff && eff.min_selection !== undefined ? String(eff.min_selection) : '0';
+    document.getElementById('set_max').value = eff && eff.max_selection !== undefined ? String(eff.max_selection) : '1';
     clearAlert();
+    Portal.renderEditingLocationBanner('set-edit-loc-banner', editingLoc);
+
     productPicker.reset(
       source && Array.isArray(source.product_ids) ? source.product_ids : [],
       source && Array.isArray(source.products) ? source.products : []
@@ -489,38 +511,104 @@
       source && Array.isArray(source.modifier_ids) ? source.modifier_ids : [],
       source && Array.isArray(source.modifiers) ? source.modifiers : []
     );
-    setLocPicker = Portal.LocationPicker.mount('modifier-set-location-picker', {
-      mode: 'multi',
-      includeInactive: Boolean(source),
-      selectedIds: source ? (source.location_ids || (source.location_id ? [source.location_id] : [])) : undefined,
-      label: 'Visible in Locations *',
-    });
+
+    var masterWrap = document.getElementById('set-update-master-wrap');
+    var locPickerEl = document.getElementById('modifier-set-location-picker');
+    if (editingLoc) {
+      if (masterWrap) masterWrap.style.display = '';
+      if (setMasterToggle) setMasterToggle.checked = false;
+      syncSetMasterLockState();
+      setLocPicker = null;
+      if (locPickerEl) {
+        locPickerEl.innerHTML = '';
+        locPickerEl.style.display = 'none';
+      }
+    } else {
+      if (masterWrap) masterWrap.style.display = 'none';
+      syncSetMasterLockState();
+      if (locPickerEl) locPickerEl.style.display = '';
+      setLocPicker = Portal.LocationPicker.mount('modifier-set-location-picker', {
+        mode: 'multi',
+        includeInactive: Boolean(source),
+        selectedIds: source ? (source.location_ids || (source.location_id ? [source.location_id] : [])) : undefined,
+        label: 'Visible in Locations *',
+      });
+    }
     Portal.openModal('modifier-set-modal');
-    document.getElementById('set_name').focus();
+    if (!editingLoc) document.getElementById('set_name').focus();
+    else document.getElementById('set_min').focus();
   }
 
-  function openModal(ms) {
+  function openModalForLocation(ms, loc) {
     var openSeq = ++modalOpenSeq;
-    if (!ms) {
-      applyModalData(null);
-      return;
-    }
-
-    Api.get('/api/modifier-sets/' + ms.id)
+    Api.get('/api/modifier-sets/' + ms.id, { locationId: loc.id })
       .then(function (res) {
         if (openSeq !== modalOpenSeq) return;
-        applyModalData(res && res.modifier_set ? res.modifier_set : ms);
+        applyModalData(res && res.modifier_set ? res.modifier_set : ms, loc);
       })
       .catch(function () {
         if (openSeq !== modalOpenSeq) return;
-        applyModalData(ms);
+        applyModalData(ms, loc);
       });
+  }
+
+  function openModal(ms) {
+    if (!ms) {
+      applyModalData(null, null);
+      return;
+    }
+
+    var MOD_SET_FIELDS = [
+      { name: 'min_selection', label: 'Min Selection', type: 'number', min: 0, step: 1, defaultValue: 0 },
+      { name: 'max_selection', label: 'Max Selection', type: 'number', min: 1, step: 1, defaultValue: 1 },
+      { name: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive'], defaultValue: 'Active' },
+    ];
+
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Modifier Set — ' + (ms.name || ''),
+      record: ms,
+      fields: MOD_SET_FIELDS,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          min_selection: eff.min_selection !== undefined ? eff.min_selection : 0,
+          max_selection: eff.max_selection !== undefined ? eff.max_selection : 1,
+          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || ms;
+        return 'Min: ' + (eff.min_selection ?? 0) + ' / Max: ' + (eff.max_selection ?? 1) + ' • ' + (eff.status || 'Active');
+      },
+      validateCustomValues: function (vals, loc) {
+        var mn = Number(vals.min_selection);
+        var mx = Number(vals.max_selection);
+        if (!Number.isInteger(mn) || mn < 0) return loc.name + ': Min Selection must be >= 0.';
+        if (!Number.isInteger(mx) || mx < 1) return loc.name + ': Max Selection must be >= 1.';
+        if (mn > mx) return loc.name + ': Min Selection cannot exceed Max Selection.';
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        openModalForLocation(ms, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/modifier-sets/' + ms.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Modifier Set assigned to selected location(s).');
+          return loadSets();
+        });
+      },
+    });
   }
 
   function closeModal() {
     modalOpenSeq += 1;
     Portal.closeModal('modifier-set-modal');
     editingId = null;
+    editingLoc = null;
     productPicker.reset([], []);
     modifierPicker.reset([], []);
   }
@@ -537,8 +625,9 @@
     var maxVal = Number(maxRaw);
     var selectedProductIds = productPicker.getSelectedIds();
     var selectedModifierIds = modifierPicker.getSelectedIds();
+    var isMasterAllowed = !editingLoc || (setMasterToggle && setMasterToggle.checked);
 
-    if (!cleanName) {
+    if (isMasterAllowed && !cleanName) {
       showAlert('Modifier Set Name is required.');
       return;
     }
@@ -554,11 +643,11 @@
       showAlert('Minimum Selection cannot be greater than Maximum Selection.');
       return;
     }
-    if (selectedModifierIds.length === 0) {
+    if (isMasterAllowed && selectedModifierIds.length === 0) {
       showAlert('Select at least 1 modifier for this Modifier Set.');
       return;
     }
-    var locErr = setLocPicker ? setLocPicker.validate() : null;
+    var locErr = (!editingLoc && setLocPicker) ? setLocPicker.validate() : null;
     if (locErr) {
       showAlert(locErr);
       return;
@@ -569,18 +658,37 @@
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var payload = {
-      name: cleanName,
-      status: statusVal,
-      min_selection: minVal,
-      max_selection: maxVal,
-      product_ids: selectedProductIds,
-      modifier_ids: selectedModifierIds,
-      location_ids: setLocPicker ? setLocPicker.getSelectedIds() : undefined,
-    };
+    var payload;
+    var reqOpts;
+    if (wasEdit && editingLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingLoc.id,
+        status: statusVal,
+        min_selection: minVal,
+        max_selection: maxVal,
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.name = cleanName;
+        payload.product_ids = selectedProductIds;
+        payload.modifier_ids = selectedModifierIds;
+      }
+      reqOpts = { locationId: editingLoc.id };
+    } else {
+      payload = {
+        name: cleanName,
+        status: statusVal,
+        min_selection: minVal,
+        max_selection: maxVal,
+        product_ids: selectedProductIds,
+        modifier_ids: selectedModifierIds,
+        location_ids: setLocPicker ? setLocPicker.getSelectedIds() : undefined,
+      };
+    }
 
     var req = wasEdit
-      ? Api.put('/api/modifier-sets/' + editingId, payload)
+      ? Api.put('/api/modifier-sets/' + editingId, payload, reqOpts)
       : Api.post('/api/modifier-sets', payload);
 
     req

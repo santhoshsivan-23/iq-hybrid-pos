@@ -7,10 +7,11 @@ const {
 } = require('../utils/productSyncTracker');
 const { emitToBusiness } = require('../socket');
 const {
+  PRODUCT_OVERRIDE_COLS,
   getDefaultLocationForBusiness,
   getAuthorizedLocationsForUser,
   parseLocationIds,
-  syncEntityLocations,
+  upsertEntityLocationOverrides,
 } = require('../utils/locationValidator');
 
 const TEMPLATE_COLUMNS = [
@@ -1071,24 +1072,35 @@ async function importValidatedExcelRows({
         const insertedRow = fetchedChunk[idx];
         const pid = insertedRow ? Number(insertedRow.id) : firstId + idx;
         const payload = chunk[idx].db_payload;
-        await syncEntityLocations(
+        const ovVals = {
+          price: payload.price,
+          stock: payload.stock,
+          track_stock: payload.track_stock,
+          stock_status: payload.stock_status,
+          status: payload.status,
+          serving_sequence: payload.serving_sequence,
+        };
+        await upsertEntityLocationOverrides(
           conn,
           'product_locations',
           'product_id',
           businessId,
           pid,
-          payload.location_ids
+          payload.location_ids.map((lid) => ({ location_id: lid, values: ovVals })),
+          PRODUCT_OVERRIDE_COLS
         );
         insertedIds.push(pid);
         runtimeCreatedEntries.push({ id: pid, locationIds: payload.location_ids });
         if (payload.track_stock === 1 && payload.stock > 0) {
-          runtimeStockMovements.push({
-            businessId,
-            locationId: payload.location_id,
-            productId: pid,
-            userId: userId || null,
-            stock: payload.stock,
-          });
+          for (const lid of payload.location_ids) {
+            runtimeStockMovements.push({
+              businessId,
+              locationId: lid,
+              productId: pid,
+              userId: userId || null,
+              stock: payload.stock,
+            });
+          }
         }
       }
 
@@ -1126,17 +1138,35 @@ async function importValidatedExcelRows({
             ]
           );
           const pid = Number(singleRes.insertId);
-          await syncEntityLocations(conn, 'product_locations', 'product_id', businessId, pid, p.location_ids);
+          const ovVals = {
+            price: p.price,
+            stock: p.stock,
+            track_stock: p.track_stock,
+            stock_status: p.stock_status,
+            status: p.status,
+            serving_sequence: p.serving_sequence,
+          };
+          await upsertEntityLocationOverrides(
+            conn,
+            'product_locations',
+            'product_id',
+            businessId,
+            pid,
+            p.location_ids.map((lid) => ({ location_id: lid, values: ovVals })),
+            PRODUCT_OVERRIDE_COLS
+          );
           insertedIds.push(pid);
           runtimeCreatedEntries.push({ id: pid, locationIds: p.location_ids });
           if (p.track_stock === 1 && p.stock > 0) {
-            runtimeStockMovements.push({
-              businessId,
-              locationId: p.location_id,
-              productId: pid,
-              userId: userId || null,
-              stock: p.stock,
-            });
+            for (const lid of p.location_ids) {
+              runtimeStockMovements.push({
+                businessId,
+                locationId: lid,
+                productId: pid,
+                userId: userId || null,
+                stock: p.stock,
+              });
+            }
           }
         } catch (rowErr) {
           if (rowErr && rowErr.code === 'ER_DUP_ENTRY') {

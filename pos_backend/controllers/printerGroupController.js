@@ -1,11 +1,20 @@
 const db = require('../config/db');
 const {
   resolveWriteLocationIds,
+  validateLocationIdsForBusiness,
   buildJunctionLocationFilterSql,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
   getEntityLocationIds,
+  parseLocationIds,
 } = require('../utils/locationValidator');
+
+const PRINTER_GROUP_OVERRIDE_COLS = ['assignment_type', 'category_ids', 'product_ids'];
 
 function resolveBusinessId(req) {
   if (req.businessId && String(req.businessId).trim()) {
@@ -97,25 +106,38 @@ async function getPrinterGroups(req, res) {
       });
     }
 
+    const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    const singleLoc = Boolean(readLocId);
     const locFilter = req.locationScope
       ? buildJunctionLocationFilterSql('printer_group_locations', 'printer_group_id', 'pg', req)
       : { clause: '1 = 1', params: [] };
 
+    const joinSql = singleLoc
+      ? ' LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?'
+      : '';
+    const selectFields = singleLoc
+      ? `pg.id, pg.business_id, pg.name, pg.description, pg.created_at,
+         GREATEST(pg.updated_at, COALESCE(pgl_ov.updated_at, pg.updated_at)) AS updated_at,
+         COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
+         COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
+         COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids`
+      : 'pg.*';
+    const queryParams = singleLoc ? [readLocId, businessId, ...locFilter.params] : [businessId, ...locFilter.params];
+
     let [rows] = await db.execute(
-      `SELECT pg.*
-         FROM printer_groups pg
+      `SELECT ${selectFields}
+         FROM printer_groups pg${joinSql}
         WHERE pg.business_id = ?
           AND ${locFilter.clause}
         ORDER BY pg.id DESC`,
-      [businessId, ...locFilter.params]
+      queryParams
     );
 
-    const locMap = await hydrateLocationsMap(
-      'printer_group_locations',
-      'printer_group_id',
-      rows.map((r) => r.id),
-      db
-    );
+    const rowIds = rows.map((r) => r.id);
+    const [locMap, ovMap] = await Promise.all([
+      hydrateLocationsMap('printer_group_locations', 'printer_group_id', rowIds, db),
+      hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', rowIds, PRINTER_GROUP_OVERRIDE_COLS, db),
+    ]);
 
     // Fetch all categories and products for name lookups
     const [allCategories] = await db.execute(
@@ -143,13 +165,19 @@ async function getPrinterGroups(req, res) {
         .map((id) => productMap.get(id))
         .filter(Boolean);
       const locs = locMap.get(Number(row.id)) || [];
+      const overrides = (ovMap.get(Number(row.id)) || []).map((ov) => ({
+        ...ov,
+        category_ids: parseIdArray(ov.category_ids),
+        product_ids: parseIdArray(ov.product_ids),
+      }));
 
       return {
         id: row.id,
         business_id: row.business_id,
-        location_id: locs[0]?.id || null,
+        location_id: readLocId || locs[0]?.id || null,
         location_ids: locs.map((l) => l.id),
         locations: locs,
+        location_overrides: overrides,
         name: row.name,
         assignment_type: row.assignment_type || 'Category',
         category_ids: categoryIds,
@@ -207,9 +235,30 @@ async function getPrinterGroupById(req, res) {
       });
     }
 
-    const row = access.row;
-    const locMap = await hydrateLocationsMap('printer_group_locations', 'printer_group_id', [row.id], db);
+    const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    let row = access.row;
+    if (readLocId) {
+      const [ovRows] = await db.execute(
+        `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
+                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
+                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+           FROM printer_groups pg
+           LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
+          WHERE pg.id = ?`,
+        [readLocId, id]
+      );
+      if (ovRows.length > 0) row = { ...row, ...ovRows[0] };
+    }
+    const [locMap, ovMap] = await Promise.all([
+      hydrateLocationsMap('printer_group_locations', 'printer_group_id', [row.id], db),
+      hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', [row.id], PRINTER_GROUP_OVERRIDE_COLS, db),
+    ]);
     const locs = locMap.get(Number(row.id)) || [];
+    const overrides = (ovMap.get(Number(row.id)) || []).map((ov) => ({
+      ...ov,
+      category_ids: parseIdArray(ov.category_ids),
+      product_ids: parseIdArray(ov.product_ids),
+    }));
     const categoryIds = parseIdArray(row.category_ids);
     const productIds = parseIdArray(row.product_ids);
 
@@ -218,9 +267,10 @@ async function getPrinterGroupById(req, res) {
       printer_group: {
         id: row.id,
         business_id: row.business_id,
-        location_id: locs[0]?.id || null,
+        location_id: readLocId || locs[0]?.id || null,
         location_ids: locs.map((l) => l.id),
         locations: locs,
+        location_overrides: overrides,
         name: row.name,
         assignment_type: row.assignment_type || 'Category',
         category_ids: categoryIds,
@@ -291,13 +341,32 @@ async function addPrinterGroup(req, res) {
     );
 
     const newId = result.insertId;
-    await syncEntityLocations(db, 'printer_group_locations', 'printer_group_id', businessId, newId, writeLocationIds);
+    const initOvValues = {
+      assignment_type: type,
+      category_ids: JSON.stringify(cleanCategoryIds),
+      product_ids: JSON.stringify(cleanProductIds),
+    };
+    await upsertEntityLocationOverrides(
+      db,
+      'printer_group_locations',
+      'printer_group_id',
+      businessId,
+      newId,
+      writeLocationIds.map((lid) => ({ location_id: lid, values: initOvValues })),
+      PRINTER_GROUP_OVERRIDE_COLS
+    );
 
-    const [[newRows], locMap] = await Promise.all([
+    const [[newRows], locMap, ovMap] = await Promise.all([
       db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [newId, businessId]),
       hydrateLocationsMap('printer_group_locations', 'printer_group_id', [newId], db),
+      hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', [newId], PRINTER_GROUP_OVERRIDE_COLS, db),
     ]);
     const locs = locMap.get(Number(newId)) || [];
+    const overrides = (ovMap.get(Number(newId)) || []).map((ov) => ({
+      ...ov,
+      category_ids: parseIdArray(ov.category_ids),
+      product_ids: parseIdArray(ov.product_ids),
+    }));
 
     return res.status(201).json({
       success: true,
@@ -308,6 +377,7 @@ async function addPrinterGroup(req, res) {
         location_id: locs[0]?.id || writeLocationIds[0],
         location_ids: locs.map((l) => l.id),
         locations: locs,
+        location_overrides: overrides,
         name: newRows[0].name,
         assignment_type: newRows[0].assignment_type,
         category_ids: cleanCategoryIds,
@@ -328,6 +398,77 @@ async function addPrinterGroup(req, res) {
 }
 
 /**
+ * Builds override payload for a printer group location row from request/custom input.
+ */
+function buildPrinterGroupOverrideValues(input = {}, baseRow = {}) {
+  const rawType = input.assignment_type !== undefined ? input.assignment_type : baseRow.assignment_type;
+  const type = rawType === 'Product' ? 'Product' : 'Category';
+  const cleanCategoryIds =
+    type === 'Category'
+      ? parseIdArray(input.category_ids !== undefined ? input.category_ids : baseRow.category_ids)
+      : [];
+  const cleanProductIds =
+    type === 'Product'
+      ? parseIdArray(input.product_ids !== undefined ? input.product_ids : baseRow.product_ids)
+      : [];
+  return {
+    type,
+    cleanCategoryIds,
+    cleanProductIds,
+    values: {
+      assignment_type: type,
+      category_ids: JSON.stringify(cleanCategoryIds),
+      product_ids: JSON.stringify(cleanProductIds),
+    },
+  };
+}
+
+/**
+ * Formats an updated/created printer group response hydrated with locations & overrides.
+ */
+async function buildFormattedPrinterGroup(groupId, businessId, readLocId = null) {
+  const [[pgRows], locMap, ovMap] = await Promise.all([
+    readLocId
+      ? db.execute(
+        `SELECT pg.id, pg.business_id, pg.name, pg.description, pg.created_at, pg.updated_at,
+                COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
+                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
+                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+           FROM printer_groups pg
+           LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
+          WHERE pg.id = ? AND pg.business_id = ?`,
+        [readLocId, groupId, businessId]
+      )
+      : db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [groupId, businessId]),
+    hydrateLocationsMap('printer_group_locations', 'printer_group_id', [groupId], db),
+    hydrateLocationOverridesMap('printer_group_locations', 'printer_group_id', [groupId], PRINTER_GROUP_OVERRIDE_COLS, db),
+  ]);
+  const r = pgRows[0];
+  if (!r) return null;
+  const locs = locMap.get(Number(groupId)) || [];
+  const overrides = (ovMap.get(Number(groupId)) || []).map((ov) => ({
+    ...ov,
+    category_ids: parseIdArray(ov.category_ids),
+    product_ids: parseIdArray(ov.product_ids),
+  }));
+  return {
+    id: r.id,
+    business_id: r.business_id,
+    location_id: readLocId || locs[0]?.id || null,
+    location_ids: locs.map((l) => l.id),
+    locations: locs,
+    location_overrides: overrides,
+    name: r.name,
+    assignment_type: r.assignment_type || 'Category',
+    category_ids: parseIdArray(r.category_ids),
+    product_ids: parseIdArray(r.product_ids),
+    description: r.description,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+/**
  * PUT /api/printer-groups/:id
  */
 async function updatePrinterGroup(req, res) {
@@ -340,15 +481,7 @@ async function updatePrinterGroup(req, res) {
       });
     }
     const { id } = req.params;
-
     const { name, assignment_type, category_ids, product_ids, description } = req.body;
-
-    if (!name || String(name).trim() === '') {
-      return res.status(400).json({
-        success: false,
-        message: 'Printer group name is required.',
-      });
-    }
 
     const access = await authorizePrinterGroup(id, businessId, req);
     if (!access.found) {
@@ -364,6 +497,142 @@ async function updatePrinterGroup(req, res) {
       });
     }
     const existingRow = access.row;
+    const oldLocIds = access.assignedLocIds || [];
+    const editScopeRaw = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitBodyLoc = req.body?.location_id !== undefined ? parseLocationIds([req.body.location_id])[0] || null : null;
+    const explicitQueryLoc = req.query?.location_id !== undefined ? parseLocationIds([req.query.location_id])[0] || null : null;
+    const targetLocId = explicitBodyLoc || explicitQueryLoc || resolveTargetLocationIdFromReq(req);
+    let newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    if (editScopeRaw === 'assign_locations' && newLocationAssignments.length === 0 && Array.isArray(req.body?.location_ids)) {
+      newLocationAssignments = parseLocationIds(req.body.location_ids)
+        .filter((lid) => !oldLocIds.includes(lid))
+        .map((lid) => ({ location_id: lid, mode: 'same' }));
+    }
+
+    const normalizePgAssignments = (rawList, fallbackRow) =>
+      rawList.map((item) => {
+        const mode = String(item?.mode || 'same').toLowerCase();
+        if (mode === 'custom' || mode === 'another') {
+          return {
+            location_id: item.location_id,
+            mode: 'custom',
+            values: buildPrinterGroupOverrideValues(item.values || {}, fallbackRow).values,
+          };
+        }
+        return { location_id: item.location_id, mode: 'same' };
+      });
+
+    // Mode A: Assign additional location(s)
+    if (editScopeRaw === 'assign_locations') {
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      let baseRow = existingRow;
+      if (sourceLocId) {
+        const [srcRows] = await db.execute(
+          `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
+                  COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
+                  COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+             FROM printer_groups pg
+             LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
+            WHERE pg.id = ?`,
+          [sourceLocId, id]
+        );
+        if (srcRows.length > 0) baseRow = { ...existingRow, ...srcRows[0] };
+      }
+      const baseOv = buildPrinterGroupOverrideValues(req.body || {}, baseRow);
+      const normAssignments = normalizePgAssignments(newLocationAssignments, baseRow);
+      if (normAssignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'Select at least one unassigned location to add.' });
+      }
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'printer_group_locations',
+        fkColumn: 'printer_group_id',
+        businessId,
+        entityId: id,
+        targetLocationId: null,
+        currentValues: baseOv.values,
+        newLocationAssignments: normAssignments,
+        allowedCols: PRINTER_GROUP_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+      return res.status(200).json({
+        success: true,
+        message: 'Printer group assigned to location(s) successfully.',
+        updated_location_ids: scopeRes.updatedLocationIds,
+        printer_group: await buildFormattedPrinterGroup(id, businessId, sourceLocId || scopeRes.updatedLocationIds[0] || null),
+      });
+    }
+
+    // Mode B: Single-location scoped edit
+    const isSingleLocationEdit =
+      editScopeRaw === 'location' ||
+      ((explicitBodyLoc !== null || explicitQueryLoc !== null) && editScopeRaw !== 'master' && editScopeRaw !== 'all');
+
+    if (isSingleLocationEdit) {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'location_id is required for location edit.' });
+      }
+      const locCheck = await validateLocationIdsForBusiness(businessId, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      const [prevRows] = await db.execute(
+        `SELECT COALESCE(pgl_ov.assignment_type, pg.assignment_type) AS assignment_type,
+                COALESCE(pgl_ov.category_ids, pg.category_ids) AS category_ids,
+                COALESCE(pgl_ov.product_ids, pg.product_ids) AS product_ids
+           FROM printer_groups pg
+           LEFT JOIN printer_group_locations pgl_ov ON pgl_ov.printer_group_id = pg.id AND pgl_ov.location_id = ?
+          WHERE pg.id = ?`,
+        [targetLocId, id]
+      );
+      const prevLocRow = { ...existingRow, ...(prevRows[0] || {}) };
+      const ov = buildPrinterGroupOverrideValues(req.body || {}, prevLocRow);
+
+      if (req.body?.update_master === true) {
+        if (!name || String(name).trim() === '') {
+          return res.status(400).json({ success: false, message: 'Printer group name is required.' });
+        }
+        await db.execute(
+          'UPDATE printer_groups SET name = ?, description = ? WHERE id = ? AND business_id = ?',
+          [String(name).trim(), description !== undefined ? (description ? String(description).trim() : null) : existingRow.description, id, businessId]
+        );
+      }
+
+      const normAssignments = normalizePgAssignments(newLocationAssignments, { ...prevLocRow, ...ov.values });
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'printer_group_locations',
+        fkColumn: 'printer_group_id',
+        businessId,
+        entityId: id,
+        targetLocationId: targetLocId,
+        currentValues: ov.values,
+        newLocationAssignments: normAssignments,
+        allowedCols: PRINTER_GROUP_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Printer group updated for selected location.',
+        printer_group: await buildFormattedPrinterGroup(id, businessId, targetLocId),
+      });
+    }
+
+    // Mode C: Master update
+    if (!name || String(name).trim() === '') {
+      return res.status(400).json({
+        success: false,
+        message: 'Printer group name is required.',
+      });
+    }
 
     let nextLocationIds = null;
     if (req.body.location_ids !== undefined || req.body.location_id !== undefined || req.body.locationId !== undefined) {
@@ -378,10 +647,7 @@ async function updatePrinterGroup(req, res) {
     }
 
     const trimmedName = String(name).trim();
-    const type = assignment_type === 'Product' ? 'Product' : 'Category';
-
-    const cleanCategoryIds = type === 'Category' ? parseIdArray(category_ids) : [];
-    const cleanProductIds = type === 'Product' ? parseIdArray(product_ids) : [];
+    const ov = buildPrinterGroupOverrideValues({ assignment_type, category_ids, product_ids }, existingRow);
 
     await db.execute(
       `UPDATE printer_groups
@@ -389,42 +655,37 @@ async function updatePrinterGroup(req, res) {
        WHERE id = ? AND business_id = ?`,
       [
         trimmedName,
-        type,
-        JSON.stringify(cleanCategoryIds),
-        JSON.stringify(cleanProductIds),
+        ov.type,
+        ov.values.category_ids,
+        ov.values.product_ids,
         description !== undefined ? (description ? String(description).trim() : null) : existingRow.description,
         id,
         businessId,
       ]
     );
 
+    const effectiveLocs = nextLocationIds || oldLocIds;
     if (nextLocationIds) {
       await syncEntityLocations(db, 'printer_group_locations', 'printer_group_id', businessId, id, nextLocationIds);
     }
-
-    const [[updatedRows], locMap] = await Promise.all([
-      db.execute(`SELECT * FROM printer_groups WHERE id = ? AND business_id = ?`, [id, businessId]),
-      hydrateLocationsMap('printer_group_locations', 'printer_group_id', [id], db),
-    ]);
-    const locs = locMap.get(Number(id)) || [];
+    const addedLocs = effectiveLocs.filter((lid) => !oldLocIds.includes(lid));
+    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocs.length === 1 ? effectiveLocs : addedLocs;
+    if (locsToWriteOv.length > 0) {
+      await upsertEntityLocationOverrides(
+        db,
+        'printer_group_locations',
+        'printer_group_id',
+        businessId,
+        id,
+        locsToWriteOv.map((lid) => ({ location_id: lid, values: ov.values })),
+        PRINTER_GROUP_OVERRIDE_COLS
+      );
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Printer group updated successfully.',
-      printer_group: {
-        id: updatedRows[0].id,
-        business_id: updatedRows[0].business_id,
-        location_id: locs[0]?.id || null,
-        location_ids: locs.map((l) => l.id),
-        locations: locs,
-        name: updatedRows[0].name,
-        assignment_type: updatedRows[0].assignment_type,
-        category_ids: cleanCategoryIds,
-        product_ids: cleanProductIds,
-        description: updatedRows[0].description,
-        created_at: updatedRows[0].created_at,
-        updated_at: updatedRows[0].updated_at,
-      },
+      printer_group: await buildFormattedPrinterGroup(id, businessId, null),
     });
   } catch (error) {
     console.error('updatePrinterGroup error:', error);

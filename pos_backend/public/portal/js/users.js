@@ -217,9 +217,24 @@
       });
   }
 
-  function groupMatchesSelectedUserLocations(group) {
-    if (!locationPicker) return true;
-    var locIds = locationPicker.getSelectedIds();
+  var editingUserLoc = null;
+  var userMasterToggle = document.getElementById('user_update_master');
+  var userMasterWrap = document.getElementById('user-update-master-wrap');
+
+  function syncUserMasterLock() {
+    var locked = Boolean(editingUserLoc && !(userMasterToggle && userMasterToggle.checked));
+    document.getElementById('username').disabled = locked;
+    document.getElementById('email').disabled = locked;
+    passwordInput.disabled = locked;
+  }
+  if (userMasterToggle) {
+    userMasterToggle.addEventListener('change', syncUserMasterLock);
+  }
+
+  function groupMatchesSelectedUserLocations(group, explicitLocIds) {
+    var locIds = Array.isArray(explicitLocIds)
+      ? explicitLocIds
+      : (editingUserLoc ? [editingUserLoc.id] : (locationPicker ? locationPicker.getSelectedIds() : null));
     if (!locIds || locIds.length === 0) return true;
     var locSet = new Set(locIds.map(Number));
     if (Array.isArray(group.location_ids) && group.location_ids.length > 0) {
@@ -323,6 +338,7 @@
 
   function openCreate() {
     editingId = null;
+    editingUserLoc = null;
     clearModalAlert();
     document.getElementById('modal-title').textContent = 'Add User';
     document.getElementById('username').value = '';
@@ -332,6 +348,11 @@
     passwordHint.textContent =
       'Minimum 8 characters, with at least one letter and one number.';
     document.getElementById('status').value = 'Active';
+    Portal.renderEditingLocationBanner('user-edit-loc-banner', null);
+    if (userMasterWrap) userMasterWrap.style.display = 'none';
+    syncUserMasterLock();
+    var uHost = document.getElementById('user-location-picker');
+    if (uHost) uHost.style.display = '';
     var defLoc = Portal.Location.resolveForWrite();
     mountLocationPicker(defLoc ? [defLoc] : undefined);
     commissionModeSelect.value = 'business';
@@ -343,35 +364,175 @@
     document.getElementById('username').focus();
   }
 
-  function openEdit(user) {
+  function openUserFormForLocation(user, loc) {
     editingId = user.id;
+    editingUserLoc = loc || null;
+    var eff = (user && loc) ? Portal.getEffectiveValuesForLocation(user, loc.id) : user;
+
     clearModalAlert();
-    document.getElementById('modal-title').textContent = 'Edit User';
+    document.getElementById('modal-title').textContent = 'Edit User' + (loc ? (' — ' + loc.name) : '');
     document.getElementById('username').value = user.username;
     document.getElementById('email').value = user.email;
     passwordInput.value = '';
     passwordInput.placeholder = 'Leave blank to keep current password';
     passwordHint.textContent =
       'Leave blank to keep the current password, or type a new one to reset it.';
-    document.getElementById('status').value = user.status;
-    var locIds = Array.isArray(user.location_ids) && user.location_ids.length > 0
-      ? user.location_ids
-      : (user.location_id ? [user.location_id] : undefined);
-    mountLocationPicker(locIds);
-    commissionModeSelect.value = user.commission_mode || (user.sales_commission_percentage != null ? 'user' : 'business');
+    document.getElementById('status').value = eff.status || 'Active';
+
+    Portal.renderEditingLocationBanner('user-edit-loc-banner', editingUserLoc);
+    if (userMasterWrap) userMasterWrap.style.display = '';
+    if (userMasterToggle) userMasterToggle.checked = false;
+    syncUserMasterLock();
+
+    var uHost = document.getElementById('user-location-picker');
+    locationPicker = null;
+    if (uHost) { uHost.innerHTML = ''; uHost.style.display = 'none'; }
+
+    commissionModeSelect.value = eff.commission_mode || (eff.sales_commission_percentage != null ? 'user' : 'business');
     document.getElementById('sales_commission_percentage').value =
-      user.sales_commission_percentage != null ? String(user.sales_commission_percentage) : '';
-    selectedGroupIds = new Set(Array.isArray(user.commission_group_ids) ? user.commission_group_ids : []);
+      eff.sales_commission_percentage != null ? String(eff.sales_commission_percentage) : '';
+    var gIds = Array.isArray(eff.commission_group_ids) ? eff.commission_group_ids : [];
+    selectedGroupIds = new Set(gIds);
     groupsSearchInput.value = '';
     syncCommissionUI();
     Portal.openModal('user-modal');
-    document.getElementById('username').focus();
+  }
+
+  function buildUserLocationCardHtml(locObj, baseValues) {
+    var lid = locObj.id;
+    var mode = baseValues.commission_mode || 'business';
+    var allowsUser = mode === 'user' || mode === 'both';
+    var selGroupSet = new Set((baseValues.commission_group_ids || []).map(Number));
+    var matchingGroups = availableGroups.filter(function (g) {
+      return groupMatchesSelectedUserLocations(g, [lid]);
+    });
+    var groupsHtml = matchingGroups.map(function (g) {
+      var chk = selGroupSet.has(Number(g.id)) ? ' checked' : '';
+      return '<label><input type="checkbox" class="user-card-gid" value="' + g.id + '"' + chk + ' /><span>' + escapeHtml(g.name) + '</span></label>';
+    }).join('') || '<span class="hint">No commission groups assigned to this location</span>';
+
+    return (
+      '<div class="field">' +
+        '<label>Status at ' + escapeHtml(locObj.name) + '</label>' +
+        '<select data-user-field="status">' +
+          '<option value="Active"' + (baseValues.status !== 'Inactive' ? ' selected' : '') + '>Active</option>' +
+          '<option value="Inactive"' + (baseValues.status === 'Inactive' ? ' selected' : '') + '>Inactive</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="field">' +
+        '<label>Commission Type</label>' +
+        '<select data-user-field="commission_mode">' +
+          '<option value="business"' + (mode === 'business' ? ' selected' : '') + '>Business Commission</option>' +
+          '<option value="user"' + (mode === 'user' ? ' selected' : '') + '>User Commission</option>' +
+          '<option value="both"' + (mode === 'both' ? ' selected' : '') + '>Both</option>' +
+          '<option value="none"' + (mode === 'none' ? ' selected' : '') + '>None</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="field user-card-comm-wrap" style="' + (allowsUser ? '' : 'display:none;') + '">' +
+        '<label>Sales Commission (%)</label>' +
+        '<input type="number" data-user-field="sales_commission_percentage" min="0" max="100" step="0.01" placeholder="Optional" value="' +
+          escapeHtml(baseValues.sales_commission_percentage != null ? baseValues.sales_commission_percentage : '') + '" />' +
+      '</div>' +
+      '<div class="field full-span user-card-groups-wrap" style="' + (allowsUser ? '' : 'display:none;') + '">' +
+        '<label>Commission Groups</label>' +
+        '<div class="loc-sel-checkgrid">' + groupsHtml + '</div>' +
+      '</div>'
+    );
+  }
+
+  function openEdit(user) {
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit User — ' + (user.username || ''),
+      record: user,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          status: eff.status === 'Inactive' ? 'Inactive' : 'Active',
+          commission_mode: eff.commission_mode || (eff.sales_commission_percentage != null ? 'user' : 'business'),
+          sales_commission_percentage: eff.sales_commission_percentage != null ? eff.sales_commission_percentage : '',
+          commission_group_ids: Array.isArray(eff.commission_group_ids) ? eff.commission_group_ids : [],
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || user;
+        var st = eff.status || 'Active';
+        var mode = eff.commission_mode || 'business';
+        var pct = eff.sales_commission_percentage != null ? (' • ' + eff.sales_commission_percentage + '%') : '';
+        return st + ' • Mode: ' + mode + pct;
+      },
+      renderLocationFields: buildUserLocationCardHtml,
+      afterRenderCards: function (cardEl) {
+        var modeSel = cardEl.querySelector('[data-user-field="commission_mode"]');
+        var commWrap = cardEl.querySelector('.user-card-comm-wrap');
+        var grpWrap = cardEl.querySelector('.user-card-groups-wrap');
+        if (modeSel) {
+          modeSel.addEventListener('change', function () {
+            var allows = modeSel.value === 'user' || modeSel.value === 'both';
+            if (commWrap) commWrap.style.display = allows ? '' : 'none';
+            if (grpWrap) grpWrap.style.display = allows ? '' : 'none';
+          });
+        }
+      },
+      readLocationFields: function (cardEl) {
+        var statusEl = cardEl.querySelector('[data-user-field="status"]');
+        var modeEl = cardEl.querySelector('[data-user-field="commission_mode"]');
+        var pctEl = cardEl.querySelector('[data-user-field="sales_commission_percentage"]');
+        var mode = modeEl ? modeEl.value : 'business';
+        var allows = mode === 'user' || mode === 'both';
+        var pctRaw = pctEl ? String(pctEl.value || '').trim() : '';
+        var pctVal = allows && pctRaw !== '' ? Math.round(Number(pctRaw) * 100) / 100 : null;
+        var gids = [];
+        if (allows) {
+          var gcbs = cardEl.querySelectorAll('.user-card-gid:checked');
+          for (var i = 0; i < gcbs.length; i++) gids.push(parseInt(gcbs[i].value, 10));
+        }
+        return {
+          status: statusEl && statusEl.value === 'Inactive' ? 'Inactive' : 'Active',
+          commission_mode: mode,
+          sales_commission_percentage: pctVal,
+          commission_group_ids: gids,
+        };
+      },
+      validateCustomValues: function (vals, loc) {
+        if (vals.sales_commission_percentage !== null && vals.sales_commission_percentage !== undefined) {
+          var p = Number(vals.sales_commission_percentage);
+          if (!isFinite(p) || p < 0 || p > 100) {
+            return loc.name + ': Sales commission percentage must be between 0 and 100.';
+          }
+        }
+        return null;
+      },
+      onSelectLocation: function (loc) {
+        openUserFormForLocation(user, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        var norm = assignments.map(function (a) {
+          if (a.mode === 'custom' && a.values) {
+            var v = Object.assign({}, a.values);
+            if (Array.isArray(v.commission_group_ids)) {
+              v.commission_group_ids_json = JSON.stringify(v.commission_group_ids);
+            }
+            return { location_id: a.location_id, mode: 'custom', values: v };
+          }
+          return a;
+        });
+        return Api.put('/api/users/' + user.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: norm,
+        }).then(function () {
+          toast('User assigned to selected location(s).');
+          return load();
+        });
+      },
+    });
   }
 
   function submitForm(event) {
     event.preventDefault();
     clearModalAlert();
 
+    var isMasterAllowed = !editingUserLoc || (userMasterToggle && userMasterToggle.checked);
     var password = passwordInput.value;
     var mode = commissionModeSelect.value || 'business';
     var allowsUserRules = mode === 'user' || mode === 'both';
@@ -385,45 +546,66 @@
       parsedCommission = Math.round(numComm * 100) / 100;
     }
 
-    var locErr = locationPicker ? locationPicker.validate() : null;
+    var locErr = (!editingUserLoc && locationPicker) ? locationPicker.validate() : null;
     if (locErr) return showModalError(locErr);
 
-    var selectedLocationIds = locationPicker
-      ? locationPicker.getSelectedIds()
-      : [];
-    if (selectedLocationIds.length === 0) {
-      var fallbackLoc = Portal.Location.resolveForWrite();
-      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
-    }
-
-    var body = {
-      username: document.getElementById('username').value.trim(),
-      email: document.getElementById('email').value.trim(),
-      status: document.getElementById('status').value,
-      location_ids: selectedLocationIds,
-      location_id: selectedLocationIds[0],
-      commission_mode: mode,
-      sales_commission_percentage: allowsUserRules ? parsedCommission : null,
-      commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
-    };
-
-    if (!body.username) return showModalError('Username is required.');
-    if (!body.email) return showModalError('Email address is required.');
-
-    if (editingId) {
-      // Blank means "leave the password alone", so it is only sent when filled.
-      if (password) body.password = password;
+    var body;
+    var reqOpts;
+    if (editingId && editingUserLoc) {
+      body = {
+        edit_scope: 'location',
+        location_id: editingUserLoc.id,
+        status: document.getElementById('status').value,
+        commission_mode: mode,
+        sales_commission_percentage: allowsUserRules ? parsedCommission : null,
+        commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
+      };
+      if (isMasterAllowed) {
+        body.update_master = true;
+        body.username = document.getElementById('username').value.trim();
+        body.email = document.getElementById('email').value.trim();
+        if (!body.username) return showModalError('Username is required.');
+        if (!body.email) return showModalError('Email address is required.');
+        if (password) body.password = password;
+      }
+      reqOpts = { locationId: editingUserLoc.id };
     } else {
-      if (!password) return showModalError('Password is required for a new user.');
-      body.password = password;
+      var selectedLocationIds = locationPicker
+        ? locationPicker.getSelectedIds()
+        : [];
+      if (selectedLocationIds.length === 0) {
+        var fallbackLoc = Portal.Location.resolveForWrite();
+        if (fallbackLoc) selectedLocationIds = [fallbackLoc];
+      }
+
+      body = {
+        username: document.getElementById('username').value.trim(),
+        email: document.getElementById('email').value.trim(),
+        status: document.getElementById('status').value,
+        location_ids: selectedLocationIds,
+        location_id: selectedLocationIds[0],
+        commission_mode: mode,
+        sales_commission_percentage: allowsUserRules ? parsedCommission : null,
+        commission_group_ids: allowsUserRules ? Array.from(selectedGroupIds) : [],
+      };
+
+      if (!body.username) return showModalError('Username is required.');
+      if (!body.email) return showModalError('Email address is required.');
+
+      if (editingId) {
+        if (password) body.password = password;
+      } else {
+        if (!password) return showModalError('Password is required for a new user.');
+        body.password = password;
+      }
+      reqOpts = selectedLocationIds.length > 1
+        ? { locationId: 'all' }
+        : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     }
 
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
 
-    var reqOpts = selectedLocationIds.length > 1
-      ? { locationId: 'all' }
-      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var call = editingId
       ? Api.put('/api/users/' + editingId, body, reqOpts)
       : Api.post('/api/users', body, reqOpts);

@@ -120,18 +120,22 @@ async function loadPrinterGroupMap(businessId) {
     [businessId]
   );
   const locIdsByGroup = new Map();
+  const overridesByGroup = new Map();
   if (rows.length > 0) {
     const ph = rows.map(() => '?').join(',');
     const [pglRows] = await db.execute(
-      `SELECT printer_group_id, location_id
+      `SELECT printer_group_id, location_id, assignment_type, category_ids, product_ids
          FROM printer_group_locations
         WHERE business_id = ? AND printer_group_id IN (${ph})`,
       [businessId, ...rows.map((r) => r.id)]
     );
     for (const m of pglRows) {
       const gid = Number(m.printer_group_id);
+      const lid = Number(m.location_id);
       if (!locIdsByGroup.has(gid)) locIdsByGroup.set(gid, []);
-      locIdsByGroup.get(gid).push(Number(m.location_id));
+      locIdsByGroup.get(gid).push(lid);
+      if (!overridesByGroup.has(gid)) overridesByGroup.set(gid, new Map());
+      overridesByGroup.get(gid).set(lid, m);
     }
   }
   for (const r of rows) {
@@ -141,6 +145,7 @@ async function loadPrinterGroupMap(businessId) {
       id: r.id,
       business_id: String(r.business_id || businessId),
       location_ids: mappedLocs,
+      overrides_by_location: overridesByGroup.get(Number(r.id)) || new Map(),
       name: r.name,
       assignment_type: type,
       category_ids: type === 'Category' ? parseIdArray(r.category_ids) : [],
@@ -193,9 +198,37 @@ function formatPrinter(row, groupMap = null) {
     groupIds = parseIdArray([row.printer_group_id]);
   }
 
+  const printerLocId = row.location_id != null ? Number(row.location_id) : null;
   let resolvedGroups = [];
   if (groupMap instanceof Map) {
-    resolvedGroups = groupIds.map((gid) => groupMap.get(gid)).filter(Boolean);
+    resolvedGroups = groupIds
+      .map((gid) => {
+        const g = groupMap.get(gid);
+        if (!g) return null;
+        const ov = printerLocId && g.overrides_by_location instanceof Map
+          ? g.overrides_by_location.get(printerLocId)
+          : null;
+        const effType = (ov && ov.assignment_type ? ov.assignment_type : g.assignment_type) === 'Product'
+          ? 'Product'
+          : 'Category';
+        const effCategoryIds = effType === 'Category'
+          ? (ov && ov.category_ids !== null && ov.category_ids !== undefined ? parseIdArray(ov.category_ids) : g.category_ids)
+          : [];
+        const effProductIds = effType === 'Product'
+          ? (ov && ov.product_ids !== null && ov.product_ids !== undefined ? parseIdArray(ov.product_ids) : g.product_ids)
+          : [];
+        return {
+          id: g.id,
+          business_id: g.business_id,
+          location_ids: g.location_ids,
+          name: g.name,
+          assignment_type: effType,
+          category_ids: effCategoryIds,
+          product_ids: effProductIds,
+          description: g.description,
+        };
+      })
+      .filter(Boolean);
     groupIds = resolvedGroups.map((g) => g.id);
   }
   const primaryGroup = resolvedGroups[0] || null;

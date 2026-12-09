@@ -205,22 +205,96 @@ async function isCommissionEnabledInDb(runner, businessId, locationId = null) {
   }
 }
 
-async function loadUserAssignedGroupIds(runner, businessId, userId) {
+async function loadUserAssignedGroupIds(runner, businessId, userId, locationId = null) {
   const ids = new Set();
-  if (userId == null || !(await tableExists(runner, 'user_commission_groups'))) {
+  if (userId == null) return ids;
+
+  const locNum = Number(locationId);
+  const hasLoc = locationId !== null && locationId !== undefined && Number.isFinite(locNum) && locNum > 0;
+  if (hasLoc && (await tableExists(runner, 'user_locations'))) {
+    try {
+      const [ulRows] = await runner.execute(
+        `SELECT commission_group_ids_json
+           FROM user_locations
+          WHERE user_id = ? AND location_id = ?
+          LIMIT 1`,
+        [userId, locNum]
+      );
+      if (ulRows.length > 0 && ulRows[0].commission_group_ids_json !== null && ulRows[0].commission_group_ids_json !== undefined) {
+        let parsed = [];
+        try {
+          parsed = typeof ulRows[0].commission_group_ids_json === 'string'
+            ? JSON.parse(ulRows[0].commission_group_ids_json)
+            : ulRows[0].commission_group_ids_json;
+        } catch (_) {
+          parsed = [];
+        }
+        const rawIds = Array.isArray(parsed)
+          ? parsed.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0)
+          : [];
+        if (rawIds.length === 0 || !(await tableExists(runner, 'commission_groups'))) {
+          return ids;
+        }
+        const ph = rawIds.map(() => '?').join(', ');
+        const hasCgl = await tableExists(runner, 'commission_group_locations');
+        const [activeRows] = hasCgl
+          ? await runner.execute(
+            `SELECT cg.id
+               FROM commission_groups cg
+               LEFT JOIN commission_group_locations cgl
+                 ON cgl.commission_group_id = cg.id AND cgl.location_id = ?
+              WHERE cg.business_id = ?
+                AND cg.id IN (${ph})
+                AND COALESCE(cgl.status, cg.status) = 'Active'
+                AND cg.is_deleted = 0`,
+            [locNum, businessId, ...rawIds]
+          )
+          : await runner.execute(
+            `SELECT cg.id
+               FROM commission_groups cg
+              WHERE cg.business_id = ?
+                AND cg.id IN (${ph})
+                AND cg.status = 'Active'
+                AND cg.is_deleted = 0`,
+            [businessId, ...rawIds]
+          );
+        for (const r of activeRows) ids.add(Number(r.id));
+        return ids;
+      }
+    } catch (_) {
+      // Fallback to user_commission_groups if location override column unavailable
+    }
+  }
+
+  if (!(await tableExists(runner, 'user_commission_groups'))) {
     return ids;
   }
-  const [rows] = await runner.execute(
-    `SELECT ucg.commission_group_id
-       FROM user_commission_groups ucg
-       INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
-      WHERE ucg.business_id = ?
-        AND ucg.user_id = ?
-        AND cg.business_id = ?
-        AND cg.status = 'Active'
-        AND cg.is_deleted = 0`,
-    [businessId, userId, businessId]
-  );
+  const hasCgl = hasLoc && (await tableExists(runner, 'commission_group_locations'));
+  const [rows] = hasCgl
+    ? await runner.execute(
+      `SELECT ucg.commission_group_id
+         FROM user_commission_groups ucg
+         INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+         LEFT JOIN commission_group_locations cgl
+           ON cgl.commission_group_id = cg.id AND cgl.location_id = ?
+        WHERE ucg.business_id = ?
+          AND ucg.user_id = ?
+          AND cg.business_id = ?
+          AND COALESCE(cgl.status, cg.status) = 'Active'
+          AND cg.is_deleted = 0`,
+      [locNum, businessId, userId, businessId]
+    )
+    : await runner.execute(
+      `SELECT ucg.commission_group_id
+         FROM user_commission_groups ucg
+         INNER JOIN commission_groups cg ON cg.id = ucg.commission_group_id
+        WHERE ucg.business_id = ?
+          AND ucg.user_id = ?
+          AND cg.business_id = ?
+          AND cg.status = 'Active'
+          AND cg.is_deleted = 0`,
+      [businessId, userId, businessId]
+    );
   for (const r of rows) {
     const gid = Number(r.commission_group_id);
     if (Number.isFinite(gid) && gid > 0) ids.add(gid);
@@ -293,33 +367,36 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
       groupFilterParams = idList;
     }
 
-    let locFilterSql = '';
-    const locFilterParams = [];
-    if (hasLoc && (await tableExists(runner, 'commission_group_locations'))) {
-      locFilterSql = ` AND EXISTS (SELECT 1 FROM commission_group_locations cgl WHERE cgl.commission_group_id = cg.id AND cgl.location_id = ?)`;
-      locFilterParams.push(locNum);
-    }
+    const hasCgl = hasLoc && (await tableExists(runner, 'commission_group_locations'));
+    const cglJoinSql = hasCgl
+      ? ' INNER JOIN commission_group_locations cgl ON cgl.commission_group_id = cg.id AND cgl.location_id = ?'
+      : '';
+    const cglJoinParams = hasCgl ? [locNum] : [];
+    const statusCond = hasCgl ? "COALESCE(cgl.status, cg.status) = 'Active'" : "cg.status = 'Active'";
+    const commTypeExpr = hasCgl ? 'COALESCE(cgl.commission_type, cg.commission_type)' : 'cg.commission_type';
+    const minUnitsExpr = hasCgl ? 'COALESCE(cgl.minimum_units, cg.minimum_units)' : 'cg.minimum_units';
+    const minAmtExpr = hasCgl ? 'COALESCE(cgl.minimum_order_amount, cg.minimum_order_amount)' : 'cg.minimum_order_amount';
+    const commValExpr = hasCgl ? 'COALESCE(cgl.commission_value, cg.commission_value)' : 'cg.commission_value';
 
     if (await tableExists(runner, 'commission_group_products')) {
       const [prodRows] = await runner.execute(
         `SELECT cgp.product_id,
                 cg.id AS group_id,
                 cg.name AS group_name,
-                cg.commission_type,
-                cg.minimum_units,
-                cg.minimum_order_amount,
-                cg.commission_value
+                ${commTypeExpr} AS commission_type,
+                ${minUnitsExpr} AS minimum_units,
+                ${minAmtExpr} AS minimum_order_amount,
+                ${commValExpr} AS commission_value
            FROM commission_group_products cgp
-           INNER JOIN commission_groups cg ON cg.id = cgp.commission_group_id
+           INNER JOIN commission_groups cg ON cg.id = cgp.commission_group_id${cglJoinSql}
           WHERE cgp.business_id = ?
             AND cg.business_id = ?
             AND cg.target_type = 'Product'
-            AND cg.status = 'Active'
+            AND ${statusCond}
             AND cg.is_deleted = 0
             ${groupFilterSql}
-            ${locFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId, ...groupFilterParams, ...locFilterParams]
+        [...cglJoinParams, businessId, businessId, ...groupFilterParams]
       );
       for (const r of prodRows) {
         const pid = Number(r.product_id);
@@ -342,21 +419,20 @@ async function loadActiveRulesForBusiness(runner, businessId, allowedGroupIds = 
         `SELECT cgc.category_id,
                 cg.id AS group_id,
                 cg.name AS group_name,
-                cg.commission_type,
-                cg.minimum_units,
-                cg.minimum_order_amount,
-                cg.commission_value
+                ${commTypeExpr} AS commission_type,
+                ${minUnitsExpr} AS minimum_units,
+                ${minAmtExpr} AS minimum_order_amount,
+                ${commValExpr} AS commission_value
            FROM commission_group_categories cgc
-           INNER JOIN commission_groups cg ON cg.id = cgc.commission_group_id
+           INNER JOIN commission_groups cg ON cg.id = cgc.commission_group_id${cglJoinSql}
           WHERE cgc.business_id = ?
             AND cg.business_id = ?
             AND cg.target_type = 'Category'
-            AND cg.status = 'Active'
+            AND ${statusCond}
             AND cg.is_deleted = 0
             ${groupFilterSql}
-            ${locFilterSql}
           ORDER BY cg.id ASC`,
-        [businessId, businessId, ...groupFilterParams, ...locFilterParams]
+        [...cglJoinParams, businessId, businessId, ...groupFilterParams]
       );
       for (const r of catRows) {
         const cid = Number(r.category_id);
@@ -454,12 +530,23 @@ async function calculateAndPersistOrderCommission(
   let commissionMode = 'none';
 
   if (resolvedUserId != null && Number.isFinite(resolvedUserId)) {
-    const [uRows] = await conn.execute(
-      `SELECT id, username, sales_commission_percentage, commission_mode
-         FROM users
-        WHERE id = ? AND business_id = ? LIMIT 1`,
-      [resolvedUserId, cleanBiz]
-    );
+    const hasUl = resolvedLocationId != null && Number.isFinite(Number(resolvedLocationId)) && (await tableExists(conn, 'user_locations'));
+    const [uRows] = hasUl
+      ? await conn.execute(
+        `SELECT u.id, u.username,
+                COALESCE(ul.sales_commission_percentage, u.sales_commission_percentage) AS sales_commission_percentage,
+                COALESCE(ul.commission_mode, u.commission_mode) AS commission_mode
+           FROM users u
+           LEFT JOIN user_locations ul ON ul.user_id = u.id AND ul.location_id = ?
+          WHERE u.id = ? AND u.business_id = ? LIMIT 1`,
+        [Number(resolvedLocationId), resolvedUserId, cleanBiz]
+      )
+      : await conn.execute(
+        `SELECT id, username, sales_commission_percentage, commission_mode
+           FROM users
+          WHERE id = ? AND business_id = ? LIMIT 1`,
+        [resolvedUserId, cleanBiz]
+      );
     if (uRows.length > 0) {
       resolvedUsername = uRows[0].username || resolvedUsername;
       if (uRows[0].sales_commission_percentage !== null && uRows[0].sales_commission_percentage !== undefined) {
@@ -527,7 +614,7 @@ async function calculateAndPersistOrderCommission(
       [cleanBiz, cleanBiz, numericOrderId]
     );
 
-    const allowedGroupIds = await loadUserAssignedGroupIds(conn, cleanBiz, resolvedUserId);
+    const allowedGroupIds = await loadUserAssignedGroupIds(conn, cleanBiz, resolvedUserId, resolvedLocationId);
     const { productGroupMap, categoryGroupMap } = await loadActiveRulesForBusiness(
       conn,
       cleanBiz,

@@ -1,6 +1,8 @@
 const db = require('../config/db');
 const {
   VALID_STATUSES,
+  COUPON_OVERRIDE_COLS,
+  buildEffectiveCouponSelectSql,
   round2,
   normalizeCouponCode,
   normalizeCouponType,
@@ -18,8 +20,16 @@ const { getBusinessTaxConfig } = require('../utils/taxHelper');
 const {
   buildJunctionLocationFilterSql,
   resolveWriteLocationIds,
+  validateLocationIdsForBusiness,
   hydrateLocationsMap,
+  hydrateLocationOverridesMap,
   syncEntityLocations,
+  upsertEntityLocationOverrides,
+  applyLocationScopedEdit,
+  parseNewLocationAssignments,
+  resolveTargetLocationIdFromReq,
+  getEntityLocationIds,
+  parseLocationIds,
 } = require('../utils/locationValidator');
 
 async function authorizeCouponAccess(couponId, req) {
@@ -196,6 +206,69 @@ function validateAndNormalizePayload(body = {}) {
 }
 
 /**
+ * Validates and normalizes coupon override columns against an existing base row.
+ */
+function buildCouponLocationOverrideValues(input = {}, baseRow = {}) {
+  const merged = {
+    coupon_name: input.coupon_name ?? baseRow.coupon_name,
+    coupon_code: input.coupon_code ?? baseRow.coupon_code,
+    coupon_type: input.coupon_type ?? baseRow.coupon_type,
+    discount_type: input.discount_type ?? baseRow.discount_type,
+    discount_value: input.discount_value ?? baseRow.discount_value,
+    min_purchase_amount:
+      input.min_purchase_amount !== undefined ? input.min_purchase_amount : baseRow.min_purchase_amount,
+    min_quantity: input.min_quantity !== undefined ? input.min_quantity : baseRow.min_quantity,
+    total_quantity:
+      input.total_quantity !== undefined
+        ? input.total_quantity
+        : (input.coupon_quantity !== undefined ? input.coupon_quantity : baseRow.total_quantity),
+    start_date: input.start_date !== undefined ? input.start_date : toYmd(baseRow.start_date),
+    end_date: input.end_date !== undefined ? input.end_date : toYmd(baseRow.end_date),
+    start_time: input.start_time !== undefined ? input.start_time : baseRow.start_time,
+    end_time: input.end_time !== undefined ? input.end_time : baseRow.end_time,
+    status: input.status !== undefined ? input.status : baseRow.status,
+  };
+  const v = validateAndNormalizePayload(merged);
+  if (!v.ok) return v;
+  return {
+    ok: true,
+    values: {
+      discount_type: v.data.discount_type,
+      discount_value: v.data.discount_value,
+      min_purchase_amount: v.data.min_purchase_amount,
+      min_quantity: v.data.min_quantity,
+      total_quantity: v.data.total_quantity,
+      start_date: v.data.start_date,
+      end_date: v.data.end_date,
+      start_time: v.data.start_time,
+      end_time: v.data.end_time,
+      status: v.data.status,
+    },
+  };
+}
+
+/**
+ * Fetches and formats a single coupon (with optional location override hydration).
+ */
+async function fetchFormattedCouponById(couponId, readLocId = null) {
+  const singleLoc = Boolean(readLocId);
+  const sql = singleLoc
+    ? `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+         FROM coupons c
+         LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
+        WHERE c.id = ?`
+    : 'SELECT * FROM coupons c WHERE c.id = ?';
+  const params = singleLoc ? [readLocId, couponId] : [couponId];
+  const [rows] = await db.execute(sql, params);
+  if (rows.length === 0) return null;
+  const [locMap, ovMap] = await Promise.all([
+    hydrateLocationsMap('coupon_locations', 'coupon_id', [couponId], db),
+    hydrateLocationOverridesMap('coupon_locations', 'coupon_id', [couponId], COUPON_OVERRIDE_COLS, db),
+  ]);
+  return formatCouponRow(rows[0], locMap.get(Number(couponId)) || [], ovMap.get(Number(couponId)) || [], readLocId);
+}
+
+/**
  * GET /api/coupons
  * Admin endpoint: lists all coupons for this business with optional filters.
  */
@@ -206,13 +279,15 @@ async function getCoupons(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const { status, coupon_type, search } = req.query;
+    const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    const singleLoc = Boolean(readLocId);
 
     const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
     const conditions = ['c.business_id = ?', locFilter.clause];
-    const params = [businessId, ...locFilter.params];
+    const params = singleLoc ? [readLocId, businessId, ...locFilter.params] : [businessId, ...locFilter.params];
 
     if (status && VALID_STATUSES.includes(status)) {
-      conditions.push('c.status = ?');
+      conditions.push(singleLoc ? 'COALESCE(cpl_ov.status, c.status) = ?' : 'c.status = ?');
       params.push(status);
     }
 
@@ -230,17 +305,27 @@ async function getCoupons(req, res) {
       params.push(q, q);
     }
 
+    const joinSql = singleLoc
+      ? ' LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?'
+      : '';
     const [rows] = await db.execute(
-      `SELECT c.* FROM coupons c
+      `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc })}
+         FROM coupons c${joinSql}
         WHERE ${conditions.join(' AND ')}
         ORDER BY c.id DESC`,
       params
     );
-    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', rows.map((r) => r.id), db);
+    const ids = rows.map((r) => r.id);
+    const [locMap, ovMap] = await Promise.all([
+      hydrateLocationsMap('coupon_locations', 'coupon_id', ids, db),
+      hydrateLocationOverridesMap('coupon_locations', 'coupon_id', ids, COUPON_OVERRIDE_COLS, db),
+    ]);
 
     return res.status(200).json({
       success: true,
-      coupons: rows.map((r) => formatCouponRow(r, locMap.get(Number(r.id)) || [])),
+      coupons: rows.map((r) =>
+        formatCouponRow(r, locMap.get(Number(r.id)) || [], ovMap.get(Number(r.id)) || [], readLocId)
+      ),
     });
   } catch (error) {
     console.error('getCoupons error:', error);
@@ -314,15 +399,35 @@ async function createCoupon(req, res) {
         d.status,
       ]
     );
-    await syncEntityLocations(db, 'coupon_locations', 'coupon_id', businessId, insertRes.insertId, writeLocationIds);
+    const initOvValues = {
+      discount_type: d.discount_type,
+      discount_value: d.discount_value,
+      min_purchase_amount: d.min_purchase_amount,
+      min_quantity: d.min_quantity,
+      total_quantity: d.total_quantity,
+      redeemed_quantity: 0,
+      start_date: d.start_date,
+      end_date: d.end_date,
+      start_time: d.start_time,
+      end_time: d.end_time,
+      status: d.status,
+    };
+    await upsertEntityLocationOverrides(
+      db,
+      'coupon_locations',
+      'coupon_id',
+      businessId,
+      insertRes.insertId,
+      writeLocationIds.map((lid) => ({ location_id: lid, values: initOvValues })),
+      COUPON_OVERRIDE_COLS
+    );
 
-    const [rows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [insertRes.insertId]);
-    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [insertRes.insertId], db);
+    const createdCoupon = await fetchFormattedCouponById(insertRes.insertId, writeLocationIds[0] || null);
 
     return res.status(201).json({
       success: true,
       message: 'Coupon created successfully.',
-      coupon: formatCouponRow(rows[0], locMap.get(Number(insertRes.insertId)) || []),
+      coupon: createdCoupon,
     });
   } catch (error) {
     if (error && error.code === 'ER_DUP_ENTRY') {
@@ -365,7 +470,163 @@ async function updateCoupon(req, res) {
       return res.status(403).json({ success: false, message: 'Coupon belongs to another business location.' });
     }
     const existing = existingRows[0];
+    const oldLocIds = await getEntityLocationIds(db, 'coupon_locations', 'coupon_id', couponId);
+    const editScopeRaw = String(req.body?.edit_scope || '').trim().toLowerCase();
+    const explicitBodyLoc = req.body?.location_id !== undefined ? parseLocationIds([req.body.location_id])[0] || null : null;
+    const explicitQueryLoc = req.query?.location_id !== undefined ? parseLocationIds([req.query.location_id])[0] || null : null;
+    const targetLocId = explicitBodyLoc || explicitQueryLoc || resolveTargetLocationIdFromReq(req);
+    let newLocationAssignments = parseNewLocationAssignments(req.body?.new_location_assignments);
+    if (editScopeRaw === 'assign_locations' && newLocationAssignments.length === 0 && Array.isArray(req.body?.location_ids)) {
+      newLocationAssignments = parseLocationIds(req.body.location_ids)
+        .filter((lid) => !oldLocIds.includes(lid))
+        .map((lid) => ({ location_id: lid, mode: 'same' }));
+    }
 
+    const normalizeCouponAssignments = (rawList, fallbackRow) => {
+      const list = [];
+      for (const item of rawList) {
+        const mode = String(item?.mode || 'same').toLowerCase();
+        if (mode === 'custom' || mode === 'another') {
+          const ovRes = buildCouponLocationOverrideValues(item.values || {}, fallbackRow);
+          if (!ovRes.ok) return { ok: false, message: `Location ${item.location_id}: ${ovRes.message}` };
+          list.push({
+            location_id: item.location_id,
+            mode: 'custom',
+            values: { ...ovRes.values, redeemed_quantity: 0 },
+          });
+        } else {
+          list.push({ location_id: item.location_id, mode: 'same' });
+        }
+      }
+      return { ok: true, assignments: list };
+    };
+
+    // Mode A: Assign additional location(s) from the Edit popup
+    if (editScopeRaw === 'assign_locations') {
+      const sourceLocId = parseLocationIds([req.body?.source_location_id ?? req.query?.source_location_id])[0] || null;
+      let baseRow = existing;
+      if (sourceLocId) {
+        const [srcRows] = await db.execute(
+          `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+             FROM coupons c
+             LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
+            WHERE c.id = ?`,
+          [sourceLocId, couponId]
+        );
+        if (srcRows.length > 0) baseRow = srcRows[0];
+      }
+      const baseOv = buildCouponLocationOverrideValues(req.body || {}, baseRow);
+      if (!baseOv.ok) return res.status(400).json({ success: false, message: baseOv.message });
+      const normRes = normalizeCouponAssignments(newLocationAssignments, baseRow);
+      if (!normRes.ok) return res.status(400).json({ success: false, message: normRes.message });
+      if (normRes.assignments.length === 0) {
+        return res.status(400).json({ success: false, message: 'Select at least one unassigned location to add.' });
+      }
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'coupon_locations',
+        fkColumn: 'coupon_id',
+        businessId,
+        entityId: couponId,
+        targetLocationId: null,
+        currentValues: { ...baseOv.values, redeemed_quantity: 0 },
+        newLocationAssignments: normRes.assignments,
+        allowedCols: COUPON_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+      const previewCoupon = await fetchFormattedCouponById(couponId, sourceLocId || scopeRes.updatedLocationIds[0] || null);
+      return res.status(200).json({
+        success: true,
+        message: 'Coupon assigned to additional location(s) successfully.',
+        updated_location_ids: scopeRes.updatedLocationIds,
+        coupon: previewCoupon,
+      });
+    }
+
+    // Mode B: Single-location scoped edit
+    const isSingleLocationEdit =
+      editScopeRaw === 'location' ||
+      ((explicitBodyLoc !== null || explicitQueryLoc !== null) && editScopeRaw !== 'master' && editScopeRaw !== 'all');
+
+    if (isSingleLocationEdit) {
+      if (!targetLocId) {
+        return res.status(400).json({ success: false, message: 'location_id is required for location edit.' });
+      }
+      const locCheck = await validateLocationIdsForBusiness(businessId, [targetLocId], {
+        requireActive: false,
+        user: req.user || null,
+      });
+      if (!locCheck.valid) {
+        return res.status(locCheck.statusCode || 400).json({ success: false, message: locCheck.message });
+      }
+      const [prevRows] = await db.execute(
+        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+           FROM coupons c
+           LEFT JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
+          WHERE c.id = ?`,
+        [targetLocId, couponId]
+      );
+      const prevLocRow = prevRows[0] || existing;
+      const locRedeemed = parseInt(prevLocRow.redeemed_quantity, 10) || 0;
+      const ovRes = buildCouponLocationOverrideValues(req.body || {}, prevLocRow);
+      if (!ovRes.ok) {
+        return res.status(400).json({ success: false, message: ovRes.message });
+      }
+      if (ovRes.values.total_quantity < locRedeemed) {
+        return res.status(400).json({
+          success: false,
+          message: `Coupon Quantity (${ovRes.values.total_quantity}) cannot be less than already redeemed quantity (${locRedeemed}) for this location.`,
+        });
+      }
+
+      if (req.body?.update_master === true) {
+        const masterName = String(req.body?.coupon_name ?? existing.coupon_name).trim();
+        const masterCode = normalizeCouponCode(req.body?.coupon_code ?? existing.coupon_code);
+        const masterType = normalizeCouponType(req.body?.coupon_type ?? existing.coupon_type);
+        if (!masterName || !masterCode || !masterType) {
+          return res.status(400).json({ success: false, message: 'Valid coupon name, code, and type are required.' });
+        }
+        const [dupRows] = await db.execute(
+          'SELECT id FROM coupons WHERE business_id = ? AND UPPER(TRIM(coupon_code)) = ? AND id <> ? LIMIT 1',
+          [businessId, masterCode, couponId]
+        );
+        if (dupRows.length > 0) {
+          return res.status(409).json({ success: false, message: `Coupon code "${masterCode}" already exists.` });
+        }
+        await db.execute(
+          'UPDATE coupons SET coupon_name = ?, coupon_code = ?, coupon_type = ? WHERE id = ? AND business_id = ?',
+          [masterName, masterCode, masterType, couponId, businessId]
+        );
+      }
+
+      const normRes = normalizeCouponAssignments(newLocationAssignments, { ...prevLocRow, ...ovRes.values });
+      if (!normRes.ok) return res.status(400).json({ success: false, message: normRes.message });
+
+      const scopeRes = await applyLocationScopedEdit(db, {
+        junctionTable: 'coupon_locations',
+        fkColumn: 'coupon_id',
+        businessId,
+        entityId: couponId,
+        targetLocationId: targetLocId,
+        currentValues: ovRes.values,
+        newLocationAssignments: normRes.assignments,
+        allowedCols: COUPON_OVERRIDE_COLS,
+        user: req.user || null,
+      });
+      if (!scopeRes.valid) {
+        return res.status(scopeRes.statusCode || 400).json({ success: false, message: scopeRes.message });
+      }
+      const updatedCoupon = await fetchFormattedCouponById(couponId, targetLocId);
+      return res.status(200).json({
+        success: true,
+        message: 'Coupon updated for selected location.',
+        coupon: updatedCoupon,
+      });
+    }
+
+    // Mode C: Full master update
     let nextLocationIds = null;
     if (req.body?.location_ids !== undefined || req.body?.location_id !== undefined) {
       const locCheck = await resolveWriteLocationIds(req, { multi: true });
@@ -440,17 +701,44 @@ async function updateCoupon(req, res) {
         businessId,
       ]
     );
+    const effectiveLocs = nextLocationIds || oldLocIds;
     if (nextLocationIds) {
       await syncEntityLocations(db, 'coupon_locations', 'coupon_id', businessId, couponId, nextLocationIds);
     }
+    const addedLocs = effectiveLocs.filter((lid) => !oldLocIds.includes(lid));
+    const locsToWriteOv = req.body?.apply_to_all_locations === true || effectiveLocs.length === 1 ? effectiveLocs : addedLocs;
+    if (locsToWriteOv.length > 0) {
+      await upsertEntityLocationOverrides(
+        db,
+        'coupon_locations',
+        'coupon_id',
+        businessId,
+        couponId,
+        locsToWriteOv.map((lid) => ({
+          location_id: lid,
+          values: {
+            discount_type: d.discount_type,
+            discount_value: d.discount_value,
+            min_purchase_amount: d.min_purchase_amount,
+            min_quantity: d.min_quantity,
+            total_quantity: d.total_quantity,
+            start_date: d.start_date,
+            end_date: d.end_date,
+            start_time: d.start_time,
+            end_time: d.end_time,
+            status: d.status,
+          },
+        })),
+        COUPON_OVERRIDE_COLS
+      );
+    }
 
-    const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
-    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [couponId], db);
+    const updatedCoupon = await fetchFormattedCouponById(couponId, null);
 
     return res.status(200).json({
       success: true,
       message: 'Coupon updated successfully.',
-      coupon: formatCouponRow(updatedRows[0], locMap.get(couponId) || []),
+      coupon: updatedCoupon,
     });
   } catch (error) {
     if (error && error.code === 'ER_DUP_ENTRY') {
@@ -493,7 +781,17 @@ async function updateCouponStatus(req, res) {
       return res.status(403).json({ success: false, message: 'Coupon belongs to another business location.' });
     }
 
-    let nextStatus = existingRows[0].status === 'Active' ? 'Inactive' : 'Active';
+    const targetLocId = resolveTargetLocationIdFromReq(req);
+    let currentEffectiveStatus = existingRows[0].status;
+    if (targetLocId) {
+      const [locRows] = await db.execute(
+        'SELECT COALESCE(status, ?) AS eff_status FROM coupon_locations WHERE coupon_id = ? AND location_id = ? LIMIT 1',
+        [existingRows[0].status, couponId, targetLocId]
+      );
+      if (locRows.length > 0) currentEffectiveStatus = locRows[0].eff_status;
+    }
+
+    let nextStatus = currentEffectiveStatus === 'Active' ? 'Inactive' : 'Active';
     if (req.body && req.body.status !== undefined) {
       const requested = VALID_STATUSES.find(
         (s) => s.toLowerCase() === String(req.body.status).trim().toLowerCase()
@@ -507,18 +805,33 @@ async function updateCouponStatus(req, res) {
       nextStatus = requested;
     }
 
-    await db.execute(
-      'UPDATE coupons SET status = ? WHERE id = ? AND business_id = ?',
-      [nextStatus, couponId, businessId]
-    );
+    if (targetLocId) {
+      await upsertEntityLocationOverrides(
+        db,
+        'coupon_locations',
+        'coupon_id',
+        businessId,
+        couponId,
+        [{ location_id: targetLocId, values: { status: nextStatus } }],
+        COUPON_OVERRIDE_COLS
+      );
+    } else {
+      await db.execute(
+        'UPDATE coupons SET status = ? WHERE id = ? AND business_id = ?',
+        [nextStatus, couponId, businessId]
+      );
+      await db.execute(
+        'UPDATE coupon_locations SET status = ? WHERE coupon_id = ?',
+        [nextStatus, couponId]
+      );
+    }
 
-    const [updatedRows] = await db.execute('SELECT * FROM coupons WHERE id = ?', [couponId]);
-    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', [couponId], db);
+    const updatedCoupon = await fetchFormattedCouponById(couponId, targetLocId);
 
     return res.status(200).json({
       success: true,
       message: `Coupon status updated to ${nextStatus}.`,
-      coupon: formatCouponRow(updatedRows[0], locMap.get(couponId) || []),
+      coupon: updatedCoupon,
     });
   } catch (error) {
     console.error('updateCouponStatus error:', error);
@@ -589,25 +902,48 @@ async function getAvailableCoupons(req, res) {
       return res.status(400).json({ success: false, message: 'Business ID is required.' });
     }
     const nowParts = getLocalDateParts(new Date());
+    const readLocId = req.locationScope === 'single' && req.locationId ? Number(req.locationId) : null;
+    const singleLoc = Boolean(readLocId);
     const locFilter = buildJunctionLocationFilterSql('coupon_locations', 'coupon_id', 'c', req);
 
-    const [rows] = await db.execute(
-      `SELECT c.* FROM coupons c
-        WHERE c.business_id = ? AND ${locFilter.clause}
-          AND c.status = 'Active'
-          AND c.redeemed_quantity < c.total_quantity
-          AND c.start_date <= ?
-          AND c.end_date >= ?
-          AND c.start_time <= ?
-          AND c.end_time >= ?
-        ORDER BY c.id DESC`,
-      [businessId, ...locFilter.params, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
-    );
-    const locMap = await hydrateLocationsMap('coupon_locations', 'coupon_id', rows.map((r) => r.id), db);
+    const [rows] = singleLoc
+      ? await db.execute(
+        `SELECT ${buildEffectiveCouponSelectSql('c', 'cpl_ov', { singleLoc: true })}
+           FROM coupons c
+           INNER JOIN coupon_locations cpl_ov ON cpl_ov.coupon_id = c.id AND cpl_ov.location_id = ?
+          WHERE c.business_id = ?
+            AND COALESCE(cpl_ov.status, c.status) = 'Active'
+            AND COALESCE(cpl_ov.redeemed_quantity, c.redeemed_quantity, 0) < COALESCE(cpl_ov.total_quantity, c.total_quantity)
+            AND COALESCE(cpl_ov.start_date, c.start_date) <= ?
+            AND COALESCE(cpl_ov.end_date, c.end_date) >= ?
+            AND COALESCE(cpl_ov.start_time, c.start_time) <= ?
+            AND COALESCE(cpl_ov.end_time, c.end_time) >= ?
+          ORDER BY c.id DESC`,
+        [readLocId, businessId, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
+      )
+      : await db.execute(
+        `SELECT c.* FROM coupons c
+          WHERE c.business_id = ? AND ${locFilter.clause}
+            AND c.status = 'Active'
+            AND c.redeemed_quantity < c.total_quantity
+            AND c.start_date <= ?
+            AND c.end_date >= ?
+            AND c.start_time <= ?
+            AND c.end_time >= ?
+          ORDER BY c.id DESC`,
+        [businessId, ...locFilter.params, nowParts.ymd, nowParts.ymd, nowParts.hms, nowParts.hms]
+      );
+    const ids = rows.map((r) => r.id);
+    const [locMap, ovMap] = await Promise.all([
+      hydrateLocationsMap('coupon_locations', 'coupon_id', ids, db),
+      hydrateLocationOverridesMap('coupon_locations', 'coupon_id', ids, COUPON_OVERRIDE_COLS, db),
+    ]);
 
     return res.status(200).json({
       success: true,
-      coupons: rows.map((r) => formatCouponRow(r, locMap.get(Number(r.id)) || [])),
+      coupons: rows.map((r) =>
+        formatCouponRow(r, locMap.get(Number(r.id)) || [], ovMap.get(Number(r.id)) || [], readLocId)
+      ),
     });
   } catch (error) {
     console.error('getAvailableCoupons error:', error);

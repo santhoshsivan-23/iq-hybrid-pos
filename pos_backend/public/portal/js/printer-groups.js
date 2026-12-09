@@ -326,6 +326,19 @@
 
   // ── Modal Actions ─────────────────────────────────────────
 
+  var editingPgLoc = null;
+  var pgMasterToggle = document.getElementById('pg-update-master');
+  var pgMasterWrap = document.getElementById('pg-update-master-wrap');
+
+  function syncPgMasterLock() {
+    var locked = Boolean(editingPgLoc && !(pgMasterToggle && pgMasterToggle.checked));
+    document.getElementById('group-name').disabled = locked;
+    document.getElementById('group-description').disabled = locked;
+  }
+  if (pgMasterToggle) {
+    pgMasterToggle.addEventListener('change', syncPgMasterLock);
+  }
+
   function mountLocationPicker(selectedIds) {
     state.locationPicker = Portal.LocationPicker.mount('printer-group-location-picker', {
       mode: 'multi',
@@ -337,11 +350,18 @@
 
   function openAddModal() {
     state.editingId = null;
+    editingPgLoc = null;
     modalTitle.textContent = 'Add Printer Group';
     submitBtn.textContent = 'Save Printer Group';
     form.reset();
     alertBox.classList.remove('show');
     alertBox.textContent = '';
+
+    Portal.renderEditingLocationBanner('pg-edit-loc-banner', null);
+    if (pgMasterWrap) pgMasterWrap.style.display = 'none';
+    syncPgMasterLock();
+    var pgHost = document.getElementById('printer-group-location-picker');
+    if (pgHost) pgHost.style.display = '';
 
     var defLoc = Portal.Location.resolveForWrite();
     mountLocationPicker(defLoc ? [defLoc] : undefined);
@@ -358,31 +378,136 @@
     document.getElementById('group-name').focus();
   }
 
-  function openEditModal(group) {
+  function openEditFormForLocation(group, loc) {
     state.editingId = group.id;
-    modalTitle.textContent = 'Edit Printer Group';
+    editingPgLoc = loc || null;
+    var eff = (group && loc) ? Portal.getEffectiveValuesForLocation(group, loc.id) : group;
+
+    modalTitle.textContent = 'Edit Printer Group' + (loc ? (' — ' + loc.name) : '');
     submitBtn.textContent = 'Update Printer Group';
     alertBox.classList.remove('show');
     alertBox.textContent = '';
 
     document.getElementById('group-name').value = group.name || '';
     document.getElementById('group-description').value = group.description || '';
+    Portal.renderEditingLocationBanner('pg-edit-loc-banner', editingPgLoc);
+    if (pgMasterWrap) pgMasterWrap.style.display = '';
+    if (pgMasterToggle) pgMasterToggle.checked = false;
+    syncPgMasterLock();
 
-    var locIds = Array.isArray(group.location_ids) && group.location_ids.length > 0
-      ? group.location_ids
-      : (group.location_id ? [group.location_id] : undefined);
-    mountLocationPicker(locIds);
+    var pgHost = document.getElementById('printer-group-location-picker');
+    state.locationPicker = null;
+    if (pgHost) { pgHost.innerHTML = ''; pgHost.style.display = 'none'; }
 
-    state.selectedCategoryIds = new Set(group.category_ids || []);
-    state.selectedProductIds = new Set(group.product_ids || []);
+    state.selectedCategoryIds = new Set(Array.isArray(eff.category_ids) ? eff.category_ids : []);
+    state.selectedProductIds = new Set(Array.isArray(eff.product_ids) ? eff.product_ids : []);
     state.categorySearch = '';
     state.productSearch = '';
     if (categorySearchInput) categorySearchInput.value = '';
     if (productSearchInput) productSearchInput.value = '';
 
-    setAssignmentType(group.assignment_type === 'Product' ? 'Product' : 'Category');
+    setAssignmentType(eff.assignment_type === 'Product' ? 'Product' : 'Category');
     Portal.openModal('printer-group-modal');
-    document.getElementById('group-name').focus();
+  }
+
+  function buildPrinterGroupCardHtml(locObj, baseValues) {
+    var lid = locObj.id;
+    var assignType = baseValues.assignment_type === 'Product' ? 'Product' : 'Category';
+    var catSet = new Set((baseValues.category_ids || []).map(Number));
+    var prodSet = new Set((baseValues.product_ids || []).map(Number));
+    var catsHtml = (state.allCategories || []).map(function (c) {
+      var chk = catSet.has(Number(c.id)) ? ' checked' : '';
+      return '<label><input type="checkbox" class="pg-card-cat-cb" value="' + c.id + '"' + chk + ' /><span>' + escapeHtml(c.name) + '</span></label>';
+    }).join('') || '<span class="hint">No categories available</span>';
+    var prodsHtml = (state.allProducts || []).map(function (p) {
+      var chk = prodSet.has(Number(p.id)) ? ' checked' : '';
+      return '<label><input type="checkbox" class="pg-card-prod-cb" value="' + p.id + '"' + chk + ' /><span>' + escapeHtml(p.name) + '</span></label>';
+    }).join('') || '<span class="hint">No products available</span>';
+
+    return (
+      '<div class="field full-span">' +
+        '<label>Assignment Type</label>' +
+        '<select data-pg-field="assignment_type" data-loc-id="' + lid + '">' +
+          '<option value="Category"' + (assignType === 'Category' ? ' selected' : '') + '>Category Based</option>' +
+          '<option value="Product"' + (assignType === 'Product' ? ' selected' : '') + '>Product Based</option>' +
+        '</select>' +
+      '</div>' +
+      '<div class="field full-span pg-card-cats-wrap" style="' + (assignType === 'Category' ? '' : 'display:none;') + '">' +
+        '<label>Select Categories for ' + escapeHtml(locObj.name) + '</label>' +
+        '<div class="loc-sel-checkgrid">' + catsHtml + '</div>' +
+      '</div>' +
+      '<div class="field full-span pg-card-prods-wrap" style="' + (assignType === 'Product' ? '' : 'display:none;') + '">' +
+        '<label>Select Products for ' + escapeHtml(locObj.name) + '</label>' +
+        '<div class="loc-sel-checkgrid">' + prodsHtml + '</div>' +
+      '</div>'
+    );
+  }
+
+  function openEditModal(group) {
+    Portal.LocationEditSelector.open({
+      entityTitle: 'Edit Printer Group — ' + (group.name || ''),
+      record: group,
+      getBaseValues: function (rec, srcLocId) {
+        var eff = Portal.getEffectiveValuesForLocation(rec, srcLocId);
+        return {
+          assignment_type: eff.assignment_type === 'Product' ? 'Product' : 'Category',
+          category_ids: Array.isArray(eff.category_ids) ? eff.category_ids : [],
+          product_ids: Array.isArray(eff.product_ids) ? eff.product_ids : [],
+        };
+      },
+      getLocationSummary: function (loc, ov) {
+        var eff = ov || group;
+        var t = eff.assignment_type === 'Product' ? 'Product' : 'Category';
+        var cnt = t === 'Product'
+          ? (Array.isArray(eff.product_ids) ? eff.product_ids.length : 0)
+          : (Array.isArray(eff.category_ids) ? eff.category_ids.length : 0);
+        return t + ' (' + cnt + ' selected)';
+      },
+      renderLocationFields: buildPrinterGroupCardHtml,
+      afterRenderCards: function (cardEl) {
+        var typeSel = cardEl.querySelector('[data-pg-field="assignment_type"]');
+        var catWrap = cardEl.querySelector('.pg-card-cats-wrap');
+        var prodWrap = cardEl.querySelector('.pg-card-prods-wrap');
+        if (typeSel) {
+          typeSel.addEventListener('change', function () {
+            var isProd = typeSel.value === 'Product';
+            if (catWrap) catWrap.style.display = isProd ? 'none' : '';
+            if (prodWrap) prodWrap.style.display = isProd ? '' : 'none';
+          });
+        }
+      },
+      readLocationFields: function (cardEl) {
+        var typeSel = cardEl.querySelector('[data-pg-field="assignment_type"]');
+        var type = (typeSel && typeSel.value === 'Product') ? 'Product' : 'Category';
+        var catIds = [];
+        var prodIds = [];
+        if (type === 'Category') {
+          var cbs = cardEl.querySelectorAll('.pg-card-cat-cb:checked');
+          for (var i = 0; i < cbs.length; i++) catIds.push(parseInt(cbs[i].value, 10));
+        } else {
+          var pcbs = cardEl.querySelectorAll('.pg-card-prod-cb:checked');
+          for (var j = 0; j < pcbs.length; j++) prodIds.push(parseInt(pcbs[j].value, 10));
+        }
+        return {
+          assignment_type: type,
+          category_ids: catIds,
+          product_ids: prodIds,
+        };
+      },
+      onSelectLocation: function (loc) {
+        openEditFormForLocation(group, loc);
+      },
+      onAssignLocations: function (assignments, sourceLocId) {
+        return Api.put('/api/printer-groups/' + group.id, {
+          edit_scope: 'assign_locations',
+          source_location_id: sourceLocId,
+          new_location_assignments: assignments,
+        }).then(function () {
+          toast('Printer group assigned to selected location(s).');
+          loadData();
+        });
+      },
+    });
   }
 
   // ── Form Submission ───────────────────────────────────────
@@ -392,45 +517,64 @@
 
     var name = (document.getElementById('group-name').value || '').trim();
     var description = (document.getElementById('group-description').value || '').trim();
+    var isMasterAllowed = !editingPgLoc || (pgMasterToggle && pgMasterToggle.checked);
 
-    if (!name) {
+    if (isMasterAllowed && !name) {
       alertBox.textContent = 'Please enter a printer group name.';
       alertBox.classList.add('show');
       return;
     }
 
-    var locErr = state.locationPicker ? state.locationPicker.validate() : null;
+    var locErr = (!editingPgLoc && state.locationPicker) ? state.locationPicker.validate() : null;
     if (locErr) {
       alertBox.textContent = locErr;
       alertBox.classList.add('show');
       return;
     }
 
-    var selectedLocationIds = state.locationPicker
-      ? state.locationPicker.getSelectedIds()
-      : [];
-    if (selectedLocationIds.length === 0) {
-      var fallbackLoc = Portal.Location.resolveForWrite();
-      if (fallbackLoc) selectedLocationIds = [fallbackLoc];
-    }
+    var payload;
+    var reqOpts;
+    if (state.editingId && editingPgLoc) {
+      payload = {
+        edit_scope: 'location',
+        location_id: editingPgLoc.id,
+        assignment_type: state.assignmentType,
+        category_ids: state.assignmentType === 'Category' ? Array.from(state.selectedCategoryIds) : [],
+        product_ids: state.assignmentType === 'Product' ? Array.from(state.selectedProductIds) : [],
+      };
+      if (isMasterAllowed) {
+        payload.update_master = true;
+        payload.name = name;
+        payload.description = description || null;
+      }
+      reqOpts = { locationId: editingPgLoc.id };
+    } else {
+      var selectedLocationIds = state.locationPicker
+        ? state.locationPicker.getSelectedIds()
+        : [];
+      if (selectedLocationIds.length === 0) {
+        var fallbackLoc = Portal.Location.resolveForWrite();
+        if (fallbackLoc) selectedLocationIds = [fallbackLoc];
+      }
 
-    var payload = {
-      name: name,
-      description: description || null,
-      assignment_type: state.assignmentType,
-      location_ids: selectedLocationIds,
-      location_id: selectedLocationIds[0],
-      category_ids: state.assignmentType === 'Category' ? Array.from(state.selectedCategoryIds) : [],
-      product_ids: state.assignmentType === 'Product' ? Array.from(state.selectedProductIds) : [],
-    };
+      payload = {
+        name: name,
+        description: description || null,
+        assignment_type: state.assignmentType,
+        location_ids: selectedLocationIds,
+        location_id: selectedLocationIds[0],
+        category_ids: state.assignmentType === 'Category' ? Array.from(state.selectedCategoryIds) : [],
+        product_ids: state.assignmentType === 'Product' ? Array.from(state.selectedProductIds) : [],
+      };
+      reqOpts = selectedLocationIds.length > 1
+        ? { locationId: 'all' }
+        : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
+    }
 
     submitBtn.disabled = true;
     submitBtn.textContent = state.editingId ? 'Updating...' : 'Saving...';
     alertBox.classList.remove('show');
 
-    var reqOpts = selectedLocationIds.length > 1
-      ? { locationId: 'all' }
-      : (selectedLocationIds[0] ? { locationId: selectedLocationIds[0] } : undefined);
     var request = state.editingId
       ? Api.put('/api/printer-groups/' + state.editingId, payload, reqOpts)
       : Api.post('/api/printer-groups', payload, reqOpts);

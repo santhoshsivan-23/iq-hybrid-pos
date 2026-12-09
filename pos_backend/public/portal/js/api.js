@@ -372,7 +372,7 @@
 
   function uploadFormData(path, formData, opts) {
     var options = {
-      method: 'POST',
+      method: (opts && opts.method) || 'POST',
       headers: buildAuthHeaders({}, opts),
       body: formData,
     };
