@@ -525,6 +525,22 @@ class ProductRepository {
     );
   }
 
+  /// Adjusts cached stock quantities locally by relative deltas (`deductQty > 0`)
+  /// during offline order creation/updates.
+  Future<void> adjustLocalStockDelta(
+    String businessId,
+    Map<int, int> qtyDeltaByProductId,
+  ) async {
+    if (qtyDeltaByProductId.isEmpty) return;
+    await _guard(
+      () => cache.adjustLocalStockDelta(
+        businessId: businessId,
+        qtyDeltaByProductId: qtyDeltaByProductId,
+      ),
+      'adjustLocalStockDelta',
+    );
+  }
+
   /// Pages the product list down in full.
   ///
   /// The screens used to ask for `limit: 100` and take whatever came back,

@@ -2419,7 +2419,7 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
         final finalRoType = serverRoType ?? (_pricing.hasRoundOff ? _roundOffType : null);
 
         final completedId = AppConstants.parseInt(res['order_id'] ?? res['id']);
-        if (completedId > 0) {
+        if (completedId != 0) {
           ReceiptAutoPrint.instance.markAsPrinted(completedId);
           final fullOrderMap = Map<String, dynamic>.from(
             res['order'] is Map ? res['order'] as Map : {},

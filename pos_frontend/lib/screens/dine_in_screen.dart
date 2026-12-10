@@ -19,12 +19,14 @@ import '../widgets/out_of_stock_overlay.dart';
 import '../widgets/product_image.dart';
 import '../widgets/product_search_bar.dart';
 import '../data/order_sqlite.dart';
+import '../services/app_mode_controller.dart';
 import '../services/order_service.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/receipt_auto_print.dart';
 import '../services/receipt_service.dart';
 import '../services/socket_service.dart';
+import '../services/terminal_service.dart';
 import '../utils/api_error_helper.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
@@ -945,6 +947,45 @@ class _DineInScreenState extends State<DineInScreen>
     bool reopenIfClosed = true,
     int? initialPax,
   }) async {
+    if (reopenIfClosed &&
+        AppModeController.instance.isOfflineMode &&
+        (TerminalService.instance.current?.isSub ?? false)) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              const Icon(Icons.table_restaurant_outlined, color: AppConstants.posOrange),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Dine-In Not Available',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 17),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Primary POS Offline Mode does not support Dine-In ordering from Sub-Terminals.\n\nPlease switch to Online Mode to use Dine-In functionality.',
+            style: GoogleFonts.inter(fontSize: 14, color: AppConstants.posTextMedium),
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.posGreen,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     if (reopenIfClosed && _openingTableId == table.id) return;
 
     final int seq = ++_openTableSeq;
@@ -1506,7 +1547,7 @@ class _DineInScreenState extends State<DineInScreen>
     final orderId = cartState.activeOrderId ?? table.activeOrderId;
     await OrderVoidHelper.voidKitchenInOrder(
       order: {
-        if (orderId != null && orderId > 0) 'id': orderId,
+        if (orderId != null && orderId != 0) 'id': orderId,
         'order_number': orderNumber,
         'order_type': 'DineIn',
         'table_id': table.id,
@@ -2294,7 +2335,7 @@ class _DineInScreenState extends State<DineInScreen>
 
           final orderId = AppConstants.parseInt(res['order_id']);
           KitchenDeltaResult? printResult;
-          if (orderId > 0) {
+          if (orderId != 0) {
             printResult = await ReceiptService.printKitchenDelta(
               order: {'id': orderId, 'order_number': cartState.activeOrderNumber},
             );
@@ -2343,7 +2384,7 @@ class _DineInScreenState extends State<DineInScreen>
             );
           }
 
-          if (orderId > 0) {
+          if (orderId != 0) {
             await FloorPlanState.instance.onTableOrderPlaced(
               tableId: table.id,
               orderId: orderId,
@@ -2631,14 +2672,14 @@ class _DineInScreenState extends State<DineInScreen>
 
           cartState.serverHadCoupon = cartState.appliedCoupons.isNotEmpty;
           orderId = AppConstants.parseInt(saveRes['order_id']);
-          cartState.activeOrderId = orderId > 0 ? orderId : cartState.activeOrderId;
+          cartState.activeOrderId = orderId != 0 ? orderId : cartState.activeOrderId;
           orderNum = saveRes['order_number'] as String? ??
               cartState.activeOrderNumber ??
               orderNum;
           cartState.activeOrderNumber = orderNum;
 
           // Print any pending unsent items for the kitchen
-          if (orderId > 0) {
+          if (orderId != 0) {
             await ReceiptService.printKitchenDelta(
               order: {'id': orderId, 'order_number': orderNum},
             );
@@ -2646,7 +2687,7 @@ class _DineInScreenState extends State<DineInScreen>
         }
 
         final finalOrderId = cartState.activeOrderId ?? orderId;
-        if (finalOrderId > 0) {
+        if (finalOrderId != 0) {
           ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
         }
 
@@ -2794,7 +2835,7 @@ class _DineInScreenState extends State<DineInScreen>
         );
 
         if (res['success'] == true) {
-          if (finalOrderId > 0) {
+          if (finalOrderId != 0) {
             ReceiptAutoPrint.instance.markAsPrinted(finalOrderId);
           }
           // Mark the table as Available immediately in shared state + SQLite.

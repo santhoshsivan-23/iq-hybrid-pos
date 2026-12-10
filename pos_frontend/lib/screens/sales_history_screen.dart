@@ -238,7 +238,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     bool useClaimedKitchen = false,
   }) async {
     final orderId = AppConstants.parseInt(order['id']);
-    if (orderId > 0) {
+    if (orderId != 0) {
       ReceiptAutoPrint.instance.markAsPrinted(orderId);
     }
 

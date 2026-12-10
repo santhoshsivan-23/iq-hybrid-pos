@@ -4448,6 +4448,8 @@ async function seedDefaultSettingsForLocation(businessId, locationId, runner = d
     ['points_value', '100', 0],
     ['points_min_order_amount', '10.00', 0],
     ['points_redeem_amount', '1.00', 0],
+    ['kds_sync_window_minutes', '15', 0],
+    ['direct_close_ticket', 'false', 0],
   ];
 
   // Preserve any pre-existing location_id=0 settings before filling remaining defaults
@@ -4517,6 +4519,120 @@ async function seedDefaultSettingsForLocation(businessId, locationId, runner = d
   }
 
   await ensureDefaultPaymentMethodsForLocation(bizId, locId, runner);
+}
+
+/**
+ * Ensures columns needed for Offline POS synchronization and KDS recovery
+ * exist on `orders` (before `ensureTransactionsSchema` mirrors them onto
+ * `transactions`), `order_items`, `kitchen_tickets`, `cash_shifts`, and
+ * `cash_float_transactions`.
+ */
+async function ensureOfflinePosSchema() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureColumn('orders', 'client_order_uuid', 'VARCHAR(64) NULL');
+      await ensureColumn('orders', 'offline_order_number', 'VARCHAR(50) NULL');
+      await ensureColumn('orders', 'offline_created_at', 'DATETIME NULL');
+      await ensureColumn('orders', 'synced_at', 'DATETIME NULL');
+      await ensureColumn('orders', 'is_offline_synced', 'TINYINT(1) NOT NULL DEFAULT 0');
+      await ensureColumn('orders', 'notes', 'TEXT NULL');
+    }
+
+    if (await tableExists('order_items')) {
+      await ensureColumn('order_items', 'notes', 'TEXT NULL');
+    }
+
+    if (await tableExists('kitchen_tickets')) {
+      await ensureColumnLength('kitchen_tickets', 'order_number', 'VARCHAR(50) NOT NULL', 50);
+      await ensureColumn('kitchen_tickets', 'client_order_uuid', 'VARCHAR(64) NULL');
+      await ensureColumn('kitchen_tickets', 'offline_created_at', 'DATETIME NULL');
+      await ensureColumn('kitchen_tickets', 'notes', 'TEXT NULL');
+    }
+
+    if (await tableExists('cash_shifts')) {
+      await ensureColumn('cash_shifts', 'client_shift_uuid', 'VARCHAR(64) NULL');
+      await ensureColumn('cash_shifts', 'location_id', 'INT NULL');
+      await ensureColumn('cash_shifts', 'is_offline_synced', 'TINYINT(1) NOT NULL DEFAULT 0');
+    }
+
+    if (await tableExists('cash_float_transactions')) {
+      await ensureColumn('cash_float_transactions', 'client_tx_uuid', 'VARCHAR(64) NULL');
+    }
+  } catch (error) {
+    console.error('⚠️  ensureOfflinePosSchema failed:', error.message);
+  }
+}
+
+/**
+ * Ensures unique idempotency keys, KDS pagination indexes, and default
+ * `kds_sync_window_minutes` / `direct_close_ticket` settings rows after
+ * `transactions` and multi-location backfills have completed.
+ */
+async function ensureOfflinePosIndexes() {
+  try {
+    if (await tableExists('orders')) {
+      await ensureUniqueIndex('orders', 'uniq_orders_biz_client_uuid', 'business_id, client_order_uuid');
+    }
+    if (await tableExists('transactions')) {
+      await ensureUniqueIndex('transactions', 'uniq_tx_biz_client_uuid', 'business_id, client_order_uuid');
+    }
+    if (await tableExists('kitchen_tickets')) {
+      try {
+        const [dupCheck] = await db.execute(
+          'SELECT order_id FROM kitchen_tickets GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1'
+        );
+        if (dupCheck.length > 0) {
+          await db.query(
+            `DELETE kt1
+               FROM kitchen_tickets kt1
+              INNER JOIN kitchen_tickets kt2
+                 ON kt1.order_id = kt2.order_id
+                AND kt1.id < kt2.id`
+          );
+          console.log('🛠️  Deduplicated legacy kitchen_tickets rows before adding unique constraint');
+        }
+      } catch (dedupErr) {
+        console.warn('⚠️  kitchen_tickets dedup check warning:', dedupErr.message);
+      }
+
+      await ensureUniqueIndex('kitchen_tickets', 'uniq_kt_order_id', 'order_id');
+      await ensureUniqueIndex('kitchen_tickets', 'uniq_kt_biz_client_uuid', 'business_id, client_order_uuid');
+      await ensureIndex(
+        'kitchen_tickets',
+        'idx_kt_biz_loc_status_created',
+        'business_id, location_id, kitchen_ticket_status, created_at'
+      );
+    }
+    if (await tableExists('cash_shifts')) {
+      await ensureUniqueIndex('cash_shifts', 'uniq_cs_biz_client_uuid', 'business_id, client_shift_uuid');
+    }
+    if (await tableExists('cash_float_transactions')) {
+      await ensureUniqueIndex('cash_float_transactions', 'uniq_cft_biz_client_uuid', 'business_id, client_tx_uuid');
+    }
+
+    if (await tableExists('settings')) {
+      const [bizLocRows] = await db.execute(
+        'SELECT DISTINCT business_id, location_id FROM settings WHERE business_id IS NOT NULL'
+      );
+      for (const row of bizLocRows) {
+        const bId = String(row.business_id || '').trim();
+        const lId = row.location_id != null ? Number(row.location_id) : 0;
+        if (!bId) continue;
+        await db.execute(
+          `INSERT IGNORE INTO settings (business_id, location_id, setting_key, setting_value, order_type)
+           VALUES (?, ?, 'kds_sync_window_minutes', '15', 0)`,
+          [bId, lId]
+        );
+        await db.execute(
+          `INSERT IGNORE INTO settings (business_id, location_id, setting_key, setting_value, order_type)
+           VALUES (?, ?, 'direct_close_ticket', 'false', 0)`,
+          [bId, lId]
+        );
+      }
+    }
+  } catch (error) {
+    console.error('⚠️  ensureOfflinePosIndexes failed:', error.message);
+  }
 }
 
 /**
@@ -4637,6 +4753,8 @@ module.exports = {
   ensureModifierSetsSchema,
   ensureSalesCommissionSchema,
   ensureLocationSchema,
+  ensureOfflinePosSchema,
+  ensureOfflinePosIndexes,
   seedDefaultSettingsForLocation,
   ensureDefaultPaymentMethodsForLocation,
 };

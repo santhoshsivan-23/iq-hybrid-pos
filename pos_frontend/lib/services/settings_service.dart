@@ -12,6 +12,7 @@ import '../constants/app_constants.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/api_error_helper.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 import 'business_module_service.dart';
 import 'location_service.dart';
@@ -173,6 +174,14 @@ class SettingsService {
       'configured_sales_commission_enabled';
   static const String prefSyncedSalesCommissionEnabledKey =
       'synced_sales_commission_enabled';
+  static const String prefKdsSyncWindowMinutesKey =
+      'configured_kds_sync_window_minutes';
+  static const String prefSyncedKdsSyncWindowMinutesKey =
+      'synced_kds_sync_window_minutes';
+  static const String prefDirectCloseTicketKey =
+      'configured_direct_close_ticket';
+  static const String prefSyncedDirectCloseTicketKey =
+      'synced_direct_close_ticket';
 
   int _cachedPointsValue = defaultPointsValue;
   double _cachedPointsMinOrderAmount = defaultPointsMinOrderAmount;
@@ -180,12 +189,16 @@ class SettingsService {
   bool _cachedCustomerCreditsEnabled = true;
   bool _cachedCustomerPointsEnabled = true;
   bool _cachedSalesCommissionEnabled = false;
+  int _cachedKdsSyncWindowMinutes = 15;
+  bool _cachedDirectCloseTicket = false;
   int get cachedPointsValue => _cachedPointsValue;
   double get cachedPointsMinOrderAmount => _cachedPointsMinOrderAmount;
   double get cachedPointsRedeemAmount => _cachedPointsRedeemAmount;
   bool get cachedCustomerCreditsEnabled => _cachedCustomerCreditsEnabled;
   bool get cachedCustomerPointsEnabled => _cachedCustomerPointsEnabled;
   bool get cachedSalesCommissionEnabled => _cachedSalesCommissionEnabled;
+  int get cachedKdsSyncWindowMinutes => _cachedKdsSyncWindowMinutes;
+  bool get cachedDirectCloseTicket => _cachedDirectCloseTicket;
 
   // ── SQLite DB for local persistent settings ───────────────────────
   static Database? _sqliteDb;
@@ -440,6 +453,10 @@ class SettingsService {
         prefSyncedCustomerPointsEnabledKey,
         prefSalesCommissionEnabledKey,
         prefSyncedSalesCommissionEnabledKey,
+        prefKdsSyncWindowMinutesKey,
+        prefSyncedKdsSyncWindowMinutesKey,
+        prefDirectCloseTicketKey,
+        prefSyncedDirectCloseTicketKey,
         prefSyncedTaxKey,
         prefSyncedFloorsKey,
         prefSyncedTablesKey,
@@ -1050,20 +1067,142 @@ class SettingsService {
       await prefs.setString(prefKdsOrientationKey, orientation);
     } catch (_) {}
 
-    // 3. Sync to backend setting key if available
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'kds_orientation',
-          'setting_value': orientation,
-        }),
-      ).timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    // 3. Sync to backend setting key if available (skip HTTP when offline mode)
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+            'setting_key': 'kds_orientation',
+            'setting_value': orientation,
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
 
+    return true;
+  }
+
+  /// Gets KDS ticket passing window in minutes for offline recovery
+  /// (`15`, `30`, `60`, or `0` = All Orders; default `15`).
+  Future<int> getKdsSyncWindowMinutes() async {
+    final sqliteVal = await _getSqliteValue('kds_sync_window_minutes') ??
+        await _getSqliteValue('synced_kds_sync_window_minutes');
+    if (sqliteVal != null) {
+      final parsed = int.tryParse(sqliteVal.trim());
+      if (parsed != null && parsed >= 0) {
+        _cachedKdsSyncWindowMinutes = parsed;
+        return parsed;
+      }
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final v = prefs.getInt(prefKdsSyncWindowMinutesKey) ??
+          prefs.getInt(prefSyncedKdsSyncWindowMinutesKey);
+      if (v != null && v >= 0) {
+        _cachedKdsSyncWindowMinutes = v;
+        return v;
+      }
+    } catch (_) {}
+    _cachedKdsSyncWindowMinutes = 15;
+    return 15;
+  }
+
+  Future<void> _persistKdsSyncWindowMinutesLocal(
+    int minutes, {
+    SharedPreferences? prefsOverride,
+  }) async {
+    final safeMin = minutes < 0 ? 15 : minutes;
+    _cachedKdsSyncWindowMinutes = safeMin;
+    await _setSqliteValue('kds_sync_window_minutes', safeMin.toString());
+    await _setSqliteValue('synced_kds_sync_window_minutes', safeMin.toString());
+    SharedPreferences? prefs = prefsOverride;
+    if (prefs == null) {
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+    }
+    try {
+      await prefs?.setInt(prefKdsSyncWindowMinutesKey, safeMin);
+      await prefs?.setInt(prefSyncedKdsSyncWindowMinutesKey, safeMin);
+    } catch (_) {}
+  }
+
+  Future<bool> setKdsSyncWindowMinutes(int minutes) async {
+    final safeMin = minutes < 0 ? 15 : minutes;
+    await _persistKdsSyncWindowMinutesLocal(safeMin);
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final bId = await _resolveBusinessId();
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if (bId.isNotEmpty) 'business_id': bId,
+            'setting_key': 'kds_sync_window_minutes',
+            'setting_value': safeMin.toString(),
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  /// Gets whether completing an order automatically closes its kitchen ticket (default false).
+  Future<bool> getDirectCloseTicket() async {
+    final val = await _getSyncedBoolFeature(
+      sqliteKey: 'direct_close_ticket',
+      syncedSqliteKey: 'synced_direct_close_ticket',
+      prefKey: prefDirectCloseTicketKey,
+      syncedPrefKey: prefSyncedDirectCloseTicketKey,
+      settingsMapKey: 'direct_close_ticket',
+      fallback: false,
+    );
+    _cachedDirectCloseTicket = val;
+    return val;
+  }
+
+  Future<void> _persistDirectCloseTicketLocal(
+    bool enabled, {
+    SharedPreferences? prefsOverride,
+  }) async {
+    _cachedDirectCloseTicket = enabled;
+    final strVal = enabled ? 'true' : 'false';
+    await _setSqliteValue('direct_close_ticket', strVal);
+    await _setSqliteValue('synced_direct_close_ticket', strVal);
+    SharedPreferences? prefs = prefsOverride;
+    if (prefs == null) {
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {}
+    }
+    try {
+      await prefs?.setBool(prefDirectCloseTicketKey, enabled);
+      await prefs?.setBool(prefSyncedDirectCloseTicketKey, enabled);
+    } catch (_) {}
+  }
+
+  Future<bool> setDirectCloseTicket(bool enabled) async {
+    await _persistDirectCloseTicketLocal(enabled);
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final bId = await _resolveBusinessId();
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if (bId.isNotEmpty) 'business_id': bId,
+            'setting_key': 'direct_close_ticket',
+            'setting_value': enabled ? 'true' : 'false',
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
     return true;
   }
 
@@ -2026,6 +2165,8 @@ class SettingsService {
     bool? customerCreditsEnabled;
     bool? customerPointsEnabled;
     bool? salesCommissionEnabled;
+    int? kdsSyncWindowMinutes;
+    bool? directCloseTicket;
     int? qrOrderType;
     Map<String, dynamic>? settingsObj;
     List<FloorModel>? floors;
@@ -2152,6 +2293,19 @@ class SettingsService {
               body['sales_commission_enabled'] ??
                   body['is_commission_enabled'] ??
                   settingsObj?['sales_commission_enabled'],
+              fallback: false,
+            );
+          }
+          if (body.containsKey('kds_sync_window_minutes') ||
+              (settingsObj != null && settingsObj.containsKey('kds_sync_window_minutes'))) {
+            final rawWin = body['kds_sync_window_minutes'] ?? settingsObj?['kds_sync_window_minutes'];
+            final parsedWin = int.tryParse(rawWin?.toString().trim() ?? '');
+            if (parsedWin != null && parsedWin >= 0) kdsSyncWindowMinutes = parsedWin;
+          }
+          if (body.containsKey('direct_close_ticket') ||
+              (settingsObj != null && settingsObj.containsKey('direct_close_ticket'))) {
+            directCloseTicket = _parseBoolSetting(
+              body['direct_close_ticket'] ?? settingsObj?['direct_close_ticket'],
               fallback: false,
             );
           }
@@ -2296,6 +2450,21 @@ class SettingsService {
                 body['sales_commission_enabled'] ??
                     body['is_commission_enabled'] ??
                     s['sales_commission_enabled'],
+                fallback: false,
+              );
+            }
+            if (kdsSyncWindowMinutes == null &&
+                (body.containsKey('kds_sync_window_minutes') ||
+                    s.containsKey('kds_sync_window_minutes'))) {
+              final rawWin = body['kds_sync_window_minutes'] ?? s['kds_sync_window_minutes'];
+              final parsedWin = int.tryParse(rawWin?.toString().trim() ?? '');
+              if (parsedWin != null && parsedWin >= 0) kdsSyncWindowMinutes = parsedWin;
+            }
+            if (directCloseTicket == null &&
+                (body.containsKey('direct_close_ticket') ||
+                    s.containsKey('direct_close_ticket'))) {
+              directCloseTicket = _parseBoolSetting(
+                body['direct_close_ticket'] ?? s['direct_close_ticket'],
                 fallback: false,
               );
             }
@@ -2622,6 +2791,22 @@ class SettingsService {
       );
     } else {
       _cachedSalesCommissionEnabled = await getSalesCommissionEnabled();
+    }
+    if (kdsSyncWindowMinutes != null) {
+      await _persistKdsSyncWindowMinutesLocal(
+        kdsSyncWindowMinutes,
+        prefsOverride: prefs,
+      );
+    } else {
+      _cachedKdsSyncWindowMinutes = await getKdsSyncWindowMinutes();
+    }
+    if (directCloseTicket != null) {
+      await _persistDirectCloseTicketLocal(
+        directCloseTicket,
+        prefsOverride: prefs,
+      );
+    } else {
+      _cachedDirectCloseTicket = await getDirectCloseTicket();
     }
 
     final persistedAny = tax != null ||

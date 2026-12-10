@@ -63,6 +63,8 @@ const {
   ensureModifierSetsSchema,
   ensureSalesCommissionSchema,
   ensureLocationSchema,
+  ensureOfflinePosSchema,
+  ensureOfflinePosIndexes,
 } = require('./config/ensureSchema');
 const cryptoUtil = require('./utils/cryptoUtil');
 const { requireAuth } = require('./middleware/requireAuth');
@@ -212,6 +214,14 @@ app.get('/', (req, res) => {
   res.json({ message: '🚀 POS Flutter Backend is running', status: 'OK' });
 });
 
+app.get('/api/health', (req, res) => {
+  res.status(200).json({
+    success: true,
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // ── 404 handler ──────────────────────────────────────
 app.use((req, res) => {
   res.status(404).json({ success: false, message: 'Route not found.' });
@@ -289,9 +299,11 @@ server.listen(PORT, async () => {
   await ensureMultiTaxSchema();
   await ensureCustomerPointsSchema();
   await ensureSalesCommissionSchema();
+  await ensureOfflinePosSchema();
   await ensureTransactionsSchema();
   await ensureModifierSetsSchema();
   await ensureLocationSchema();
+  await ensureOfflinePosIndexes();
 });
 
 

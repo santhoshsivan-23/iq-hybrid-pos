@@ -184,6 +184,13 @@ abstract class ProductCache {
     bool? trackStock,
   });
 
+  /// Applies signed quantity deltas against cached products for offline sales.
+  Future<void> adjustLocalStockDelta({
+    required String businessId,
+    int? locationId,
+    required Map<int, int> qtyDeltaByProductId,
+  });
+
   /// Writes only the categories given, leaving products and other categories alone.
   Future<void> upsertCategories(
     String businessId,
@@ -487,6 +494,39 @@ class InMemoryProductCache implements ProductCache {
         stockStatus: stockStatus,
         trackStock: trackStock ?? list[idx].trackStock,
       );
+      _byScope[key] = CachedCatalog(
+        products: List.unmodifiable(list),
+        categories: current.categories,
+        modifiers: current.modifiers,
+        modifierSets: current.modifierSets,
+        syncedAt: current.syncedAt,
+      );
+    }
+  }
+
+  @override
+  Future<void> adjustLocalStockDelta({
+    required String businessId,
+    int? locationId,
+    required Map<int, int> qtyDeltaByProductId,
+  }) async {
+    if (qtyDeltaByProductId.isEmpty) return;
+    final key = _scopeKey(businessId, locationId);
+    final current = await read(businessId, locationId: locationId);
+    final list = List<ProductModel>.from(current.products);
+    var changed = false;
+    for (var i = 0; i < list.length; i++) {
+      final p = list[i];
+      final delta = qtyDeltaByProductId[p.id];
+      if (delta == null || delta == 0 || !p.trackStock) continue;
+      final nextStock = ((p.stock ?? 0) - delta) < 0 ? 0 : ((p.stock ?? 0) - delta);
+      final nextStatus = nextStock == 0
+          ? 'OutOfStock'
+          : (p.stockStatus == 'OutOfStock' ? 'InStock' : p.stockStatus);
+      list[i] = p.copyWith(stock: nextStock, stockStatus: nextStatus);
+      changed = true;
+    }
+    if (changed) {
       _byScope[key] = CachedCatalog(
         products: List.unmodifiable(list),
         categories: current.categories,

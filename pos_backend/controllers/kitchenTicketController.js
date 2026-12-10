@@ -189,9 +189,232 @@ async function fetchOrderTicketMeta(orderId) {
 
 // ── Internal: create a ticket after order insert ───────────────
 
+const _batchSyncDebounceTimers = new Map();
+const _batchSyncPendingCounts = new Map();
+
 /**
- * Called from orderController after a successful INSERT / UPDATE.
- *
+ * Throttled/debounced summary notification emitted during offline batch sync
+ * so syncing 4,000 orders never floods KDS or POS sockets with 4,000 events.
+ */
+function emitKitchenTicketsBatchSynced(businessId, locationId, { activeAddedCount = 0, syncedCount = 0 } = {}) {
+  const biz = safeStr(businessId);
+  const loc = safeInt(locationId);
+  if (!biz || !loc) return;
+
+  const key = `${biz}:${loc}`;
+  const prev = _batchSyncPendingCounts.get(key) || { activeAddedCount: 0, syncedCount: 0 };
+  _batchSyncPendingCounts.set(key, {
+    activeAddedCount: prev.activeAddedCount + (Number(activeAddedCount) || 0),
+    syncedCount: prev.syncedCount + (Number(syncedCount) || 0),
+  });
+
+  if (_batchSyncDebounceTimers.has(key)) {
+    return;
+  }
+
+  const timer = setTimeout(async () => {
+    _batchSyncDebounceTimers.delete(key);
+    const agg = _batchSyncPendingCounts.get(key) || { activeAddedCount: 0, syncedCount: 0 };
+    _batchSyncPendingCounts.delete(key);
+
+    try {
+      const [countRows] = await db.execute(
+        `SELECT
+           SUM(CASE WHEN kt.kitchen_ticket_status = 'KitchenIn' THEN 1 ELSE 0 END) AS preparing_count,
+           SUM(CASE WHEN kt.kitchen_ticket_status = 'Ready' THEN 1 ELSE 0 END) AS ready_count
+         FROM kitchen_tickets kt
+         WHERE kt.business_id = ? AND kt.location_id = ? AND kt.kitchen_ticket_status <> 'Closed'`,
+        [biz, loc]
+      );
+      const preparing = Number(countRows[0]?.preparing_count || 0);
+      const ready = Number(countRows[0]?.ready_count || 0);
+      emitToBusiness(biz, 'kitchen_tickets.batch_synced', {
+        business_id: biz,
+        location_id: loc,
+        active_added_count: agg.activeAddedCount,
+        synced_count: agg.syncedCount,
+        preparing_count: preparing,
+        ready_count: ready,
+        total_pending_kds: preparing + ready,
+        synced_at: new Date().toISOString(),
+      });
+      emitToBusiness(biz, 'orders.batch_synced', {
+        business_id: biz,
+        location_id: loc,
+        synced_count: agg.syncedCount,
+        synced_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.warn('[KitchenTicket] emitKitchenTicketsBatchSynced warning:', err.message);
+    }
+  }, 1200);
+  if (typeof timer.unref === 'function') timer.unref();
+  _batchSyncDebounceTimers.set(key, timer);
+}
+
+/**
+ * Formats an ISO/Date string or Date into a UTC MySQL DATETIME string `'YYYY-MM-DD HH:MM:SS'`.
+ */
+function toMysqlDateTimeOrNull(raw) {
+  if (!raw) return null;
+  const d = raw instanceof Date ? raw : new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/**
+ * Sync-aware idempotent upsert for offline orders reaching the backend.
+ * Honors `kdsSyncWindowMinutes` (e.g., 15 min) and `directCloseTicket` / `offlineKitchenStatus`
+ * without forcing completed/stale tickets back to KitchenIn or emitting per-order socket floods.
+ */
+async function upsertSyncedKitchenTicket(runner = db, {
+  orderId,
+  orderNumber,
+  clientOrderUuid = null,
+  orderType = 'QuickSale',
+  orderStatus = 'Completed',
+  businessId,
+  locationId = null,
+  tableId = null,
+  tableName = null,
+  customerName = null,
+  notes = null,
+  items = [],
+  newlyVoidItems = [],
+  offlineCreatedAt = null,
+  offlineKitchenStatus = null,
+  requiresKitchenPrep = true,
+  directCloseTicket = false,
+  kdsSyncWindowMinutes = 15,
+  referenceNowMs = Date.now(),
+}) {
+  const execRunner = runner || db;
+  const oid = safeInt(orderId);
+  const biz = safeStr(businessId);
+  if (!oid || !biz) return null;
+
+  let fullItems = Array.isArray(items) ? items : [];
+  if (fullItems.length === 0) {
+    try {
+      const [orderItemRows] = await execRunner.execute(
+        `SELECT id, product_id, product_name, quantity, price, total,
+                product_type, base_price, modifiers_total, combo_items_json, notes
+           FROM order_items
+          WHERE order_id = ?
+          ORDER BY id ASC`,
+        [oid]
+      );
+      if (orderItemRows.length > 0) {
+        await attachOrderItemModifiersAndCombos(execRunner, orderItemRows);
+        fullItems = orderItemRows.map((row) => {
+          const copy = { ...row };
+          delete copy.combo_items_json;
+          return copy;
+        });
+      }
+    } catch (err) {
+      console.warn('upsertSyncedKitchenTicket fetch order_items warning:', err.message);
+    }
+  }
+
+  let resolvedStatus = 'KitchenIn';
+  const normalizedOfflineKitchen = String(offlineKitchenStatus || '').trim();
+  const normalizedOrderStatus = String(orderStatus || '').trim();
+  const createdMs = offlineCreatedAt ? new Date(offlineCreatedAt).getTime() : NaN;
+  const windowMin = Number.isFinite(Number(kdsSyncWindowMinutes)) ? Number(kdsSyncWindowMinutes) : 15;
+  const isOutsideWindow =
+    windowMin > 0 &&
+    Number.isFinite(createdMs) &&
+    createdMs < (referenceNowMs - windowMin * 60 * 1000);
+
+  if (
+    normalizedOrderStatus === 'Cancelled' ||
+    !fullItems ||
+    fullItems.length === 0 ||
+    requiresKitchenPrep === false ||
+    normalizedOfflineKitchen === 'Closed' ||
+    (directCloseTicket === true && normalizedOrderStatus === 'Completed') ||
+    isOutsideWindow
+  ) {
+    resolvedStatus = 'Closed';
+  } else if (normalizedOfflineKitchen === 'Ready') {
+    resolvedStatus = 'Ready';
+  } else {
+    resolvedStatus = 'KitchenIn';
+  }
+
+  const createdMysql = toMysqlDateTimeOrNull(offlineCreatedAt) || toMysqlDateTimeOrNull(new Date());
+  const offlineCreatedMysql = toMysqlDateTimeOrNull(offlineCreatedAt);
+  const itemsJson = JSON.stringify(fullItems || []);
+  const voidItemsJson = JSON.stringify(mergeVoidItems([], newlyVoidItems || []));
+  const cleanUuid = clientOrderUuid ? safeStr(clientOrderUuid) : null;
+  const cleanNotes = notes != null && String(notes).trim() !== '' ? String(notes).trim() : null;
+  const locId = safeInt(locationId) || null;
+  const tId = tableId ? safeInt(tableId) : null;
+  const tName = tableName ? safeStr(tableName) : null;
+  const cName = customerName ? safeStr(customerName) : null;
+  const oNum = safeStr(orderNumber || 'ORD-0000').slice(0, 50);
+
+  const [resInsert] = await execRunner.execute(
+    `INSERT INTO kitchen_tickets
+       (order_id, order_number, client_order_uuid, order_type, business_id, location_id,
+        table_id, table_name, customer_name, notes, kitchen_ticket_status, items, void_items,
+        offline_created_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       order_number = VALUES(order_number),
+       client_order_uuid = COALESCE(client_order_uuid, VALUES(client_order_uuid)),
+       order_type = VALUES(order_type),
+       location_id = COALESCE(location_id, VALUES(location_id)),
+       table_id = VALUES(table_id),
+       table_name = VALUES(table_name),
+       customer_name = VALUES(customer_name),
+       notes = COALESCE(VALUES(notes), notes),
+       items = VALUES(items),
+       void_items = VALUES(void_items),
+       kitchen_ticket_status = IF(
+         kitchen_ticket_status = 'Closed' OR VALUES(kitchen_ticket_status) = 'Closed',
+         VALUES(kitchen_ticket_status),
+         VALUES(kitchen_ticket_status)
+       ),
+       updated_at = NOW()`,
+    [
+      oid,
+      oNum,
+      cleanUuid,
+      orderType === 'DineIn' ? 'DineIn' : 'QuickSale',
+      biz,
+      locId,
+      tId,
+      tName,
+      cName,
+      cleanNotes,
+      resolvedStatus,
+      itemsJson,
+      voidItemsJson,
+      offlineCreatedMysql,
+      createdMysql,
+    ]
+  );
+
+  let ticketId = resInsert && resInsert.insertId ? Number(resInsert.insertId) : 0;
+  if (!ticketId) {
+    const [ktRows] = await execRunner.execute(
+      'SELECT id FROM kitchen_tickets WHERE order_id = ? LIMIT 1',
+      [oid]
+    );
+    ticketId = ktRows[0]?.id ? Number(ktRows[0].id) : null;
+  }
+
+  return {
+    ticket_id: ticketId,
+    order_id: oid,
+    kitchen_ticket_status: resolvedStatus,
+    is_active_kds: resolvedStatus !== 'Closed',
+  };
+}
+
+/**
  * Creates or reopens a kitchen_tickets row and broadcasts
  * `kitchen_ticket_created` (new) or `kitchen_ticket_updated` (updated)
  * with the full ticket snapshot (items, void_items, totals, timestamps).
@@ -207,6 +430,11 @@ async function createTicketForOrder({
   customerName = null,
   items = [],
   newlyVoidItems = [],
+  targetStatus = 'KitchenIn',
+  clientOrderUuid = null,
+  notes = null,
+  createdAtOverride = null,
+  suppressEmit = false,
 }) {
   try {
     const orderMeta = await fetchOrderTicketMeta(orderId);
@@ -302,6 +530,13 @@ async function createTicketForOrder({
     const itemsJson = JSON.stringify(fullItems || []);
     const voidItemsJson = JSON.stringify(accumulatedVoidItems || []);
 
+    const normalizedTargetStatus = ['KitchenIn', 'Ready', 'Closed'].includes(targetStatus)
+      ? targetStatus
+      : 'KitchenIn';
+    const createdMysqlOverride = toMysqlDateTimeOrNull(createdAtOverride);
+    const cleanClientUuid = clientOrderUuid ? safeStr(clientOrderUuid) : null;
+    const cleanTicketNotes = notes != null && String(notes).trim() !== '' ? String(notes).trim() : null;
+
     let ticketId = null;
 
     if (isUpdate) {
@@ -309,7 +544,7 @@ async function createTicketForOrder({
       if (hasVoidCol) {
         await db.execute(
           `UPDATE kitchen_tickets
-              SET kitchen_ticket_status = 'KitchenIn',
+              SET kitchen_ticket_status = ?,
                   location_id = COALESCE(?, location_id),
                   items = ?,
                   void_items = ?,
@@ -318,9 +553,12 @@ async function createTicketForOrder({
                   table_id = ?,
                   table_name = ?,
                   customer_name = ?,
+                  client_order_uuid = COALESCE(client_order_uuid, ?),
+                  notes = COALESCE(?, notes),
                   updated_at = NOW()
             WHERE id = ?`,
           [
+            normalizedTargetStatus,
             resolvedLocationId,
             itemsJson,
             voidItemsJson,
@@ -329,13 +567,15 @@ async function createTicketForOrder({
             tableId ? safeInt(tableId) : null,
             tableName ? safeStr(tableName) : null,
             customerName ? safeStr(customerName) : null,
+            cleanClientUuid,
+            cleanTicketNotes,
             ticketId,
           ]
         );
       } else {
         await db.execute(
           `UPDATE kitchen_tickets
-              SET kitchen_ticket_status = 'KitchenIn',
+              SET kitchen_ticket_status = ?,
                   location_id = COALESCE(?, location_id),
                   items = ?,
                   order_number = ?,
@@ -346,6 +586,7 @@ async function createTicketForOrder({
                   updated_at = NOW()
             WHERE id = ?`,
           [
+            normalizedTargetStatus,
             resolvedLocationId,
             itemsJson,
             safeStr(orderNumber),
@@ -366,21 +607,30 @@ async function createTicketForOrder({
       if (hasVoidCol) {
         const [result] = await db.execute(
           `INSERT INTO kitchen_tickets
-             (order_id, order_number, order_type, business_id, location_id,
-              table_id, table_name, customer_name,
-              kitchen_ticket_status, items, void_items)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?, ?)`,
+             (order_id, order_number, client_order_uuid, order_type, business_id, location_id,
+              table_id, table_name, customer_name, notes,
+              kitchen_ticket_status, items, void_items${createdMysqlOverride ? ', created_at, offline_created_at' : ''})
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${createdMysqlOverride ? ', ?, ?' : ''})
+           ON DUPLICATE KEY UPDATE
+             items = VALUES(items),
+             void_items = VALUES(void_items),
+             kitchen_ticket_status = VALUES(kitchen_ticket_status),
+             updated_at = NOW()`,
           [
             orderId,
             safeStr(orderNumber),
+            cleanClientUuid,
             orderType,
             safeStr(businessId),
             resolvedLocationId,
             tableId ? safeInt(tableId) : null,
             tableName ? safeStr(tableName) : null,
             customerName ? safeStr(customerName) : null,
+            cleanTicketNotes,
+            normalizedTargetStatus,
             itemsJson,
             voidItemsJson,
+            ...(createdMysqlOverride ? [createdMysqlOverride, createdMysqlOverride] : []),
           ]
         );
         ticketId = result.insertId;
@@ -390,7 +640,7 @@ async function createTicketForOrder({
              (order_id, order_number, order_type, business_id, location_id,
               table_id, table_name, customer_name,
               kitchen_ticket_status, items)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'KitchenIn', ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             orderId,
             safeStr(orderNumber),
@@ -400,10 +650,15 @@ async function createTicketForOrder({
             tableId ? safeInt(tableId) : null,
             tableName ? safeStr(tableName) : null,
             customerName ? safeStr(customerName) : null,
+            normalizedTargetStatus,
             itemsJson,
           ]
         );
         ticketId = result.insertId;
+      }
+      if (!ticketId) {
+        const [retryRow] = await db.execute('SELECT id FROM kitchen_tickets WHERE order_id = ? LIMIT 1', [orderId]);
+        ticketId = retryRow[0]?.id || null;
       }
     }
 
@@ -424,9 +679,10 @@ async function createTicketForOrder({
       table_id: tableId,
       table_name: tableName,
       customer_name: customerName,
-      kitchen_ticket_status: 'KitchenIn',
+      kitchen_ticket_status: normalizedTargetStatus,
       items: fullItems || [],
       void_items: accumulatedVoidItems || [],
+      notes: cleanTicketNotes,
       grand_total: orderMeta.grand_total ?? 0,
       subtotal: orderMeta.subtotal ?? 0,
       terminal_name: orderMeta.terminal_name ?? null,
@@ -436,17 +692,19 @@ async function createTicketForOrder({
       updated_at: updatedAtIso,
     };
 
-    if (resolvedLocationId) {
-      emitToBusiness(
-        businessId,
-        isUpdate ? 'kitchen_ticket_updated' : 'kitchen_ticket_created',
-        payload
-      );
-    } else {
-      console.warn(`[KitchenTicket] Skipping kitchen_ticket_${isUpdate ? 'updated' : 'created'} staff emit for order ${orderId}: missing location_id.`);
-    }
-    if (tableId) {
-      emitToTable(tableId, 'kitchen_ticket_updated', payload, businessId);
+    if (!suppressEmit) {
+      if (resolvedLocationId) {
+        emitToBusiness(
+          businessId,
+          isUpdate ? 'kitchen_ticket_updated' : 'kitchen_ticket_created',
+          payload
+        );
+      } else {
+        console.warn(`[KitchenTicket] Skipping kitchen_ticket_${isUpdate ? 'updated' : 'created'} staff emit for order ${orderId}: missing location_id.`);
+      }
+      if (tableId) {
+        emitToTable(tableId, 'kitchen_ticket_updated', payload, businessId);
+      }
     }
   } catch (err) {
     console.error('createTicketForOrder failed (non-fatal):', err.message);
@@ -457,7 +715,7 @@ async function createTicketForOrder({
  * Closes any non-closed kitchen tickets when an order is cancelled/voided via
  * status update and notifies all connected KDS/ODS and Smart Ordering clients.
  */
-async function closeTicketsForOrder(orderId, businessId = null, orderFallback = {}) {
+async function closeTicketsForOrder(orderId, businessId = null, orderFallback = {}, { isVoided = true } = {}) {
   try {
     if (!orderId) return;
     const [ktRows] = await db.execute(
@@ -501,7 +759,7 @@ async function closeTicketsForOrder(orderId, businessId = null, orderFallback = 
         table_name: kt.table_name ?? orderFallback.table_name ?? null,
         customer_name: kt.customer_name ?? orderFallback.customer_name ?? null,
         kitchen_ticket_status: 'Closed',
-        is_voided: true,
+        is_voided: Boolean(isVoided),
       };
       if (locId) {
         emitToBusiness(biz, 'kitchen_ticket_closed', closedPayload);
@@ -535,6 +793,9 @@ async function getKitchenTickets(req, res) {
     }
 
     const { status = '', order_type = '' } = req.query;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = (page - 1) * limit;
 
     const VALID_TICKET_STATUSES = ['KitchenIn', 'Ready', 'Closed'];
     const VALID_TYPES = ['DineIn', 'QuickSale'];
@@ -563,7 +824,35 @@ async function getKitchenTickets(req, res) {
 
     const whereStr = where.length ? ' WHERE ' + where.join(' AND ') : '';
 
-    // Fetch tickets joined with order grand_total for the card footer
+    // Base summary counts across all active KDS tickets for tabs/badges
+    const [countRows] = await db.execute(
+      `SELECT
+         COUNT(*) AS total_count,
+         SUM(CASE WHEN kt.kitchen_ticket_status = 'KitchenIn' THEN 1 ELSE 0 END) AS preparing_count,
+         SUM(CASE WHEN kt.kitchen_ticket_status = 'Ready' THEN 1 ELSE 0 END) AS ready_count,
+         SUM(CASE WHEN COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale') = 'DineIn' THEN 1 ELSE 0 END) AS dine_in_count,
+         SUM(CASE WHEN COALESCE(NULLIF(kt.order_type, ''), o.order_type, 'QuickSale') <> 'DineIn' THEN 1 ELSE 0 END) AS quick_sale_count
+       FROM kitchen_tickets kt
+       JOIN (
+         SELECT id, order_type, order_status FROM orders WHERE business_id = ? AND ${ordLocFilter.clause}
+         UNION ALL
+         SELECT t.id, t.order_type, t.order_status FROM transactions t
+          WHERE t.business_id = ? AND ${txLocFilter.clause}
+            AND NOT EXISTS (SELECT 1 FROM orders eo WHERE eo.id = t.id)
+       ) o ON o.id = kt.order_id
+       ${whereStr}`,
+      [businessId, ...ordLocFilter.params, businessId, ...txLocFilter.params, ...params]
+    );
+    const total = Number(countRows[0]?.total_count || 0);
+    const counts = {
+      total,
+      preparing: Number(countRows[0]?.preparing_count || 0),
+      ready: Number(countRows[0]?.ready_count || 0),
+      dine_in: Number(countRows[0]?.dine_in_count || 0),
+      quick_sale: Number(countRows[0]?.quick_sale_count || 0),
+    };
+
+    // Fetch paginated tickets joined with order grand_total for the card footer
     const hasVoidCol = await hasVoidItemsColumn();
     const voidSelect = hasVoidCol ? 'kt.void_items AS ticket_void_items,' : '';
     const queryParams = [
@@ -586,6 +875,7 @@ async function getKitchenTickets(req, res) {
          COALESCE(NULLIF(kt.customer_name, ''), c.name)                    AS customer_name,
          kt.kitchen_ticket_status,
          kt.items                 AS ticket_items,
+         kt.notes                 AS notes,
          ${voidSelect}
          kt.created_at,
          kt.updated_at,
@@ -609,7 +899,8 @@ async function getKitchenTickets(req, res) {
        ) o ON o.id = kt.order_id
        LEFT JOIN customers c ON c.id = o.customer_id
        ${whereStr}
-       ORDER BY kt.created_at ASC`,
+       ORDER BY kt.created_at ASC
+       LIMIT ${limit} OFFSET ${offset}`,
       queryParams
     );
 
@@ -650,7 +941,15 @@ async function getKitchenTickets(req, res) {
       }
     }
 
-    return res.status(200).json({ success: true, tickets });
+    return res.status(200).json({
+      success: true,
+      tickets,
+      page,
+      limit,
+      total,
+      has_more: offset + tickets.length < total,
+      counts,
+    });
   } catch (error) {
     console.error('getKitchenTickets error:', error);
     return res.status(500).json({ success: false, message: 'Internal server error.' });
@@ -858,6 +1157,8 @@ async function closeTicket(req, res) {
 
 module.exports = {
   createTicketForOrder,
+  upsertSyncedKitchenTicket,
+  emitKitchenTicketsBatchSynced,
   closeTicketsForOrder,
   getKitchenTickets,
   markTicketReady,

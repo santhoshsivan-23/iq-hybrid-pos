@@ -66,7 +66,16 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   List<dynamic> _dineInOrders    = [];
   List<dynamic> _quickSaleOrders = [];
+  final Map<int, Map<String, dynamic>> _ticketsByKey = {};
   String _currentBusinessId = '';
+
+  int _currentPage = 1;
+  static const int _pageSize = 50;
+  bool _hasMore = false;
+  bool _isLoadingMore = false;
+  int _serverDineInCount = 0;
+  int _serverQuickSaleCount = 0;
+  int _serverTotalCount = 0;
 
   /// In-flight writes — prevents double-tap on action buttons.
   /// Keyed by ticket_id (not order_id) because tickets are the unit of work.
@@ -81,6 +90,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
   StreamSubscription<bool>? _connSub;
+  StreamSubscription<Map<String, dynamic>>? _batchSyncedSub;
   bool _wasDisconnected = false;
   int _fetchSeq = 0;
 
@@ -98,6 +108,22 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
     _orderSub   = SocketService.instance.onOrderChanged.listen(_onOrderChanged);
     _connSub    = SocketService.instance.onConnectionChange.listen(_onSocketConnectionChange);
+    _batchSyncedSub = SocketService.instance.onTicketsBatchSynced.listen((_) {
+      if (mounted) {
+        _fetchAllOrders(showSpinner: false);
+      }
+    });
+    _verticalScrollCtrl.addListener(_handleScrollPagination);
+    _horizontalScrollCtrl.addListener(_handleScrollPagination);
+  }
+
+  void _handleScrollPagination() {
+    if (_isLoadingMore || !_hasMore) return;
+    final ctrl = _orientation == 'Horizontal' ? _horizontalScrollCtrl : _verticalScrollCtrl;
+    if (!ctrl.hasClients) return;
+    if (ctrl.position.pixels >= ctrl.position.maxScrollExtent - 320) {
+      unawaited(_loadNextPage());
+    }
   }
 
   Future<void> _loadKdsSettings() async {
@@ -119,6 +145,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     _readySub?.cancel();
     _closedSub?.cancel();
     _connSub?.cancel();
+    _batchSyncedSub?.cancel();
+    _verticalScrollCtrl.removeListener(_handleScrollPagination);
+    _horizontalScrollCtrl.removeListener(_handleScrollPagination);
     _verticalScrollCtrl.dispose();
     _horizontalScrollCtrl.dispose();
     super.dispose();
@@ -262,12 +291,14 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
       final items = merged['items'] as List<dynamic>? ?? const [];
       if (items.isEmpty) {
+        _ticketsByKey.remove(_dedupKey(merged));
         if (dIdx >= 0) _dineInOrders.removeAt(dIdx);
         if (qIdx >= 0) _quickSaleOrders.removeAt(qIdx);
         _busyIds.remove(event.ticketId);
         return;
       }
 
+      _ticketsByKey[_dedupKey(merged)] = merged;
       if (isDineIn) {
         if (qIdx >= 0) _quickSaleOrders.removeAt(qIdx);
         if (dIdx >= 0) {
@@ -329,6 +360,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     if (!hasDineIn && !hasQuick && !_busyIds.contains(event.ticketId)) return;
 
     setState(() {
+      _ticketsByKey.removeWhere((_, t) => _matchesTicketOrOrder(t, event.ticketId, event.orderId));
       _dineInOrders.removeWhere(
         (t) => _matchesTicketOrOrder(t as Map<String, dynamic>, event.ticketId, event.orderId),
       );
@@ -347,12 +379,37 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
         _quickSaleOrders.any((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
     if (!hasMatch) return;
     setState(() {
+      _ticketsByKey.removeWhere((_, t) => _matchesTicketOrOrder(t, 0, event.orderId));
       _dineInOrders.removeWhere((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
       _quickSaleOrders.removeWhere((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId));
     });
   }
 
-  /// Loads all existing non-closed kitchen tickets once using a single API call.
+  static int _dedupKey(Map<String, dynamic> ticket) {
+    final oId = AppConstants.parseInt(ticket['order_id']);
+    if (oId > 0) return oId;
+    final tId = AppConstants.parseInt(ticket['ticket_id']);
+    return tId > 0 ? -tId : ticket.hashCode;
+  }
+
+  void _rebuildSplitListsFromMap() {
+    final dineInList = <dynamic>[];
+    final qsList = <dynamic>[];
+    for (final t in _ticketsByKey.values) {
+      final orderType = t['order_type']?.toString().toLowerCase() ?? 'quicksale';
+      if (orderType == 'dinein') {
+        dineInList.add(t);
+      } else {
+        qsList.add(t);
+      }
+    }
+    _sortTicketList(dineInList);
+    _sortTicketList(qsList);
+    _dineInOrders = dineInList;
+    _quickSaleOrders = qsList;
+  }
+
+  /// Loads Page 1 of non-closed kitchen tickets using server-side pagination (50 cards/page).
   Future<void> _fetchAllOrders({bool showSpinner = true}) async {
     final seq = ++_fetchSeq;
     if (showSpinner) setState(() => _isLoading = true);
@@ -361,9 +418,10 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       final currentBiz = await SettingsService.resolveCurrentBusinessId();
       _currentBusinessId = currentBiz.trim();
 
-      // Single API call retrieving both DineIn and QuickSale tickets.
       final res = await OrderService.instance.getKitchenTickets(
         businessId: currentBiz,
+        page: 1,
+        limit: _pageSize,
       );
 
       if (!mounted || seq != _fetchSeq) return;
@@ -372,37 +430,68 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
           ? (res['tickets'] as List<dynamic>? ?? [])
           : <dynamic>[];
 
-      final dineInList = <dynamic>[];
-      final qsList = <dynamic>[];
-      final seenTicketIds = <int>{};
-      final seenOrderIds = <int>{};
-
+      _ticketsByKey.clear();
       for (final raw in allTickets) {
         if (raw is! Map) continue;
         final ticket = Map<String, dynamic>.from(raw);
-        final tId = AppConstants.parseInt(ticket['ticket_id']);
-        final oId = AppConstants.parseInt(ticket['order_id']);
-        if (tId > 0 && !seenTicketIds.add(tId)) continue;
-        if (oId > 0 && !seenOrderIds.add(oId)) continue;
-
-        final orderType = ticket['order_type']?.toString().toLowerCase() ?? 'quicksale';
-        if (orderType == 'dinein') {
-          dineInList.add(ticket);
-        } else {
-          qsList.add(ticket);
-        }
+        _ticketsByKey[_dedupKey(ticket)] = ticket;
       }
 
-      _sortTicketList(dineInList);
-      _sortTicketList(qsList);
+      final counts = res['counts'] is Map ? Map<String, dynamic>.from(res['counts'] as Map) : const {};
+      final hasMore = res['has_more'] == true;
 
       setState(() {
-        _dineInOrders    = dineInList;
-        _quickSaleOrders = qsList;
-        _isLoading       = false;
+        _currentPage = 1;
+        _hasMore = hasMore;
+        _isLoadingMore = false;
+        _rebuildSplitListsFromMap();
+        _serverDineInCount = counts.containsKey('dine_in')
+            ? AppConstants.parseInt(counts['dine_in'])
+            : _dineInOrders.length;
+        _serverQuickSaleCount = counts.containsKey('quick_sale')
+            ? AppConstants.parseInt(counts['quick_sale'])
+            : _quickSaleOrders.length;
+        _serverTotalCount = counts.containsKey('total')
+            ? AppConstants.parseInt(counts['total'])
+            : _ticketsByKey.length;
+        _isLoading = false;
       });
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _loadNextPage() async {
+    if (_isLoadingMore || !_hasMore) return;
+    final nextPage = _currentPage + 1;
+    setState(() => _isLoadingMore = true);
+
+    try {
+      final currentBiz = _currentBusinessId.isNotEmpty
+          ? _currentBusinessId
+          : await SettingsService.resolveCurrentBusinessId();
+      final res = await OrderService.instance.getKitchenTickets(
+        businessId: currentBiz,
+        page: nextPage,
+        limit: _pageSize,
+      );
+      if (!mounted) return;
+      final moreTickets = res['success'] == true
+          ? (res['tickets'] as List<dynamic>? ?? [])
+          : <dynamic>[];
+      for (final raw in moreTickets) {
+        if (raw is! Map) continue;
+        final ticket = Map<String, dynamic>.from(raw);
+        _ticketsByKey[_dedupKey(ticket)] = ticket;
+      }
+      setState(() {
+        _currentPage = nextPage;
+        _hasMore = res['has_more'] == true;
+        _isLoadingMore = false;
+        _rebuildSplitListsFromMap();
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingMore = false);
     }
   }
 
@@ -508,6 +597,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
     // Optimistic removal from the board.
     setState(() {
+      _ticketsByKey.removeWhere(
+        (_, t) => AppConstants.parseInt(t['ticket_id']) == ticketId,
+      );
       _dineInOrders.removeWhere(
         (t) => AppConstants.parseInt((t as Map<String, dynamic>)['ticket_id']) == ticketId,
       );
@@ -524,6 +616,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
       // Roll back
       final orderType = ticket['order_type'] as String? ?? '';
       setState(() {
+        _ticketsByKey[_dedupKey(ticket)] = ticket;
         if (orderType == 'DineIn') {
           _dineInOrders.insert(0, ticket);
         } else {
@@ -599,6 +692,37 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                           child: _buildOrderList(activeOrders),
                         ),
             ),
+            if (_hasMore || _isLoadingMore)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  border: Border(top: BorderSide(color: Color(0xFFE5E7EB))),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (_isLoadingMore) ...[
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.posGreen),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('Loading more tickets...', style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600)),
+                    ] else
+                      TextButton.icon(
+                        onPressed: _loadNextPage,
+                        icon: const Icon(Icons.expand_more_rounded, size: 18, color: AppConstants.posGreen),
+                        label: Text(
+                          'Load More Tickets (${activeOrders.length} shown)',
+                          style: GoogleFonts.inter(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppConstants.posGreen),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -608,8 +732,9 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   // â”€â”€ TOP BAR â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   Widget _buildTopBar({required int bothCount}) {
-    final dineInCount    = _dineInOrders.length;
-    final quickSaleCount = _quickSaleOrders.length;
+    final dineInCount    = _serverDineInCount > _dineInOrders.length ? _serverDineInCount : _dineInOrders.length;
+    final quickSaleCount = _serverQuickSaleCount > _quickSaleOrders.length ? _serverQuickSaleCount : _quickSaleOrders.length;
+    final effectiveBothCount = _serverTotalCount > bothCount ? _serverTotalCount : bothCount;
 
     return Container(
       width: double.infinity,
@@ -697,7 +822,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
                 _buildTabButton(
                   tab: KitchenModeTab.both,
                   label: 'Both',
-                  count: bothCount,
+                  count: effectiveBothCount,
                   icon: Icons.auto_awesome_mosaic_rounded,
                   activeColor: AppConstants.posGreen,
                 ),

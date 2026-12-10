@@ -6,6 +6,7 @@ import '../data/floor_table_cache.dart';
 import '../data/floor_table_repository.dart';
 import '../data/order_sqlite.dart';
 import '../models/floor_table_model.dart';
+import '../services/app_mode_controller.dart';
 import '../services/auth_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
@@ -280,6 +281,10 @@ class FloorPlanState extends ChangeNotifier {
   ///
   /// Repeated calls (e.g. during normal screen navigation) are no-ops.
   Future<bool> syncTableStatusesOnLaunch() async {
+    if (AppModeController.instance.isOfflineMode) {
+      await ensureLoaded();
+      return true;
+    }
     if (_hasTriggeredLaunchStatusSync) {
       return await (_launchStatusSyncFuture ?? Future<bool>.value(false));
     }
@@ -307,6 +312,7 @@ class FloorPlanState extends ChangeNotifier {
   /// Refreshes table statuses cleanly after a Socket.IO reconnection so any
   /// table transitions missed during a network dropout are recovered.
   Future<bool> syncTableStatusesAfterReconnect() async {
+    if (AppModeController.instance.isOfflineMode) return false;
     if (_isRefreshing || _isReconnectSyncing) return false;
     _isReconnectSyncing = true;
     try {

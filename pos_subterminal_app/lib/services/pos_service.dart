@@ -3,9 +3,11 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
+import '../data/offline_order_sqlite.dart';
 import '../models/models.dart';
 import '../models/tax_model.dart';
 import '../utils/order_pricing.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 import 'location_service.dart';
 import 'settings_service.dart';
@@ -266,6 +268,10 @@ class PosService {
     int? locationId,
     String? businessId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {'requestSucceeded': true, 'isOpen': true, 'offline': true};
+    }
+
     try {
       final bizId = await _resolveBusinessId(businessId);
       final locId = await _resolveLocationId(locationId);
@@ -817,6 +823,10 @@ class PosService {
     String? businessId,
     int? locationId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return const ActiveTableOrder.unavailable();
+    }
+
     try {
       final bizId = await _resolveBusinessId(businessId);
       final locId = await _resolveLocationId(locationId);
@@ -926,6 +936,72 @@ class PosService {
           )
           .toList(),
     );
+
+    if (AppModeController.instance.isOfflineMode) {
+      if (orderType == typeDineIn) {
+        return {
+          'success': false,
+          'message':
+              'Primary POS Offline Mode does not support Dine-In ordering from Sub-Terminals.',
+        };
+      }
+      final resolvedBizId = await _resolveBusinessId(businessId);
+      final resolvedLocId = await _resolveLocationId(locationId);
+      final user = await AuthService.instance.getStoredUser();
+      final offlinePayload = <String, dynamic>{
+        'client_order_uuid': AppModeController.generateUuidV4(),
+        'offline_created_at': DateTime.now().toUtc().toIso8601String(),
+        if (resolvedBizId.isNotEmpty) 'business_id': resolvedBizId,
+        if (resolvedLocId != null && resolvedLocId > 0)
+          'location_id': resolvedLocId,
+        'terminal_id': _terminal?.id,
+        if (_terminal != null) 'terminal_name': _terminal!.terminalName,
+        if (_terminal != null) 'terminal_type': _terminal!.terminalType,
+        if (user != null) 'created_by_user_id': user.id,
+        if (user != null) 'created_by_username': user.username,
+        'items': items.map((i) => i.toOrderItem()).toList(),
+        'subtotal': pricing.subtotal,
+        'discount_type': discountType,
+        'discount_value': discountValue,
+        'discount_amount': pricing.normalDiscountAmount,
+        'tax_percentage': pricing.taxPercentage,
+        'tax_amount': pricing.taxAmount,
+        'tax_group_id': pricing.taxGroupId,
+        if (pricing.taxGroupName != null && pricing.taxGroupName!.isNotEmpty)
+          'tax_group_name': pricing.taxGroupName,
+        if (pricing.taxBreakdown.isNotEmpty)
+          'tax_breakdown': pricing.taxBreakdown.map((t) => t.toJson()).toList(),
+        if (pricing.itemTaxBreakdowns.isNotEmpty)
+          'item_tax_breakdowns':
+              pricing.itemTaxBreakdowns.map((t) => t.toJson()).toList(),
+        'original_amount': pricing.originalAmount,
+        'round_off_amount': pricing.roundOffAmount,
+        'payable_amount': pricing.payableAmount,
+        'round_off_enabled': pricing.roundOffEnabled,
+        'round_off_type': pricing.roundOffType,
+        'round_off_value': pricing.roundOffValue,
+        'grand_total': pricing.payableAmount,
+        'order_status': orderStatus,
+        'offline_kitchen_status':
+            orderStatus == 'Completed' ? 'KitchenIn' : 'Pending',
+        'requires_kitchen_prep': true,
+        'order_type': orderType,
+        'customer_name': customerName,
+        'payment_method': paymentMethod,
+      };
+
+      final saved = await OfflineOrderSqlite.instance.saveOfflineQuickSaleOrder(
+        offlinePayload,
+      );
+      return {
+        'success': true,
+        'offline': true,
+        'order_id': saved['id'],
+        'order_number': saved['order_number'],
+        'client_order_uuid': saved['client_order_uuid'],
+        'order': saved,
+      };
+    }
 
     try {
       final resolvedBizId = await _resolveBusinessId(businessId);

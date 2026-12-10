@@ -29,6 +29,7 @@ import '../screens/kitchen_in_screen.dart';
 import '../screens/kitchen_in_t_screen.dart';
 import '../screens/smart_ordering_screen.dart';
 import '../screens/sales_history_screen.dart';
+import '../screens/offline_sales_history_screen.dart';
 import '../screens/printers_screen.dart';
 import '../screens/reports_screen.dart';
 import '../screens/analytics_dashboard_screen.dart';
@@ -260,6 +261,8 @@ class _MainScreenState extends State<MainScreen> {
         return SalesHistoryScreen(
           onMenuToggle: _toggleSidebar,
         );
+      case PosSection.offlineSalesHistory:
+        return const OfflineSalesHistoryScreen();
       case PosSection.cashShifts:
         return const CashShiftsScreen(showDrawerPill: false);
       case PosSection.inventory:

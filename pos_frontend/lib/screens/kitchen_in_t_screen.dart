@@ -417,7 +417,7 @@ class KitchenInTScreenState extends State<KitchenInTScreen> {
   /// - KitchenIn status: executes exact Dine-In table-cart Void functionality
   Future<void> _voidOrder(Map<String, dynamic> order) async {
     final orderId = AppConstants.parseInt(order['id']);
-    if (orderId <= 0 || _busyIds.contains(orderId)) return;
+    if (orderId == 0 || _busyIds.contains(orderId)) return;
 
     final orderNum = order['order_number'] as String? ?? 'ORD-0000';
 

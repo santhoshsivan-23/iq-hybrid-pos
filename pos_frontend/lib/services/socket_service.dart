@@ -341,6 +341,8 @@ class SocketService {
 
   // Explicitly business-wide configuration/module events (all locations)
   final _businessEventCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final _ticketsBatchSyncedCtrl = StreamController<Map<String, dynamic>>.broadcast();
+  final _ordersBatchSyncedCtrl = StreamController<Map<String, dynamic>>.broadcast();
 
   /// Orders rung up elsewhere in the business. Events from this device's own
   /// terminal are filtered out — the screen that placed the order already knows.
@@ -375,6 +377,8 @@ class SocketService {
 
   /// Explicitly allowlisted business-wide events targeting all locations.
   Stream<Map<String, dynamic>> get onBusinessEvent => _businessEventCtrl.stream;
+  Stream<Map<String, dynamic>> get onTicketsBatchSynced => _ticketsBatchSyncedCtrl.stream;
+  Stream<Map<String, dynamic>> get onOrdersBatchSynced => _ordersBatchSyncedCtrl.stream;
 
   // ── Kitchen-ticket streams ────────────────────────────────
 
@@ -522,6 +526,8 @@ class SocketService {
     'kitchen_ticket_updated',
     'kitchen_ticket_ready',
     'kitchen_ticket_closed',
+    'kitchen_tickets.batch_synced',
+    'orders.batch_synced',
     'table.updated',
     'terminal.updated',
     'cash_float:opened',
@@ -697,6 +703,14 @@ class SocketService {
         final event = _parseTicket(payload);
         if (event == null) return false;
         _ticketClosedCtrl.add(event);
+        return true;
+
+      case 'kitchen_tickets.batch_synced':
+        _ticketsBatchSyncedCtrl.add(payload);
+        return true;
+
+      case 'orders.batch_synced':
+        _ordersBatchSyncedCtrl.add(payload);
         return true;
 
       case 'table.updated':

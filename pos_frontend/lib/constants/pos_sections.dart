@@ -13,6 +13,7 @@ enum PosSection {
   kitchenInT,
   smartOrdering,
   salesHistory,
+  offlineSalesHistory,
   cashShifts,
   inventory,
   categories,
@@ -48,6 +49,8 @@ extension PosSectionInfo on PosSection {
         return 'Smart Ordering';
       case PosSection.salesHistory:
         return 'Sales History';
+      case PosSection.offlineSalesHistory:
+        return 'Offline Sales History';
       case PosSection.cashShifts:
         return 'Cash Register Shifts';
       case PosSection.inventory:
@@ -97,6 +100,8 @@ extension PosSectionInfo on PosSection {
         return Icons.smartphone_rounded;
       case PosSection.salesHistory:
         return Icons.history_rounded;
+      case PosSection.offlineSalesHistory:
+        return Icons.offline_pin_rounded;
       case PosSection.cashShifts:
         return Icons.account_balance_wallet_rounded;
       case PosSection.inventory:
@@ -162,6 +167,7 @@ const List<PosSection> kHeaderSettingsSections = [
   PosSection.terminals,
   PosSection.cashShifts,
   PosSection.salesHistory,
+  PosSection.offlineSalesHistory,
   PosSection.inventory,
   PosSection.categories,
   PosSection.reports,

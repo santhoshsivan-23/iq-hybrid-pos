@@ -190,6 +190,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _draftKdsGridColumns = 1;
   String _savedKdsOrientation = 'Vertical';
   String _draftKdsOrientation = 'Vertical';
+  int _savedKdsSyncWindowMinutes = 15;
+  int _draftKdsSyncWindowMinutes = 15;
+  bool _savedDirectCloseTicket = false;
+  bool _draftDirectCloseTicket = false;
   _CardFeedback? _gridFeedback;
 
   // ── Card 2: Floor & table management ────────────────────
@@ -491,6 +495,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final odsCols = await SettingsService.instance.getOdsCardGridColumns();
     final kdsCols = await SettingsService.instance.getKdsCardGridColumns();
     final kdsOri = await SettingsService.instance.getKdsOrientation();
+    final kdsWin = await SettingsService.instance.getKdsSyncWindowMinutes();
+    final directClose = await SettingsService.instance.getDirectCloseTicket();
     if (!mounted) return;
     setState(() {
       _savedGridColumns = cols;
@@ -503,6 +509,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _draftKdsGridColumns = kdsCols;
       _savedKdsOrientation = kdsOri;
       _draftKdsOrientation = kdsOri;
+      _savedKdsSyncWindowMinutes = kdsWin;
+      _draftKdsSyncWindowMinutes = kdsWin;
+      _savedDirectCloseTicket = directClose;
+      _draftDirectCloseTicket = directClose;
       _isLoadingGrid = false;
     });
   }
@@ -510,7 +520,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool get _isGridDirty {
     final isDineIn = BusinessModuleService.instance.isDineInEnabled();
     final productDirty = _draftGridColumns != _savedGridColumns ||
-        _draftShowProductImages != _savedShowProductImages;
+        _draftShowProductImages != _savedShowProductImages ||
+        _draftKdsSyncWindowMinutes != _savedKdsSyncWindowMinutes ||
+        _draftDirectCloseTicket != _savedDirectCloseTicket;
     if (!isDineIn) return productDirty;
     return productDirty ||
         _draftOdsGridColumns != _savedOdsGridColumns ||
@@ -529,21 +541,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final okOdsCols = await SettingsService.instance.setOdsCardGridColumns(_draftOdsGridColumns);
     final okKdsCols = await SettingsService.instance.setKdsCardGridColumns(_draftKdsGridColumns);
     final okKdsOri = await SettingsService.instance.setKdsOrientation(_draftKdsOrientation);
+    final okKdsWin = await SettingsService.instance.setKdsSyncWindowMinutes(_draftKdsSyncWindowMinutes);
+    final okDirectClose = await SettingsService.instance.setDirectCloseTicket(_draftDirectCloseTicket);
     if (!mounted) return;
 
     setState(() {
       _isSavingGrid = false;
-      if (okCols && okImages && okOdsCols && okKdsCols && okKdsOri) {
+      if (okCols && okImages && okOdsCols && okKdsCols && okKdsOri && okKdsWin && okDirectClose) {
         _savedGridColumns = _draftGridColumns;
         _savedShowProductImages = _draftShowProductImages;
         _savedOdsGridColumns = _draftOdsGridColumns;
         _savedKdsGridColumns = _draftKdsGridColumns;
         _savedKdsOrientation = _draftKdsOrientation;
+        _savedKdsSyncWindowMinutes = _draftKdsSyncWindowMinutes;
+        _savedDirectCloseTicket = _draftDirectCloseTicket;
         final isDineIn = BusinessModuleService.instance.isDineInEnabled();
         _gridFeedback = _CardFeedback(
           isDineIn
-              ? 'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation) (saved to SQLite).'
-              : 'Grid settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"} (saved to SQLite).',
+              ? 'Grid & KDS settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, ODS $_draftOdsGridColumns/row, KDS $_draftKdsGridColumns/row ($_draftKdsOrientation), sync window ${_draftKdsSyncWindowMinutes == 0 ? "All" : "$_draftKdsSyncWindowMinutes min"}, direct close ${_draftDirectCloseTicket ? "ON" : "OFF"}.'
+              : 'Grid & KDS settings saved — $_draftGridColumns products/row, images ${_draftShowProductImages ? "enabled" : "hidden"}, sync window ${_draftKdsSyncWindowMinutes == 0 ? "All" : "$_draftKdsSyncWindowMinutes min"}, direct close ${_draftDirectCloseTicket ? "ON" : "OFF"}.',
         );
       } else {
         _gridFeedback = const _CardFeedback(
@@ -3183,6 +3199,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ],
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 18),
+                // ── KDS Recovery Passing Time Window (Minutes) ──
+                Text(
+                  'KDS Ticket Passing Time Window',
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppConstants.posTextDark,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'When switching Offline → Online, only send offline orders placed within the selected recent minutes to Kitchen Mode (KDS). Older orders remain saved in backend history as Closed.',
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: AppConstants.posTextMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final entry in const [
+                      (15, '15 Minutes'),
+                      (30, '30 Minutes'),
+                      (60, '60 Minutes'),
+                      (0, 'All Orders'),
+                    ])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _draftKdsSyncWindowMinutes == entry.$1,
+                        selectedColor: const Color(0xFFF59E0B),
+                        backgroundColor: const Color(0xFFF3F4F6),
+                        labelStyle: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: _draftKdsSyncWindowMinutes == entry.$1
+                              ? Colors.white
+                              : AppConstants.posTextDark,
+                        ),
+                        onSelected: (_) => setState(() {
+                          _draftKdsSyncWindowMinutes = entry.$1;
+                          _gridFeedback = null;
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+                const Divider(color: Color(0xFFF3F4F6), height: 1),
+                const SizedBox(height: 14),
+                // ── Direct Close Ticket on Complete Order ──
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: AppConstants.posGreen,
+                  title: Text(
+                    'Direct Close Ticket on Complete Order',
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppConstants.posTextDark,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'When ON, completing an order automatically closes its kitchen ticket (KDS). Stored locally for instant offline support. When OFF, existing KDS workflow runs unchanged.',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      color: AppConstants.posTextMedium,
+                    ),
+                  ),
+                  value: _draftDirectCloseTicket,
+                  onChanged: (val) => setState(() {
+                    _draftDirectCloseTicket = val;
+                    _gridFeedback = null;
+                  }),
+                ),
               ],
             ),
       footer: _isLoadingGrid

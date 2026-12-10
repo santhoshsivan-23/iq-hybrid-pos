@@ -36,6 +36,68 @@ const {
   getDefaultLocationForBusiness,
 } = require('../utils/locationValidator');
 
+const KDS_SYNC_WINDOW_MINUTES_KEY = 'kds_sync_window_minutes';
+const DIRECT_CLOSE_TICKET_KEY = 'direct_close_ticket';
+
+/**
+ * Parses `kds_sync_window_minutes`: 0 means "All Orders", positive ints
+ * define the lookback window in minutes (defaults to 15 when unset/invalid).
+ */
+function parseKdsSyncWindowMinutes(raw, fallback = 15) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const n = parseInt(String(raw).trim(), 10);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return n;
+}
+
+/**
+ * Parses `direct_close_ticket` boolean flag (defaults to false).
+ */
+function parseDirectCloseTicket(raw, fallback = false) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  return parseBooleanSetting(raw, fallback);
+}
+
+/**
+ * Reads KDS sync window and Direct Close Ticket settings for a business/location.
+ */
+async function getKdsAndTicketSettings(runner, businessId, locationId = null) {
+  const bId = String(businessId || '').trim();
+  if (!bId) {
+    return { kds_sync_window_minutes: 15, direct_close_ticket: false };
+  }
+  let loc = locationId != null ? Number(locationId) : null;
+  if (!loc || !Number.isFinite(loc) || loc <= 0) {
+    const defLoc = await getDefaultLocationForBusiness(bId, runner);
+    loc = defLoc ? Number(defLoc.id) : 0;
+  }
+
+  const [rows] = await runner.execute(
+    `SELECT setting_key, setting_value
+       FROM settings
+      WHERE business_id = ?
+        AND location_id IN (?, 0)
+        AND setting_key IN (?, ?)
+      ORDER BY location_id DESC`,
+    [bId, loc, KDS_SYNC_WINDOW_MINUTES_KEY, DIRECT_CLOSE_TICKET_KEY]
+  );
+
+  const map = {};
+  for (const r of rows) {
+    if (map[r.setting_key] === undefined) {
+      map[r.setting_key] = r.setting_value;
+    }
+  }
+  return {
+    kds_sync_window_minutes: parseKdsSyncWindowMinutes(map[KDS_SYNC_WINDOW_MINUTES_KEY], 15),
+    direct_close_ticket: parseDirectCloseTicket(map[DIRECT_CLOSE_TICKET_KEY], false),
+  };
+}
+
 async function resolveReadLocationId(req, businessId) {
   if (req.locationScope === 'single' && req.locationId) {
     return Number(req.locationId);
@@ -71,6 +133,10 @@ async function getSettings(req, res) {
     settingsObj[QR_ORDER_TYPE_KEY] = String(qrOrderType);
 
     const customerCfg = applyCustomerSettingsDefaults(settingsObj);
+    const kdsSyncWindowMinutes = parseKdsSyncWindowMinutes(settingsObj[KDS_SYNC_WINDOW_MINUTES_KEY], 15);
+    const directCloseTicket = parseDirectCloseTicket(settingsObj[DIRECT_CLOSE_TICKET_KEY], false);
+    settingsObj[KDS_SYNC_WINDOW_MINUTES_KEY] = String(kdsSyncWindowMinutes);
+    settingsObj[DIRECT_CLOSE_TICKET_KEY] = directCloseTicket ? 'true' : 'false';
 
     const [bizTaxCfg, taxes, taxGroups, pointsCfg, salesCommissionEnabled] = await Promise.all([
       getBusinessTaxConfig(db, businessId, { locationId }),
@@ -106,6 +172,8 @@ async function getSettings(req, res) {
       customer_points_enabled: customerCfg.customer_points_enabled,
       sales_commission_enabled: Boolean(salesCommissionEnabled),
       is_commission_enabled: Boolean(salesCommissionEnabled),
+      kds_sync_window_minutes: kdsSyncWindowMinutes,
+      direct_close_ticket: directCloseTicket,
       settings: settingsObj,
     });
   } catch (error) {
@@ -127,10 +195,17 @@ async function upsertSettingRow(businessId, locationId, settingKey, settingValue
 }
 
 async function saveStandardSetting(businessId, locationId, keyStr, rawVal) {
-  const defaultBool = CUSTOMER_SETTING_DEFAULTS[keyStr] ?? false;
-  const valStr = isCustomerBooleanSettingKey(keyStr)
-    ? formatBooleanSetting(rawVal, keyStr === PHONE_ONLY_KEY ? true : defaultBool)
-    : String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
+  let valStr;
+  if (keyStr === KDS_SYNC_WINDOW_MINUTES_KEY) {
+    valStr = String(parseKdsSyncWindowMinutes(rawVal, 15));
+  } else if (keyStr === DIRECT_CLOSE_TICKET_KEY) {
+    valStr = formatBooleanSetting(rawVal, false);
+  } else if (isCustomerBooleanSettingKey(keyStr)) {
+    const defaultBool = CUSTOMER_SETTING_DEFAULTS[keyStr] ?? false;
+    valStr = formatBooleanSetting(rawVal, keyStr === PHONE_ONLY_KEY ? true : defaultBool);
+  } else {
+    valStr = String(rawVal !== undefined && rawVal !== null ? rawVal : '').trim();
+  }
 
   await upsertSettingRow(businessId, locationId, keyStr, valStr);
 
@@ -462,6 +537,10 @@ async function syncSettings(req, res) {
     settingsObj[POINTS_REDEEM_AMOUNT_KEY] = pointsCfg.points_redeem_amount.toFixed(2);
 
     const customerCfg = applyCustomerSettingsDefaults(settingsObj);
+    const kdsSyncWindowMinutes = parseKdsSyncWindowMinutes(settingsObj[KDS_SYNC_WINDOW_MINUTES_KEY], 15);
+    const directCloseTicket = parseDirectCloseTicket(settingsObj[DIRECT_CLOSE_TICKET_KEY], false);
+    settingsObj[KDS_SYNC_WINDOW_MINUTES_KEY] = String(kdsSyncWindowMinutes);
+    settingsObj[DIRECT_CLOSE_TICKET_KEY] = directCloseTicket ? 'true' : 'false';
 
     const roundOffEnabled = settingsObj.round_off_enabled === 'true' || settingsObj.round_off_enabled === '1';
     const roundOffType = settingsObj.round_off_type || 'Round Up';
@@ -510,6 +589,8 @@ async function syncSettings(req, res) {
       customer_points_enabled: customerCfg.customer_points_enabled,
       sales_commission_enabled: Boolean(salesCommissionEnabled),
       is_commission_enabled: Boolean(salesCommissionEnabled),
+      kds_sync_window_minutes: kdsSyncWindowMinutes,
+      direct_close_ticket: directCloseTicket,
       floors,
       tables: formattedTables,
       payment_methods: paymentMethods,
@@ -560,4 +641,7 @@ module.exports = {
   updateSetting,
   syncSettings,
   getTaxSettings,
+  parseKdsSyncWindowMinutes,
+  parseDirectCloseTicket,
+  getKdsAndTicketSettings,
 };

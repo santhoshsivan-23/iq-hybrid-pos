@@ -6,6 +6,7 @@ const {
   closeTicketsForOrder,
   readVoidItemsByOrderIds,
 } = require('./kitchenTicketController');
+const { getKdsAndTicketSettings } = require('./settingsController');
 const { getActiveShiftFromCache, setActiveShiftInCache } = require('./cashFloatController');
 const {
   round2,
@@ -1808,6 +1809,7 @@ async function createOrder(req, res) {
       coupon_code = null,
       coupon_quantity = 1,
       coupons = null,
+      notes = null,
     } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -1860,6 +1862,7 @@ async function createOrder(req, res) {
         quantity: parsedQty,
         price,
         total: itemTotal,
+        notes: rawItem.notes != null && String(rawItem.notes).trim() !== '' ? String(rawItem.notes).trim() : null,
       });
     }
 
@@ -2254,6 +2257,8 @@ async function createOrder(req, res) {
     const previousItemQuantities = new Map();
     let previousKitchenLines = new Map();
 
+    const orderNotesVal = notes != null && String(notes).trim() !== '' ? String(notes).trim() : null;
+
     if (typeVal === 'DineIn' && tId && statusVal === 'KitchenIn') {
       const [existingOrders] = await conn.execute(
         `SELECT id, order_number FROM transactions WHERE table_id = ? AND order_type = 'DineIn' AND order_status = 'KitchenIn' ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
@@ -2280,6 +2285,7 @@ async function createOrder(req, res) {
             customer_id = COALESCE(?, customer_id),
             payment_method = ?,
             split_payments = ?,
+            notes = COALESCE(?, notes),
             terminal_id = COALESCE(terminal_id, ?), terminal_name = COALESCE(terminal_name, ?),
             terminal_type = COALESCE(terminal_type, ?),
             location_id = COALESCE(location_id, ?),
@@ -2294,6 +2300,7 @@ async function createOrder(req, res) {
             appliedCouponId, appliedCouponCode, couponDiscountAmt, couponBeforeGstAmt, couponAfterGstAmt, couponDeductionMode, appliedCouponsJson,
             paxVal, paxVal,
             resolvedCustomerId, finalPaymentMethod, splitJson,
+            orderNotesVal,
             termId, termName, termType, orderLocationId, userId, userName,
             cashShiftId,
             orderId,
@@ -2365,6 +2372,7 @@ async function createOrder(req, res) {
         username: userName,
         cash_shift_id: cashShiftId,
         order_source: orderSource,
+        notes: orderNotesVal,
       });
       orderId = insertId;
     }
@@ -2379,8 +2387,8 @@ async function createOrder(req, res) {
       const [insItem] = await conn.execute(
         `INSERT INTO order_items
            (order_id, business_id, location_id, product_id, product_name, quantity, price, total, tax_breakdown,
-            product_type, base_price, modifiers_total, combo_items_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            product_type, base_price, modifiers_total, combo_items_json, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           orderId,
           businessId,
@@ -2395,6 +2403,7 @@ async function createOrder(req, res) {
           item.base_price != null ? item.base_price : item.price,
           item.modifiers_total != null ? item.modifiers_total : 0,
           item.combo_items_json || null,
+          item.notes || null,
         ]
       );
       const insertedItemId = insItem.insertId;
@@ -2595,20 +2604,57 @@ async function createOrder(req, res) {
     }
 
     // Create or update the kitchen-display ticket (runs post-commit using db pool).
+    let directCloseTicket = false;
+    if (statusVal === 'Completed') {
+      const rawDirectClose = req.body?.direct_close_ticket;
+      if (rawDirectClose !== undefined && rawDirectClose !== null) {
+        directCloseTicket = rawDirectClose === true || rawDirectClose === 'true' || rawDirectClose === 1 || rawDirectClose === '1';
+      } else {
+        const kdsCfg = await getKdsAndTicketSettings(db, businessId, orderLocationId);
+        directCloseTicket = Boolean(kdsCfg.direct_close_ticket);
+      }
+    }
+
     if (typeVal === 'DineIn') {
-      await createTicketForOrder({
-        orderId,
-        orderNumber: finalOrderNum,
-        orderType: typeVal,
-        businessId,
-        locationId: orderLocationId,
-        tableId: tId,
-        tableName: tName,
-        customerName: customerVal,
-        items: normalizedItems,
-        newlyVoidItems: newlyVoidedKitchenItems,
-      });
+      if (statusVal === 'Completed' && directCloseTicket) {
+        await createTicketForOrder({
+          orderId,
+          orderNumber: finalOrderNum,
+          orderType: typeVal,
+          businessId,
+          locationId: orderLocationId,
+          tableId: tId,
+          tableName: tName,
+          customerName: customerVal,
+          notes: orderNotesVal,
+          items: normalizedItems,
+          newlyVoidItems: newlyVoidedKitchenItems,
+          targetStatus: 'Closed',
+          suppressEmit: true,
+        });
+        await closeTicketsForOrder(
+          orderId,
+          businessId,
+          { order_number: finalOrderNum, order_type: typeVal, location_id: orderLocationId, table_id: tId, table_name: tName, customer_name: customerVal },
+          { isVoided: false }
+        );
+      } else {
+        await createTicketForOrder({
+          orderId,
+          orderNumber: finalOrderNum,
+          orderType: typeVal,
+          businessId,
+          locationId: orderLocationId,
+          tableId: tId,
+          tableName: tName,
+          customerName: customerVal,
+          notes: orderNotesVal,
+          items: normalizedItems,
+          newlyVoidItems: newlyVoidedKitchenItems,
+        });
+      }
     } else if (typeVal === 'QuickSale' && (statusVal === 'Completed' || statusVal === 'KitchenIn')) {
+      const qsDirectClose = statusVal === 'Completed' && directCloseTicket;
       await createTicketForOrder({
         orderId,
         orderNumber: finalOrderNum,
@@ -2618,7 +2664,10 @@ async function createOrder(req, res) {
         tableId: null,
         tableName: null,
         customerName: customerVal,
+        notes: orderNotesVal,
         items: normalizedItems,
+        targetStatus: qsDirectClose ? 'Closed' : 'KitchenIn',
+        suppressEmit: qsDirectClose,
       });
     }
 
@@ -4103,7 +4152,45 @@ async function updateOrderStatus(req, res) {
 
         // When any QuickSale order transitions to KitchenIn or Completed, create its
         // kitchen-display ticket if one does not exist yet.
-        if (order_status === 'KitchenIn' || order_status === 'Completed') {
+        // If `direct_close_ticket` is enabled and order reaches Completed, close the
+        // ticket automatically across both Dine-In and QuickSale.
+        if (order_status === 'Completed') {
+          const rawDirectClose = req.body?.direct_close_ticket;
+          let directCloseTicket = false;
+          if (rawDirectClose !== undefined && rawDirectClose !== null) {
+            directCloseTicket = rawDirectClose === true || rawDirectClose === 'true' || rawDirectClose === 1 || rawDirectClose === '1';
+          } else {
+            const kdsCfg = await getKdsAndTicketSettings(db, orderBusinessId, orderLocationId);
+            directCloseTicket = Boolean(kdsCfg.direct_close_ticket);
+          }
+
+          if (directCloseTicket) {
+            await closeTicketsForOrder(orderIdNum, bId, ord, { isVoided: false });
+          } else if (ord.order_type !== 'DineIn') {
+            const [ticketCheck] = await db.execute(
+              'SELECT id FROM kitchen_tickets WHERE order_id = ?',
+              [orderIdNum]
+            );
+            if (ticketCheck.length === 0) {
+              const [orderItems] = await db.execute(
+                'SELECT * FROM order_items WHERE order_id = ?',
+                [orderIdNum]
+              );
+              await createTicketForOrder({
+                orderId: orderIdNum,
+                orderNumber: ord.order_number,
+                orderType: ord.order_type,
+                businessId: ord.business_id,
+                locationId: ord.location_id ?? orderLocationId,
+                tableId: ord.table_id,
+                tableName: ord.table_name,
+                customerName: ord.customer_name,
+                notes: ord.notes || null,
+                items: orderItems,
+              });
+            }
+          }
+        } else if (order_status === 'KitchenIn') {
           if (ord.order_type !== 'DineIn') {
             const [ticketCheck] = await db.execute(
               'SELECT id FROM kitchen_tickets WHERE order_id = ?',
@@ -4123,6 +4210,7 @@ async function updateOrderStatus(req, res) {
                 tableId: ord.table_id,
                 tableName: ord.table_name,
                 customerName: ord.customer_name,
+                notes: ord.notes || null,
                 items: orderItems,
               });
             }
@@ -6484,6 +6572,17 @@ module.exports = {
   processRefund,
   getOrderRefunds,
   resolveCustomerRecord,
+  resolveOrderLocation,
+  resolvePaymentMethod,
+  resolveTerminal,
+  findOpenCashShiftId,
+  validateOrderPayments,
+  recordOrderPayments,
+  applyOrderPointsOnCompletion,
+  applyOrderLocationStockDelta,
+  redeemAndSnapshotCoupons,
+  shouldRunOrderCommission,
+  generateOrderNumber,
   itemKeyFor,
   computeKitchenDelta,
   stripOrderCommissionFields,

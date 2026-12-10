@@ -70,6 +70,7 @@ class _OdsScreenState extends State<OdsScreen> {
   StreamSubscription<KitchenTicketEvent>? _readySub;
   StreamSubscription<KitchenTicketEvent>? _closedSub;
   StreamSubscription<DateTime?>? _reconnectedSub;
+  StreamSubscription<Map<String, dynamic>>? _batchSyncedSub;
   int _fetchSeq = 0;
 
   @override
@@ -97,6 +98,7 @@ class _OdsScreenState extends State<OdsScreen> {
     _readySub?.cancel();
     _closedSub?.cancel();
     _reconnectedSub?.cancel();
+    _batchSyncedSub?.cancel();
     super.dispose();
   }
 
@@ -108,6 +110,9 @@ class _OdsScreenState extends State<OdsScreen> {
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
     _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
+      if (mounted) _fetchTickets(showSpinner: false);
+    });
+    _batchSyncedSub = SocketService.instance.onTicketsBatchSynced.listen((_) {
       if (mounted) _fetchTickets(showSpinner: false);
     });
   }
@@ -192,8 +197,8 @@ class _OdsScreenState extends State<OdsScreen> {
           : (_activeTab == OdsModeTab.dineIn ? 'DineIn' : 'QuickSale');
 
       final results = await Future.wait([
-        OrderService.instance.getKitchenTickets(status: 'KitchenIn', orderType: orderType),
-        OrderService.instance.getKitchenTickets(status: 'Ready',     orderType: orderType),
+        OrderService.instance.getKitchenTickets(status: 'KitchenIn', orderType: orderType, page: 1, limit: 50),
+        OrderService.instance.getKitchenTickets(status: 'Ready',     orderType: orderType, page: 1, limit: 50),
       ]);
 
       if (!mounted || seq != _fetchSeq) return;

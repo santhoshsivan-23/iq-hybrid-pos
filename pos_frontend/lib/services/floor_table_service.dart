@@ -6,6 +6,7 @@ import '../data/floor_table_repository.dart';
 import '../models/floor_table_model.dart';
 import '../state/floor_plan_state.dart';
 import '../utils/api_error_helper.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 import 'settings_service.dart';
 
@@ -364,6 +365,14 @@ class FloorTableService {
   /// so the Dine-In grid repaints without a table refetch.
   Future<Map<String, dynamic>> updateTableStatus(
       int id, String status) async {
+    if (AppModeController.instance.isOfflineMode) {
+      await FloorPlanState.instance.onTableStatusChanged(
+        tableId: id,
+        status: status,
+      );
+      return {'success': true, 'offline': true};
+    }
+
     try {
       final businessId = await _resolveBusinessId();
       final q = await _contextQuery(businessId);

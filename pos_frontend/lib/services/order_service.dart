@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../data/order_sqlite.dart';
+import '../data/product_repository.dart';
+import '../state/floor_plan_state.dart';
+import '../state/product_catalog.dart';
 import '../utils/api_error_helper.dart';
 import '../utils/kitchen_delta.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 import 'cash_float_service.dart';
 import 'receipt_auto_print.dart';
@@ -119,6 +124,39 @@ class OrderService {
     List<AppliedCouponEntry>? coupons,
     int? shiftId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return _placeOfflineOrder(
+        businessId: businessId,
+        items: items,
+        subtotal: subtotal,
+        discountType: discountType,
+        discountValue: discountValue,
+        discountAmount: discountAmount,
+        taxPercentage: taxPercentage,
+        taxAmount: taxAmount,
+        taxGroupId: taxGroupId,
+        taxGroupName: taxGroupName,
+        taxBreakdown: taxBreakdown,
+        grandTotal: grandTotal,
+        orderStatus: orderStatus,
+        floorId: floorId,
+        floorName: floorName,
+        tableId: tableId,
+        tableName: tableName,
+        pax: pax,
+        orderType: orderType,
+        customerId: customerId,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        paymentMethod: paymentMethod,
+        splitPayments: splitPayments,
+        couponId: couponId,
+        couponCode: couponCode,
+        coupons: coupons,
+        shiftId: shiftId,
+      );
+    }
+
     final isLocalQuickSaleCompletion =
         orderType == typeQuickSale &&
         orderStatus == statusCompleted &&
@@ -284,6 +322,37 @@ class OrderService {
     String terminalType = '',
     String? businessId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+      final locId = await AuthService.instance.getLocationId();
+      final res = await OrderSqlite.instance.queryLocalOrders(
+        businessId: resolvedBusinessId,
+        locationId: locId,
+        orderStatus: status.isNotEmpty ? status : null,
+        orderType: orderType.isNotEmpty ? orderType : null,
+        page: page,
+        limit: limit,
+      );
+      final rawList = (res['orders'] as List<Map<String, dynamic>>? ?? const [])
+          .where((o) {
+        if (tableId != null && AppConstants.parseInt(o['table_id']) != tableId) {
+          return false;
+        }
+        if (floorId != null && AppConstants.parseInt(o['floor_id']) != floorId) {
+          return false;
+        }
+        return true;
+      }).toList();
+      return {
+        'success': true,
+        'offline': true,
+        'orders': rawList,
+        'total': res['total'] ?? rawList.length,
+        'page': page,
+        'limit': limit,
+      };
+    }
+
     try {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final locId = await AuthService.instance.getLocationId();
@@ -319,6 +388,17 @@ class OrderService {
   /// to carry all of them, so the detail endpoint is preferred and the caller
   /// falls back to the list row when it is unavailable.
   Future<Map<String, dynamic>> getOrderById(int orderId) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      final cached = await OrderSqlite.instance.getOrderById(orderId);
+      if (cached != null) {
+        return {'success': true, 'offline': true, 'order': cached};
+      }
+      return {
+        'success': false,
+        'message': 'Offline order #$orderId not found locally.',
+      };
+    }
+
     try {
       final bId = await _resolveBusinessId();
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
@@ -447,6 +527,32 @@ class OrderService {
     int orderId, {
     String? businessId,
   }) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      final existing = await OrderSqlite.instance.getOrderById(orderId);
+      if (existing != null) {
+        final rawItems = existing['items'];
+        if (rawItems is List) {
+          final restoreDeltas = <int, int>{};
+          for (final it in rawItems) {
+            if (it is! Map) continue;
+            final pid = AppConstants.parseInt(it['product_id']);
+            final qty = AppConstants.parseInt(it['quantity']);
+            if (pid > 0 && qty > 0) {
+              restoreDeltas[pid] = (restoreDeltas[pid] ?? 0) - qty;
+            }
+          }
+          if (restoreDeltas.isNotEmpty) {
+            final resolvedBizId =
+                existing['business_id']?.toString() ?? await _resolveBusinessId();
+            await _applyLocalStockDelta(resolvedBizId, restoreDeltas);
+          }
+        }
+      }
+      await OrderSqlite.instance.deleteOrder(orderId);
+      unawaited(OrderSqlite.instance.refreshAppModeQueueCounts());
+      return {'success': true, 'offline': true};
+    }
+
     try {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
@@ -506,6 +612,13 @@ class OrderService {
     final resolvedBizId = (businessId != null && businessId.trim().isNotEmpty)
         ? businessId.trim()
         : await _resolveBusinessId();
+    if (AppModeController.instance.isOfflineMode) {
+      return await OrderSqlite.instance.getActiveOrderForTable(
+        tableId,
+        businessId: resolvedBizId,
+      );
+    }
+
     try {
       final res = await getOrders(
         tableId: tableId,
@@ -674,7 +787,13 @@ class OrderService {
   /// looks settled is recoverable by pressing it, which recomputes on the
   /// server anyway.
   Future<KitchenDelta> getKitchenPending(int orderId) async {
-    if (orderId <= 0) return KitchenDelta.empty;
+    if (orderId == 0) return KitchenDelta.empty;
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      final cached = await OrderSqlite.instance.getOrderById(orderId);
+      if (cached == null) return KitchenDelta.empty;
+      return computeOfflineKitchenDelta(cached);
+    }
+
     try {
       final bId = await _resolveBusinessId();
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
@@ -699,7 +818,22 @@ class OrderService {
   /// "the kitchen knows nothing about this order" — and overwriting a good
   /// state with it because the wifi dropped would offer to reprint the table.
   Future<Map<String, int>?> getKitchenSentQuantities(int orderId) async {
-    if (orderId <= 0) return null;
+    if (orderId == 0) return null;
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      final cached = await OrderSqlite.instance.getOrderById(orderId);
+      if (cached == null) return const {};
+      final raw = cached['kitchen_sent_items'];
+      if (raw is! List || raw.isEmpty) return const {};
+      final out = <String, int>{};
+      for (final entry in raw) {
+        if (entry is! Map) continue;
+        final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
+        final key = kitchenItemKey(line.productId, line.productName, line.price);
+        out[key] = (out[key] ?? 0) + line.quantity;
+      }
+      return out;
+    }
+
     try {
       final bId = await _resolveBusinessId();
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
@@ -737,6 +871,26 @@ class OrderService {
     String? customerName,
     String? customerPhone,
   }) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      return _updateOfflineOrderStatus(
+        orderId,
+        newStatus,
+        pax: pax,
+        paymentMethod: paymentMethod,
+        splitPayments: splitPayments,
+        discountType: discountType,
+        discountValue: discountValue,
+        couponId: couponId,
+        couponCode: couponCode,
+        coupons: coupons,
+        removeCoupon: removeCoupon,
+        shiftId: shiftId,
+        customerId: customerId,
+        customerName: customerName,
+        customerPhone: customerPhone,
+      );
+    }
+
     // If Primary POS is completing this order, pre-mark as printed to prevent socket race duplicates
     if (newStatus == statusCompleted &&
         (TerminalService.instance.current?.isPrimary ?? false) &&
@@ -822,18 +976,24 @@ class OrderService {
     String status    = '',
     String orderType = '',
     String? businessId,
+    int page = 1,
+    int limit = 50,
   }) async {
     try {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
           : await _resolveBusinessId();
       final locId = await AuthService.instance.getLocationId();
+      final safePage = page < 1 ? 1 : page;
+      final safeLimit = limit.clamp(1, 100);
 
       final qParams = <String>[
         if (effectiveBizId.isNotEmpty) 'business_id=${Uri.encodeComponent(effectiveBizId)}',
         if (locId != null && locId > 0) 'location_id=$locId',
         if (status.isNotEmpty)    'status=$status',
         if (orderType.isNotEmpty) 'order_type=$orderType',
+        'page=$safePage',
+        'limit=$safeLimit',
       ];
       final uri = Uri.parse(
         '${AppConstants.baseUrl}/api/kitchen-tickets'
@@ -974,5 +1134,481 @@ class OrderService {
     } catch (e) {
       return ApiErrorHelper.fromException(e, extra: {'orders': const <dynamic>[]});
     }
+  }
+
+  // ── Offline Mode Order Operations & Local Kitchen Delta ────────────────
+
+  /// Computes pending kitchen delta for a local offline order map by comparing
+  /// current `items` against `kitchen_sent_items`.
+  static KitchenDelta computeOfflineKitchenDelta(Map<String, dynamic> order) {
+    final sentRaw = order['kitchen_sent_items'];
+    final itemsRaw = order['items'];
+
+    final sentMap = <String, KitchenLine>{};
+    if (sentRaw is List) {
+      for (final entry in sentRaw) {
+        if (entry is! Map) continue;
+        final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
+        final k = kitchenItemKey(line.productId, line.productName, line.price);
+        final prev = sentMap[k];
+        sentMap[k] = prev == null
+            ? line
+            : line.copyWithQuantity(prev.quantity + line.quantity);
+      }
+    }
+
+    final currMap = <String, KitchenLine>{};
+    if (itemsRaw is List) {
+      for (final entry in itemsRaw) {
+        if (entry is! Map) continue;
+        final line = KitchenLine.fromJson(Map<String, dynamic>.from(entry));
+        final k = kitchenItemKey(line.productId, line.productName, line.price);
+        final prev = currMap[k];
+        currMap[k] = prev == null
+            ? line
+            : line.copyWithQuantity(prev.quantity + line.quantity);
+      }
+    }
+
+    final newItems = <KitchenLine>[];
+    final voidItems = <KitchenLine>[];
+    for (final e in currMap.entries) {
+      final prevQty = sentMap[e.key]?.quantity ?? 0;
+      final diff = e.value.quantity - prevQty;
+      if (diff > 0) {
+        newItems.add(e.value.copyWithQuantity(diff));
+      }
+    }
+    for (final e in sentMap.entries) {
+      final currQty = currMap[e.key]?.quantity ?? 0;
+      final diff = e.value.quantity - currQty;
+      if (diff > 0) {
+        voidItems.add(e.value.copyWithQuantity(diff));
+      }
+    }
+
+    return KitchenDelta(
+      newItems: newItems,
+      voidItems: voidItems,
+      isFirstSend: sentMap.isEmpty,
+    );
+  }
+
+  Future<void> _applyLocalStockDelta(
+    String businessId,
+    Map<int, int> qtyDeltaByProductId,
+  ) async {
+    if (qtyDeltaByProductId.isEmpty || businessId.trim().isEmpty) return;
+    final catalogUpdates = <Map<String, dynamic>>[];
+    final fallbackOnlySql = <int, int>{};
+    final byId = {for (final p in ProductCatalog.instance.products) p.id: p};
+
+    qtyDeltaByProductId.forEach((productId, qtyDelta) {
+      if (qtyDelta == 0) return;
+      final prod = byId[productId];
+      if (prod != null) {
+        if (prod.trackStock) {
+          final currentStock = prod.stock ?? 0;
+          final nextStock = (currentStock - qtyDelta).clamp(0, 9999999);
+          catalogUpdates.add({
+            'product_id': productId,
+            'stock': nextStock,
+            'track_stock': true,
+            'stock_status': nextStock <= 0 ? 'OutOfStock' : 'InStock',
+          });
+        }
+      } else {
+        fallbackOnlySql[productId] = qtyDelta;
+      }
+    });
+
+    if (catalogUpdates.isNotEmpty) {
+      await ProductCatalog.instance.applyStockUpdates(catalogUpdates);
+    }
+    if (fallbackOnlySql.isNotEmpty) {
+      await ProductRepository.instance.adjustLocalStockDelta(
+        businessId,
+        fallbackOnlySql,
+      );
+    }
+  }
+
+  Map<int, int> _itemQtyMap(dynamic rawItems) {
+    final map = <int, int>{};
+    if (rawItems is! List) return map;
+    for (final it in rawItems) {
+      if (it is! Map) continue;
+      final pid = AppConstants.parseInt(it['product_id']);
+      final qty = AppConstants.parseInt(it['quantity']);
+      if (pid > 0 && qty > 0) {
+        map[pid] = (map[pid] ?? 0) + qty;
+      }
+    }
+    return map;
+  }
+
+  Future<Map<String, dynamic>> _placeOfflineOrder({
+    String? businessId,
+    required List<Map<String, dynamic>> items,
+    required double subtotal,
+    required String discountType,
+    required double discountValue,
+    required double discountAmount,
+    required double taxPercentage,
+    required double taxAmount,
+    int? taxGroupId,
+    String? taxGroupName,
+    List<OrderTaxBreakdownItem>? taxBreakdown,
+    required double grandTotal,
+    String orderStatus = statusPending,
+    int? floorId,
+    String? floorName,
+    int? tableId,
+    String? tableName,
+    int? pax,
+    String orderType = typeQuickSale,
+    int? customerId,
+    String? customerName,
+    String? customerPhone,
+    String paymentMethod = 'Cash',
+    List<Map<String, dynamic>>? splitPayments,
+    int? couponId,
+    String? couponCode,
+    List<AppliedCouponEntry>? coupons,
+    int? shiftId,
+  }) async {
+    final terminal = TerminalService.instance.current;
+    final terminalId = terminal?.id ?? 1;
+    final locId = await AuthService.instance.getLocationId() ?? 0;
+    final resolvedBusinessId = businessId ?? await _resolveBusinessId();
+    final user = await AuthService.instance.getStoredUser();
+    final activeShiftId = shiftId ??
+        CashFloatService.instance.currentShift.value?.id ??
+        await SettingsService.instance.getLastSyncedShiftId();
+    final activeLocalShift = await OrderSqlite.instance.getActiveLocalCashShift(
+      businessId: resolvedBusinessId,
+      locationId: locId > 0 ? locId : null,
+    );
+    final clientShiftUuid = activeLocalShift?['client_shift_uuid']?.toString();
+
+    final isLocalQuickSaleCompletion =
+        orderType == typeQuickSale &&
+        orderStatus == statusCompleted &&
+        (terminal?.isPrimary ?? false);
+    final quickSalePrintToken = isLocalQuickSaleCompletion
+        ? ReceiptAutoPrint.instance.beginLocalQuickSaleCheckout()
+        : null;
+
+    try {
+      Map<String, dynamic>? existingActive;
+      if (orderType == typeDineIn && tableId != null && tableId > 0) {
+        existingActive = await OrderSqlite.instance.getActiveOrderForTable(
+          tableId,
+          businessId: resolvedBusinessId,
+        );
+      }
+
+      final orderId = existingActive != null
+          ? AppConstants.parseInt(existingActive['id'])
+          : await OrderSqlite.instance.allocateLocalNegativeOrderId();
+      final orderNumber = existingActive != null &&
+              (existingActive['order_number']?.toString().isNotEmpty ?? false)
+          ? existingActive['order_number'].toString()
+          : await OrderSqlite.instance.allocateOfflineOrderNumber(
+              businessId: resolvedBusinessId,
+              terminalId: terminalId,
+            );
+      final clientOrderUuid = existingActive != null &&
+              (existingActive['client_order_uuid']?.toString().isNotEmpty ?? false)
+          ? existingActive['client_order_uuid'].toString()
+          : AppModeController.generateUuidV4();
+      final offlineCreatedAt = existingActive?['offline_created_at']?.toString() ??
+          DateTime.now().toUtc().toIso8601String();
+
+      final effectiveCoupons =
+          coupons != null && coupons.isNotEmpty ? coupons : null;
+      final effectivePrimaryId = effectiveCoupons != null
+          ? (effectiveCoupons.first.id > 0 ? effectiveCoupons.first.id : couponId)
+          : couponId;
+      final effectivePrimaryCode = effectiveCoupons != null
+          ? effectiveCoupons.first.couponCode
+          : couponCode;
+
+      final directCloseTicket =
+          await SettingsService.instance.getDirectCloseTicket();
+      final String offlineKitchenStatus;
+      if (orderStatus == statusCompleted) {
+        offlineKitchenStatus = directCloseTicket
+            ? 'Closed'
+            : (existingActive?['offline_kitchen_status']?.toString() ??
+                'KitchenIn');
+      } else if (orderStatus == statusKitchenIn) {
+        offlineKitchenStatus = 'KitchenIn';
+      } else {
+        offlineKitchenStatus = 'Pending';
+      }
+
+      final taxBreakdownJson = taxBreakdown != null && taxBreakdown.isNotEmpty
+          ? taxBreakdown.map((t) => t.toJson()).toList()
+          : const <Map<String, dynamic>>[];
+
+      final effectivePayments = (splitPayments != null && splitPayments.isNotEmpty)
+          ? splitPayments
+          : (orderStatus == statusCompleted
+              ? [
+                  {'payment_method': paymentMethod, 'amount': grandTotal}
+                ]
+              : const <Map<String, dynamic>>[]);
+
+      final syncPayload = <String, dynamic>{
+        'client_order_uuid': clientOrderUuid,
+        'offline_order_number': orderNumber,
+        'order_number': orderNumber,
+        'offline_created_at': offlineCreatedAt,
+        'business_id': resolvedBusinessId,
+        if (locId > 0) 'location_id': locId,
+        'terminal_id': terminalId,
+        if (terminal != null) 'terminal_name': terminal.terminalName,
+        if (terminal != null) 'terminal_type': terminal.terminalType,
+        if (activeShiftId != null && activeShiftId > 0) 'shift_id': activeShiftId,
+        if (clientShiftUuid != null && clientShiftUuid.isNotEmpty)
+          'client_shift_uuid': clientShiftUuid,
+        if (user != null) 'created_by_user_id': user.id,
+        if (user != null) 'created_by_username': user.username,
+        'items': items,
+        'subtotal': subtotal,
+        'discount_type': discountType,
+        'discount_value': discountValue,
+        'discount_amount': discountAmount,
+        'tax_percentage': taxPercentage,
+        'tax_amount': taxAmount,
+        if (taxGroupId != null && taxGroupId > 0) 'tax_group_id': taxGroupId,
+        if (taxGroupName != null) 'tax_group_name': taxGroupName,
+        if (taxBreakdownJson.isNotEmpty) 'tax_breakdown': taxBreakdownJson,
+        'grand_total': grandTotal,
+        'total_amount': grandTotal,
+        'order_status': orderStatus,
+        'offline_kitchen_status': offlineKitchenStatus,
+        'requires_kitchen_prep': !(orderStatus == statusCompleted && directCloseTicket),
+        'direct_close_ticket': directCloseTicket,
+        'floor_id': floorId,
+        'floor_name': floorName,
+        'table_id': tableId,
+        'table_name': tableName,
+        if (pax != null && pax > 0) 'pax': pax,
+        'order_type': orderType,
+        if (customerId != null && customerId > 0) 'customer_id': customerId,
+        if (customerName != null) 'customer_name': customerName,
+        if (customerPhone != null && customerPhone.trim().isNotEmpty)
+          'customer_phone': customerPhone.trim(),
+        'payment_method': paymentMethod,
+        if (splitPayments != null && splitPayments.isNotEmpty)
+          'split_payments': splitPayments,
+        if (effectivePrimaryId != null && effectivePrimaryId > 0)
+          'coupon_id': effectivePrimaryId,
+        if (effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+          'coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+        if (effectiveCoupons != null)
+          'coupons': effectiveCoupons.map((c) => c.toOrderJson()).toList(),
+        'kitchen_sent_items': existingActive?['kitchen_sent_items'] ?? const <dynamic>[],
+        'void_items': existingActive?['void_items'] ?? const <dynamic>[],
+      };
+
+      final localOrder = <String, dynamic>{
+        ...syncPayload,
+        'id': orderId,
+        'order_id': orderId,
+        'total_amount': grandTotal,
+        'created_at': offlineCreatedAt,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        if (effectivePrimaryId != null && effectivePrimaryId > 0)
+          'applied_coupon_id': effectivePrimaryId,
+        if (effectivePrimaryCode != null && effectivePrimaryCode.trim().isNotEmpty)
+          'applied_coupon_code': effectivePrimaryCode.trim().toUpperCase(),
+        if (effectivePayments.isNotEmpty) 'payments': effectivePayments,
+        'kitchen_already_printed': existingActive?['kitchen_already_printed'] == true,
+        'sync_status': 'pending',
+        'is_offline_order': true,
+      };
+
+      final saved = await OrderSqlite.instance.saveOfflineOrder(
+        localOrder,
+        syncStatus: 'pending',
+        syncPayload: syncPayload,
+      );
+
+      // Update local stock delta (diff between previous items and current items).
+      final oldMap = _itemQtyMap(existingActive?['items']);
+      final newMap = _itemQtyMap(items);
+      final netDeltas = <int, int>{};
+      final allIds = <int>{...oldMap.keys, ...newMap.keys};
+      for (final pid in allIds) {
+        final d = (newMap[pid] ?? 0) - (oldMap[pid] ?? 0);
+        if (d != 0) netDeltas[pid] = d;
+      }
+      if (netDeltas.isNotEmpty) {
+        await _applyLocalStockDelta(resolvedBusinessId, netDeltas);
+      }
+
+      if (isLocalQuickSaleCompletion && orderId != 0) {
+        ReceiptAutoPrint.instance.markAsPrinted(orderId);
+      }
+
+      if (orderStatus == statusCompleted) {
+        await CashFloatService.instance.recordOfflineOrderSale(saved);
+      }
+
+      if (orderType == typeDineIn &&
+          tableId != null &&
+          tableId > 0 &&
+          orderStatus == statusKitchenIn) {
+        await FloorPlanState.instance.onTableOrderPlaced(
+          tableId: tableId,
+          orderId: orderId,
+          orderNumber: orderNumber,
+        );
+      }
+
+      unawaited(OrderSqlite.instance.refreshAppModeQueueCounts());
+      return {
+        'success': true,
+        'offline': true,
+        'order_id': orderId,
+        'id': orderId,
+        'order_number': orderNumber,
+        'client_order_uuid': clientOrderUuid,
+        'grand_total': grandTotal,
+        'order': saved,
+      };
+    } finally {
+      if (quickSalePrintToken != null) {
+        ReceiptAutoPrint.instance.endLocalQuickSaleCheckout(quickSalePrintToken);
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> _updateOfflineOrderStatus(
+    int orderId,
+    String newStatus, {
+    int? pax,
+    String? paymentMethod,
+    List<Map<String, dynamic>>? splitPayments,
+    String? discountType,
+    double? discountValue,
+    int? couponId,
+    String? couponCode,
+    List<AppliedCouponEntry>? coupons,
+    bool removeCoupon = false,
+    int? shiftId,
+    int? customerId,
+    String? customerName,
+    String? customerPhone,
+  }) async {
+    final existing = await OrderSqlite.instance.getOrderById(orderId);
+    if (existing == null) {
+      return {
+        'success': false,
+        'message': 'Offline order #$orderId not found locally.',
+      };
+    }
+
+    if (newStatus == statusCompleted &&
+        (TerminalService.instance.current?.isPrimary ?? false) &&
+        orderId != 0) {
+      ReceiptAutoPrint.instance.markAsPrinted(orderId);
+    }
+
+    final updated = Map<String, dynamic>.from(existing);
+    updated['order_status'] = newStatus;
+    if (pax != null && pax > 0) updated['pax'] = pax;
+    if (paymentMethod != null && paymentMethod.trim().isNotEmpty) {
+      updated['payment_method'] = paymentMethod.trim();
+    }
+    if (splitPayments != null && splitPayments.isNotEmpty) {
+      updated['split_payments'] = splitPayments;
+      updated['payments'] = splitPayments;
+    } else if (newStatus == statusCompleted && paymentMethod != null) {
+      updated['payments'] = [
+        {
+          'payment_method': paymentMethod.trim(),
+          'amount': AppConstants.parseDouble(updated['grand_total']),
+        }
+      ];
+    }
+    if (discountType != null) updated['discount_type'] = discountType;
+    if (discountValue != null) updated['discount_value'] = discountValue;
+    if (customerId != null && customerId > 0) updated['customer_id'] = customerId;
+    if (customerName != null && customerName.trim().isNotEmpty) {
+      updated['customer_name'] = customerName.trim();
+    }
+    if (customerPhone != null && customerPhone.trim().isNotEmpty) {
+      updated['customer_phone'] = customerPhone.trim();
+    }
+
+    final hasCouponsList = coupons != null;
+    final effectiveRemove = removeCoupon || (hasCouponsList && coupons.isEmpty);
+    if (effectiveRemove) {
+      updated.remove('applied_coupon_id');
+      updated.remove('applied_coupon_code');
+      updated.remove('coupon_id');
+      updated.remove('coupon_code');
+      updated['coupons'] = const [];
+    } else if (hasCouponsList && coupons.isNotEmpty) {
+      updated['applied_coupon_id'] =
+          coupons.first.id > 0 ? coupons.first.id : couponId;
+      updated['applied_coupon_code'] = coupons.first.couponCode;
+      updated['coupon_id'] = updated['applied_coupon_id'];
+      updated['coupon_code'] = coupons.first.couponCode;
+      updated['coupons'] = coupons.map((c) => c.toOrderJson()).toList();
+    } else {
+      if (couponId != null && couponId > 0) {
+        updated['applied_coupon_id'] = couponId;
+        updated['coupon_id'] = couponId;
+      }
+      if (couponCode != null && couponCode.trim().isNotEmpty) {
+        updated['applied_coupon_code'] = couponCode.trim().toUpperCase();
+        updated['coupon_code'] = updated['applied_coupon_code'];
+      }
+    }
+
+    final directCloseTicket =
+        await SettingsService.instance.getDirectCloseTicket();
+    updated['direct_close_ticket'] = directCloseTicket;
+    if (newStatus == statusCompleted) {
+      updated['offline_kitchen_status'] = directCloseTicket
+          ? 'Closed'
+          : (existing['offline_kitchen_status']?.toString() ?? 'KitchenIn');
+      updated['requires_kitchen_prep'] = !directCloseTicket;
+      updated['completed_at'] = DateTime.now().toUtc().toIso8601String();
+    } else if (newStatus == statusKitchenIn) {
+      updated['offline_kitchen_status'] = 'KitchenIn';
+    } else if (newStatus == statusCancelled) {
+      updated['offline_kitchen_status'] = 'Closed';
+    }
+
+    final activeShiftId = shiftId ??
+        CashFloatService.instance.currentShift.value?.id ??
+        await SettingsService.instance.getLastSyncedShiftId();
+    if (activeShiftId != null && activeShiftId > 0) {
+      updated['shift_id'] = activeShiftId;
+    }
+
+    final saved = await OrderSqlite.instance.saveOfflineOrder(
+      updated,
+      syncStatus: 'pending',
+      syncPayload: updated,
+    );
+
+    if (newStatus == statusCompleted) {
+      await CashFloatService.instance.recordOfflineOrderSale(saved);
+    }
+
+    final tId = AppConstants.parseInt(updated['table_id']);
+    if (tId > 0 && (newStatus == statusCompleted || newStatus == statusCancelled)) {
+      await FloorPlanState.instance.onTableReleased(tableId: tId);
+    }
+
+    unawaited(OrderSqlite.instance.refreshAppModeQueueCounts());
+    return {'success': true, 'offline': true, 'order': saved};
   }
 }

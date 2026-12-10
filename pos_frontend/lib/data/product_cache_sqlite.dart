@@ -1530,4 +1530,70 @@ class SqliteProductCache implements ProductCache {
       'payload': jsonEncode(category.toJson()),
     };
   }
+
+  /// Adjusts cached local stock delta (positive [deductQty] subtracts from stock)
+  /// for products created/modified in Offline Mode.
+  Future<void> adjustLocalStockDelta({
+    required String businessId,
+    required Map<int, int> qtyDeltaByProductId,
+    int? locationId,
+  }) async {
+    if (qtyDeltaByProductId.isEmpty) return;
+    final locId = _effectiveLocationId(locationId);
+    await open();
+    final db = _db;
+    if (db == null) return;
+
+    try {
+      await db.transaction((txn) async {
+        for (final entry in qtyDeltaByProductId.entries) {
+          final prodId = entry.key;
+          final delta = entry.value;
+          if (prodId <= 0 || delta == 0) continue;
+
+          final rows = await txn.query(
+            'products',
+            columns: ['stock', 'track_stock', 'stock_status', 'payload'],
+            where: 'business_id = ? AND location_id = ? AND id = ?',
+            whereArgs: [businessId, locId, prodId],
+            limit: 1,
+          );
+          if (rows.isEmpty) continue;
+          final row = rows.first;
+          final trackStock = (row['track_stock'] as num?)?.toInt() == 1;
+          if (!trackStock) continue;
+
+          final curStock = (row['stock'] as num?)?.toInt() ?? 0;
+          final nextStock = (curStock - delta) < 0 ? 0 : (curStock - delta);
+          final prevStatus = row['stock_status']?.toString() ?? 'InStock';
+          final nextStatus = nextStock == 0
+              ? 'OutOfStock'
+              : (prevStatus == 'OutOfStock' ? 'InStock' : prevStatus);
+
+          String? nextPayload = row['payload'] as String?;
+          if (nextPayload != null && nextPayload.isNotEmpty) {
+            try {
+              final map = Map<String, dynamic>.from(jsonDecode(nextPayload) as Map);
+              map['stock'] = nextStock;
+              map['stock_status'] = nextStatus;
+              nextPayload = jsonEncode(map);
+            } catch (_) {}
+          }
+
+          await txn.update(
+            'products',
+            {
+              'stock': nextStock,
+              'stock_status': nextStatus,
+              if (nextPayload != null) 'payload': nextPayload,
+            },
+            where: 'business_id = ? AND location_id = ? AND id = ?',
+            whereArgs: [businessId, locId, prodId],
+          );
+        }
+      });
+    } catch (error) {
+      debugPrint('Product cache local stock adjustment failed: $error');
+    }
+  }
 }
