@@ -13,11 +13,11 @@ import 'custom_numeric_keypad.dart';
 
 /// Fixed width of the total. The cart row must not reflow when a value grows,
 /// so the slot is a constant and the text scales down inside it instead.
-const double kCartLineTotalWidth = 106;
+const double kCartLineTotalWidth = 112;
 
 /// Fixed width of the quantity readout, for the same reason: 1 and 99 have to
 /// occupy the same space or every row jitters as staff tap +/-.
-const double kCartQtyWidth = 36;
+const double kCartQtyWidth = 40;
 
 class CartLineTotal extends StatelessWidget {
   /// Current line total — unit price times quantity.
@@ -40,13 +40,14 @@ class CartLineTotal extends StatelessWidget {
     required this.onTotalChanged,
     required this.productName,
     required this.quantity,
-    this.fontSize = 15.5,
+    this.fontSize = 16.5,
   });
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: kCartLineTotalWidth,
+      height: 38,
       child: InkWell(
         onTap: () async {
           final updated = await showPriceUpdateDialog(
@@ -57,12 +58,11 @@ class CartLineTotal extends StatelessWidget {
           );
           if (updated != null) onTotalChanged(updated);
         },
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
             children: [
               // scaleDown rather than ellipsis: a long total stays readable
               // and, more importantly, never widens the row.
@@ -85,7 +85,7 @@ class CartLineTotal extends StatelessWidget {
               // A pencil affordance indicating this figure is editable.
               const Icon(
                 Icons.edit_outlined,
-                size: 15,
+                size: 16,
                 color: AppConstants.posTextLight,
               ),
             ],

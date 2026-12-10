@@ -1867,47 +1867,29 @@ class _QuickSaleScreenState extends State<QuickSaleScreen>
 
   Widget _buildCartItem(_CartItem item) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Name | Qty | Line total | Remove. Every slot after the name has a
-          // fixed width, so changing a quantity or a price never reflows the
-          // row and the three columns stay aligned down the whole cart.
-          Row(
-            children: [
-              // Product Name — the only flexible slot
-              Expanded(
-                child: Text(
-                  item.product.name,
-                  style: GoogleFonts.inter(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppConstants.posTextDark,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // Inner action controls capsule: -, qty box, +, total, remove
-              CartItemControls(
-                productName: item.product.name,
-                quantity: item.quantity,
-                unitPrice: item.unitPrice,
-                lineTotal: item.total,
-                maxQuantity: _maxQtyForLine(item),
-                onDecrement: () => _decrementLine(item),
-                onIncrement: () => _incrementLine(item),
-                onQuantityChanged: (newQty) => _setLineQuantity(item, newQty),
-                onTotalChanged: (newTotal) {
-                  setState(() => item.customPrice = newTotal / item.quantity);
-                  _revalidateAppliedCoupon();
-                },
-                onRemove: () => _removeLine(item),
-              ),
-            ],
+          // Name | Qty | Line total | Remove. Fixed-width controls keep rows
+          // aligned down the cart and wrap cleanly below the name on narrow panes.
+          CartItemHeaderRow(
+            productName: item.product.name,
+            controls: CartItemControls(
+              productName: item.product.name,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              lineTotal: item.total,
+              maxQuantity: _maxQtyForLine(item),
+              onDecrement: () => _decrementLine(item),
+              onIncrement: () => _incrementLine(item),
+              onQuantityChanged: (newQty) => _setLineQuantity(item, newQty),
+              onTotalChanged: (newTotal) {
+                setState(() => item.customPrice = newTotal / item.quantity);
+                _revalidateAppliedCoupon();
+              },
+              onRemove: () => _removeLine(item),
+            ),
           ),
 
           CartCustomizationLinesView(

@@ -5,6 +5,57 @@ import '../utils/currency.dart';
 import 'cart_line_total.dart';
 import 'custom_numeric_keypad.dart';
 
+/// Shared cart row header pairing a product name with [CartItemControls].
+///
+/// Keeps both side by side on wide POS carts and drops controls cleanly below
+/// the name on narrow panels so neither text nor card ever overflows.
+class CartItemHeaderRow extends StatelessWidget {
+  const CartItemHeaderRow({
+    super.key,
+    required this.productName,
+    required this.controls,
+  });
+
+  final String productName;
+  final Widget controls;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = Text(
+      productName,
+      style: GoogleFonts.inter(
+        fontSize: 15.5,
+        fontWeight: FontWeight.w700,
+        color: AppConstants.posTextDark,
+      ),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 390) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              title,
+              const SizedBox(height: 8),
+              Align(alignment: Alignment.centerRight, child: controls),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: title),
+            const SizedBox(width: 8),
+            controls,
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// Unified cart row action pill matching the Cart inner buttons design:
 /// `[ - ] [ qty ] [ + ] | ₹total [ 🗑 ]` wrapped cleanly in a rounded border.
 ///
@@ -52,10 +103,10 @@ class CartItemControls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Row(
@@ -74,14 +125,14 @@ class CartItemControls extends StatelessWidget {
             child: InkWell(
               key: const ValueKey('cart_qty_box'),
               onTap: () => _openQuantityDialog(context),
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(10),
               child: Container(
                 width: kCartQtyWidth,
-                height: 31,
+                height: 38,
                 padding: const EdgeInsets.symmetric(horizontal: 2),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: const Color(0xFFD1D5DB),
                     width: 1.1,
@@ -95,7 +146,7 @@ class CartItemControls extends StatelessWidget {
                     maxLines: 1,
                     textAlign: TextAlign.center,
                     style: GoogleFonts.inter(
-                      fontSize: 14.5,
+                      fontSize: 16,
                       fontWeight: FontWeight.w800,
                       color: AppConstants.posTextDark,
                     ),
@@ -112,10 +163,10 @@ class CartItemControls extends StatelessWidget {
             onTap: onIncrement,
             tooltip: 'Increase quantity',
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: 6),
           Container(
             width: 1,
-            height: 22,
+            height: 28,
             color: const Color(0xFFE2E8F0),
           ),
           const SizedBox(width: 4),
@@ -132,7 +183,7 @@ class CartItemControls extends StatelessWidget {
             iconColor: AppConstants.posRed,
             onTap: onRemove,
             tooltip: 'Remove item',
-            iconSize: 18,
+            iconSize: 20,
           ),
         ],
       ),
@@ -145,7 +196,7 @@ class CartItemControls extends StatelessWidget {
     required Color iconColor,
     required VoidCallback onTap,
     required String tooltip,
-    double iconSize = 17,
+    double iconSize = 20,
   }) {
     return Tooltip(
       message: tooltip,
@@ -153,13 +204,13 @@ class CartItemControls extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(10),
           child: Ink(
-            width: 31,
-            height: 31,
+            width: 38,
+            height: 38,
             decoration: BoxDecoration(
               color: bgColor,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(icon, size: iconSize, color: iconColor),
           ),
