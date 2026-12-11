@@ -18,6 +18,7 @@ import 'package:pos_subterminal_app/models/models.dart';
 import 'package:pos_subterminal_app/screens/dining_screen.dart';
 import 'package:pos_subterminal_app/services/app_mode_controller.dart';
 import 'package:pos_subterminal_app/services/floor_table_service.dart';
+import 'package:pos_subterminal_app/services/offline_sync_service.dart';
 import 'package:pos_subterminal_app/services/pos_service.dart';
 import 'package:pos_subterminal_app/services/settings_service.dart';
 import 'package:pos_subterminal_app/state/floor_plan_state.dart';
@@ -294,6 +295,73 @@ void main() {
       expect(res502['offline'], false);
       expect(res502['message'], ApiErrorHelper.somethingWentWrongMessage);
       expect(res502['message'], isNot(ApiErrorHelper.internetUnavailableMessage));
+    });
+
+    test('synchronizeAndSwitchOnline accepts backend /api/health {success: true, status: OK} payload', () async {
+      await AppModeController.instance.setOfflineMode();
+      await OfflineOrderSqlite.instance.saveQuickSaleOrder(
+        businessId: '100',
+        locationId: 10,
+        terminalId: 3,
+        orderNumber: 'OFF-S3-9001',
+        orderPayload: {
+          'client_order_uuid': 'sub-health-uuid-1',
+          'order_number': 'OFF-S3-9001',
+          'business_id': '100',
+          'location_id': 10,
+          'order_type': 'QuickSale',
+          'order_status': 'Completed',
+          'grand_total': 6.5,
+          'items': [
+            {'product_id': 42, 'product_name': 'Iced Coffee', 'price': 6.5, 'quantity': 1},
+          ],
+        },
+      );
+
+      OfflineSyncService.instance.client = MockClient((req) async {
+        final path = req.url.path;
+        if (path.endsWith('/api/health')) {
+          return http.Response(
+            jsonEncode({'success': true, 'status': 'OK', 'timestamp': '2026-12-11T01:50:00.000Z'}),
+            200,
+          );
+        }
+        if (path.endsWith('/api/orders/sync-batch')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'results': [
+                {
+                  'client_order_uuid': 'sub-health-uuid-1',
+                  'status': 'synced',
+                  'server_order_id': 8001,
+                  'order_number': 'OFF-S3-9001',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/api/orders/verify-sync')) {
+          return http.Response(
+            jsonEncode({'success': true, 'verified': true, 'missing_order_uuids': []}),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      });
+
+      final report = await OfflineSyncService.instance.synchronizeAndSwitchOnline();
+      expect(report.reachedServer, isTrue);
+      expect(report.switchedToOnline, isTrue);
+      expect(report.syncedCount, 1);
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      OfflineSyncService.instance.client = MockClient(
+        (_) async => http.Response(jsonEncode({'success': false}), 500),
+      );
+      expect(await OfflineSyncService.instance.checkBackendHealth(), isFalse);
+      OfflineSyncService.instance.client = http.Client();
     });
   });
 }

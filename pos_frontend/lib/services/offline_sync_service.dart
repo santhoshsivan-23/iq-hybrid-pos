@@ -105,7 +105,10 @@ class OfflineSyncService {
       final res = await client.get(uri).timeout(const Duration(seconds: 5));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final body = jsonDecode(res.body);
-        return body is Map && body['ok'] == true;
+        return body is Map &&
+            (body['ok'] == true ||
+                body['success'] == true ||
+                body['status']?.toString().toUpperCase() == 'OK');
       }
       return false;
     } catch (_) {

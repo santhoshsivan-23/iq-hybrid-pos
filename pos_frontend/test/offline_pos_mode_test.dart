@@ -450,6 +450,70 @@ void main() {
       expect(res500['message'], ApiErrorHelper.standardErrorMessage);
       expect(res500['message'], isNot(ApiErrorHelper.internetUnavailableMessage));
     });
+
+    test('synchronizeAndSwitchOnline accepts backend /api/health {success: true, status: OK} payload and rejects unhealthy responses', () async {
+      await AppModeController.instance.setOfflineMode();
+      await OrderSqlite.instance.saveOfflineOrder({
+        'client_order_uuid': 'health-regression-uuid-1',
+        'order_number': 'OFF-T1-9001',
+        'business_id': '100',
+        'location_id': 10,
+        'order_type': 'QuickSale',
+        'order_status': 'Completed',
+        'grand_total': 15.0,
+        'items': const [
+          {'product_id': 1, 'product_name': 'Item 1', 'price': 15.0, 'quantity': 1},
+        ],
+      });
+
+      OfflineSyncService.instance.client = MockClient((req) async {
+        final path = req.url.path;
+        if (path.endsWith('/api/health')) {
+          return http.Response(
+            jsonEncode({'success': true, 'status': 'OK', 'timestamp': '2026-12-11T01:50:00.000Z'}),
+            200,
+          );
+        }
+        if (path.endsWith('/api/cash-float/sync-batch')) {
+          return http.Response(jsonEncode({'success': true, 'shift_id_map': {}, 'tx_results': []}), 200);
+        }
+        if (path.endsWith('/api/orders/sync-batch')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'results': [
+                {
+                  'client_order_uuid': 'health-regression-uuid-1',
+                  'status': 'synced',
+                  'server_order_id': 7001,
+                  'order_number': 'OFF-T1-9001',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (path.endsWith('/api/orders/verify-sync')) {
+          return http.Response(
+            jsonEncode({'success': true, 'verified': true, 'missing_order_uuids': []}),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'success': true}), 200);
+      });
+
+      final report = await OfflineSyncService.instance.synchronizeAndSwitchOnline();
+      expect(report.reachedServer, isTrue);
+      expect(report.switchedToOnline, isTrue);
+      expect(report.syncedCount, 1);
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      // Unhealthy / 500 health check must still refuse switch cleanly.
+      OfflineSyncService.instance.client = MockClient(
+        (_) async => http.Response(jsonEncode({'success': false}), 500),
+      );
+      expect(await OfflineSyncService.instance.checkBackendHealth(), isFalse);
+    });
   });
 }
 
