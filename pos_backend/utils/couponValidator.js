@@ -399,6 +399,28 @@ function normalizeAppliedCouponEntries(subtotal, { coupon = null, coupons = null
 }
 
 /**
+ * Serializes applied coupon entries into JSON for the `applied_coupons_json`
+ * column, preserving quantity and per-unit/total discount breakdown.
+ */
+function serializeAppliedCouponsJson(appliedCouponsList = []) {
+  if (!Array.isArray(appliedCouponsList) || appliedCouponsList.length === 0) return null;
+  return JSON.stringify(
+    appliedCouponsList.map((e) => ({
+      coupon_id: e.coupon_id ?? e.coupon?.id ?? null,
+      coupon_name: e.coupon_name || e.coupon?.coupon_name || '',
+      coupon_code: e.coupon_code || e.coupon?.coupon_code || '',
+      coupon_type: e.coupon_type || e.coupon?.coupon_type || 'Discount',
+      discount_type: e.discount_type || e.coupon?.discount_type || 'fixed',
+      coupon_value: round2(e.coupon_value ?? e.coupon?.discount_value ?? 0),
+      quantity: Math.max(1, parseInt(e.quantity ?? 1, 10) || 1),
+      unit_discount_amount: round2(e.unit_discount_amount ?? 0),
+      actual_discount_amount: round2(e.actual_discount_amount ?? 0),
+      deduction_mode: e.deduction_mode || getDeductionMode(e.coupon_type || e.coupon?.coupon_type),
+    }))
+  );
+}
+
+/**
  * Authoritative GST & Grand Total calculation supporting single and multiple coupons:
  * - Coupon Type 'Discount' -> Deduct Before GST
  * - Coupon Type 'Voucher' / 'Promo Code' -> Deduct After GST
@@ -890,6 +912,7 @@ module.exports = {
   computeNormalDiscount,
   computeCouponDiscountAmount,
   normalizeAppliedCouponEntries,
+  serializeAppliedCouponsJson,
   computeOrderTotals,
   evaluateCouponEligibility,
   validateCouponForCart,

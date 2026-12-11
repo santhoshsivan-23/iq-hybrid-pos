@@ -78,6 +78,7 @@ void main() {
   });
 
   tearDown(() async {
+    OfflineSyncService.instance.client = http.Client();
     await AppModeController.instance.setOnlineMode();
     await OrderSqlite.instance.clear();
     await OrderSqlite.instance.close();

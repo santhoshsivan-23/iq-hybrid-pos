@@ -66,6 +66,7 @@ void main() {
   });
 
   tearDown(() async {
+    OfflineSyncService.instance.client = http.Client();
     await AppModeController.instance.setOnlineMode();
     await FloorPlanState.instance.resetForTests();
     FloorTableRepository.instance.cache = InMemoryFloorTableCache();
@@ -299,24 +300,20 @@ void main() {
 
     test('synchronizeAndSwitchOnline accepts backend /api/health {success: true, status: OK} payload', () async {
       await AppModeController.instance.setOfflineMode();
-      await OfflineOrderSqlite.instance.saveQuickSaleOrder(
-        businessId: '100',
-        locationId: 10,
-        terminalId: 3,
-        orderNumber: 'OFF-S3-9001',
-        orderPayload: {
-          'client_order_uuid': 'sub-health-uuid-1',
-          'order_number': 'OFF-S3-9001',
-          'business_id': '100',
-          'location_id': 10,
-          'order_type': 'QuickSale',
-          'order_status': 'Completed',
-          'grand_total': 6.5,
-          'items': [
-            {'product_id': 42, 'product_name': 'Iced Coffee', 'price': 6.5, 'quantity': 1},
-          ],
-        },
-      );
+      await OfflineOrderSqlite.instance.saveOfflineQuickSaleOrder({
+        'client_order_uuid': 'sub-health-uuid-1',
+        'order_number': 'OFF-S3-9001',
+        'offline_order_number': 'OFF-S3-9001',
+        'business_id': '100',
+        'location_id': 10,
+        'terminal_id': 3,
+        'order_type': 'QuickSale',
+        'order_status': 'Completed',
+        'grand_total': 6.5,
+        'items': [
+          {'product_id': 42, 'product_name': 'Iced Coffee', 'price': 6.5, 'quantity': 1},
+        ],
+      });
 
       OfflineSyncService.instance.client = MockClient((req) async {
         final path = req.url.path;

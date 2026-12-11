@@ -17,6 +17,7 @@ const {
   formatCouponRow,
   getDeductionMode,
   buildEffectiveCouponSelectSql,
+  serializeAppliedCouponsJson,
 } = require('../utils/couponValidator');
 const { computeOrderRefundSnapshot } = require('../utils/refundCalculator');
 const { getBusinessTaxConfig, parseJsonField } = require('../utils/taxHelper');
@@ -1425,24 +1426,6 @@ function buildStagedCouponDetails(order, couponRow, entryOverride = null) {
     is_staged: true,
     coupon: c,
   };
-}
-
-function serializeAppliedCouponsJson(appliedCouponsList = []) {
-  if (!Array.isArray(appliedCouponsList) || appliedCouponsList.length === 0) return null;
-  return JSON.stringify(
-    appliedCouponsList.map((e) => ({
-      coupon_id: e.coupon_id ?? e.coupon?.id ?? null,
-      coupon_name: e.coupon_name || e.coupon?.coupon_name || '',
-      coupon_code: e.coupon_code || e.coupon?.coupon_code || '',
-      coupon_type: e.coupon_type || e.coupon?.coupon_type || 'Discount',
-      discount_type: e.discount_type || e.coupon?.discount_type || 'fixed',
-      coupon_value: round2(e.coupon_value ?? e.coupon?.discount_value ?? 0),
-      quantity: Math.max(1, parseInt(e.quantity ?? 1, 10) || 1),
-      unit_discount_amount: round2(e.unit_discount_amount ?? 0),
-      actual_discount_amount: round2(e.actual_discount_amount ?? 0),
-      deduction_mode: e.deduction_mode || getDeductionMode(e.coupon_type || e.coupon?.coupon_type),
-    }))
-  );
 }
 
 function buildStagedCouponListFromValidated(order, appliedEntries = []) {
