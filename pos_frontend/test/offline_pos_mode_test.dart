@@ -8,15 +8,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 
 import 'package:flutter_frontend/constants/app_constants.dart';
+import 'package:flutter_frontend/data/floor_table_cache.dart';
+import 'package:flutter_frontend/data/floor_table_repository.dart';
 import 'package:flutter_frontend/data/order_sqlite.dart';
+import 'package:flutter_frontend/data/product_cache.dart';
+import 'package:flutter_frontend/data/product_repository.dart';
+import 'package:flutter_frontend/models/floor_table_model.dart';
 import 'package:flutter_frontend/models/terminal_model.dart';
 import 'package:flutter_frontend/models/user_model.dart';
 import 'package:flutter_frontend/services/app_mode_controller.dart';
 import 'package:flutter_frontend/services/cash_float_service.dart';
+import 'package:flutter_frontend/services/coupon_service.dart';
+import 'package:flutter_frontend/services/customer_service.dart';
+import 'package:flutter_frontend/services/floor_table_service.dart';
 import 'package:flutter_frontend/services/offline_sync_service.dart';
 import 'package:flutter_frontend/services/order_service.dart';
+import 'package:flutter_frontend/services/product_lookup_service.dart';
+import 'package:flutter_frontend/services/product_service.dart';
+import 'package:flutter_frontend/services/sales_commission_service.dart';
 import 'package:flutter_frontend/services/settings_service.dart';
+import 'package:flutter_frontend/services/socket_service.dart';
 import 'package:flutter_frontend/services/terminal_service.dart';
+import 'package:flutter_frontend/state/floor_plan_state.dart';
+import 'package:flutter_frontend/state/product_catalog.dart';
+import 'package:flutter_frontend/utils/api_error_helper.dart';
 
 const _user = UserModel(
   id: 1,
@@ -243,6 +258,198 @@ void main() {
     );
     expect(remaining['total'], 1);
     expect((remaining['orders'] as List).first['client_order_uuid'], 'omitted-table-9');
+  });
+
+  group('Strict Mode-Based Execution Acceptance Matrix (Primary POS)', () {
+    test('Offline Mode + Internet Available & Unavailable: SQLite only, 0 HTTP calls, respects mode in socket listeners', () async {
+      int httpCalls = 0;
+      final strictNoHttp = MockClient((req) async {
+        httpCalls++;
+        throw StateError('HTTP call ${req.method} ${req.url} forbidden in Offline Mode');
+      });
+
+      OrderService.instance.client = strictNoHttp;
+      CashFloatService.instance.client = strictNoHttp;
+      SettingsService.instance.client = strictNoHttp;
+      ProductService.instance.client = strictNoHttp;
+      FloorTableService.instance.client = strictNoHttp;
+      ProductLookupService.instance.client = strictNoHttp;
+      CouponService.instance.client = strictNoHttp;
+      SalesCommissionService.instance.client = strictNoHttp;
+      CustomerService.instance.client = strictNoHttp;
+      FloorTableRepository.instance.cache = InMemoryFloorTableCache();
+      ProductRepository.instance.cache = InMemoryProductCache();
+      FloorPlanState.instance.resolveBusinessId = () async => '100';
+      ProductCatalog.instance.resolveBusinessId = () async => '100';
+
+      await FloorPlanState.instance.applySyncedFloorPlan(
+        floors: [FloorModel(id: 1, name: 'Main')],
+        tables: [
+          TableModel(
+            id: 4,
+            floorId: 1,
+            floorName: 'Main',
+            tableName: 'T4',
+            status: 'Available',
+            businessId: '100',
+          ),
+        ],
+      );
+
+      // Even if someone exercises services/sync/lookup/socket while Offline Mode is selected:
+      final syncRes = await SettingsService.instance.syncSettings();
+      expect(syncRes['success'], false);
+      expect(syncRes['offline_mode'], true);
+
+      expect(await ProductCatalog.instance.refresh(forceFull: true), false);
+      expect(await FloorPlanState.instance.refresh(), false);
+      expect(await FloorPlanState.instance.syncTableStatusesAfterReconnect(), false);
+
+      final barcodeRes = await ProductLookupService.instance.findByBarcode('UNKNOWN-999');
+      expect(barcodeRes.isNotFound, isTrue);
+
+      final commRes = await SalesCommissionService.instance.fetchStaffSummary();
+      expect(commRes.staff, isEmpty);
+
+      final custRes = await CustomerService.instance.lookupCustomer('9999999999');
+      expect(custRes['offline_mode'], true);
+
+      // Incoming Socket.IO table release event while Offline Mode is active MUST NOT mutate Offline tables!
+      await FloorPlanState.instance.onTableOrderPlaced(
+        tableId: 4,
+        orderId: -1,
+        orderNumber: 'OFF-T1-0001',
+      );
+      await FloorPlanState.instance.handleLiveOrderEvent(
+        OrderEvent(
+          orderId: 999,
+          orderNumber: 'LIVE-999',
+          terminalId: 1,
+          terminalName: 'Front Counter',
+          terminalType: 'Primary',
+          orderType: 'DineIn',
+          orderStatus: 'Completed',
+          tableId: 4,
+          tableName: 'T4',
+          customerName: null,
+          username: 'cashier1',
+          itemCount: 1,
+          grandTotal: 50.0,
+          receivedAt: DateTime.now(),
+          businessId: '100',
+        ),
+      );
+      expect(FloorPlanState.instance.tableById(4)?.status, 'Reserved');
+      expect(AppModeController.instance.isOfflineMode, isTrue);
+      expect(httpCalls, 0);
+    });
+
+    test('Online Mode + Internet Unavailable: NO SQLite fallback, exact connectivity message, preserves 4xx vs 5xx', () async {
+      // Seed a local SQLite row for Table 4 to verify Online Mode NEVER falls back to it on network loss!
+      await OrderSqlite.instance.saveOfflineOrder({
+        'id': -10,
+        'client_order_uuid': 'stale-offline-t4',
+        'order_number': 'OFF-T1-STALE',
+        'business_id': '100',
+        'location_id': 10,
+        'order_type': 'DineIn',
+        'order_status': 'KitchenIn',
+        'table_id': 4,
+        'table_name': 'T4',
+        'grand_total': 50.0,
+        'items': const [
+          {'product_id': 1, 'product_name': 'Pizza', 'price': 50.0, 'quantity': 1},
+        ],
+      });
+
+      await AppModeController.instance.setOnlineMode();
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      final offlineClient = MockClient((_) async {
+        throw const SocketException('Network is unreachable');
+      });
+      OrderService.instance.client = offlineClient;
+      CashFloatService.instance.client = offlineClient;
+
+      // 1. Place order in Online Mode while network down -> NO local SQLite save, exact message, stays Online!
+      final placeRes = await OrderService.instance.placeOrder(
+        items: const [
+          {'product_id': 1, 'product_name': 'Pizza', 'price': 50.0, 'quantity': 1},
+        ],
+        subtotal: 50.0,
+        discountType: 'none',
+        discountValue: 0,
+        discountAmount: 0,
+        taxPercentage: 0,
+        taxAmount: 0,
+        grandTotal: 50.0,
+        orderStatus: OrderService.statusCompleted,
+        orderType: OrderService.typeQuickSale,
+      );
+      expect(placeRes['success'], false);
+      expect(placeRes['offline'], true);
+      expect(
+        placeRes['message'],
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      // 2. getActiveOrderForTableResult & getOrderById in Online Mode must NOT return the seeded offline SQLite order!
+      final activeRes = await OrderService.instance.getActiveOrderForTableResult(4, businessId: '100');
+      expect(activeRes['success'], false);
+      expect(activeRes['offline'], true);
+      expect(activeRes['order'], isNull);
+      expect(
+        activeRes['message'],
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+
+      final detailRes = await OrderService.instance.getOrderById(12345);
+      expect(detailRes['success'], false);
+      expect(detailRes['offline'], true);
+      expect(
+        detailRes['message'],
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+
+      // 3. Backend 4xx validation error must show actual backend message (NOT connectivity error).
+      OrderService.instance.client = MockClient((_) async => http.Response(
+            jsonEncode({
+              'success': false,
+              'message': 'Table T4 is currently occupied by another active order.',
+            }),
+            409,
+          ));
+      final res409 = await OrderService.instance.placeOrder(
+        items: const [
+          {'product_id': 1, 'product_name': 'Pizza', 'price': 50.0, 'quantity': 1},
+        ],
+        subtotal: 50.0,
+        discountType: 'none',
+        discountValue: 0,
+        discountAmount: 0,
+        taxPercentage: 0,
+        taxAmount: 0,
+        grandTotal: 50.0,
+        orderStatus: OrderService.statusKitchenIn,
+        orderType: OrderService.typeDineIn,
+        tableId: 4,
+      );
+      expect(res409['success'], false);
+      expect(res409['offline'], false);
+      expect(res409['message'], 'Table T4 is currently occupied by another active order.');
+
+      // 4. Backend 5xx error must NOT show connectivity error.
+      OrderService.instance.client = MockClient((_) async => http.Response(
+            jsonEncode({'success': false, 'message': 'ER_BAD_FIELD_ERROR'}),
+            500,
+          ));
+      final res500 = await OrderService.instance.getOrders();
+      expect(res500['success'], false);
+      expect(res500['offline'], false);
+      expect(res500['message'], ApiErrorHelper.standardErrorMessage);
+      expect(res500['message'], isNot(ApiErrorHelper.internetUnavailableMessage));
+    });
   });
 }
 

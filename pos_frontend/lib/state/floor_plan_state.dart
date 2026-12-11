@@ -168,7 +168,19 @@ class FloorPlanState extends ChangeNotifier {
       debugPrint('FloorPlanState.ensureLoaded SharedPreferences fallback warning: $e');
     }
 
-    // Step 3: cache and SharedPreferences are empty — must go to the network.
+    // Step 3: cache and SharedPreferences are empty — skip network in Offline Mode.
+    if (AppModeController.instance.isOfflineMode) {
+      _floors = const [];
+      _tables = const [];
+      _rebuildIndexes();
+      _status = FloorPlanStatus.ready;
+      _lastError = null;
+      _lastErrorOffline = false;
+      notifyListeners();
+      return;
+    }
+
+    // Cache and SharedPreferences are empty — must go to the network in Online Mode.
     final result = await repository.syncAll(businessId: businessId);
 
     if (result.success) {
@@ -252,6 +264,12 @@ class FloorPlanState extends ChangeNotifier {
   /// Returns true on success. Leaves whatever is on screen untouched until
   /// the new data arrives, so a Refresh never empties the floor plan mid-use.
   Future<bool> refresh() async {
+    if (AppModeController.instance.isOfflineMode) {
+      _lastError = 'Floor plan server sync is unavailable in Offline Mode.';
+      _lastErrorOffline = false;
+      notifyListeners();
+      return false;
+    }
     if (_isRefreshing) return false;
 
     _isRefreshing = true;
@@ -460,6 +478,7 @@ class FloorPlanState extends ChangeNotifier {
   /// The event payload is the minimal update the backend sends — at minimum
   /// `table_id` and `status`. We merge it into local state immediately.
   Future<void> handleLiveTableUpdate(Map<String, dynamic> data) async {
+    if (AppModeController.instance.isOfflineMode) return;
     final tableId = data['table_id'] is int
         ? data['table_id'] as int
         : int.tryParse(data['table_id']?.toString() ?? '');
@@ -509,6 +528,7 @@ class FloorPlanState extends ChangeNotifier {
   /// For Dine-In orders we reflect the table becoming Reserved immediately,
   /// so the floor plan on all terminals stays accurate without an API refetch.
   Future<void> handleLiveOrderEvent(OrderEvent event) async {
+    if (AppModeController.instance.isOfflineMode) return;
     if (!event.isDineIn) return;
     final tableId = event.tableId;
     if (tableId == null) return;

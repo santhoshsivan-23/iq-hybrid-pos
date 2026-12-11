@@ -5,6 +5,7 @@ import '../constants/app_constants.dart';
 import '../data/product_repository.dart';
 import '../models/product_model.dart';
 import '../utils/api_error_helper.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 
 // ══════════════════════════════════════════════════════
@@ -129,6 +130,10 @@ class ProductLookupService {
     if (local != null) {
       _cache[code] = local;
       return BarcodeLookupResult.found(local);
+    }
+
+    if (AppModeController.instance.isOfflineMode) {
+      return const BarcodeLookupResult.notFound();
     }
 
     try {

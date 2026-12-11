@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../services/app_mode_controller.dart';
 import '../services/pos_service.dart';
 import '../state/floor_plan_state.dart';
+import '../utils/api_error_helper.dart';
 import '../widgets/offline_mode_switch.dart';
 import 'order_composer_screen.dart';
 
@@ -134,8 +135,10 @@ class _DiningScreenState extends State<DiningScreen> {
     if (!mounted) return;
     if (!active.available) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not reach server to load active table order.'),
+        SnackBar(
+          content: Text(
+            active.errorMessage ?? ApiErrorHelper.internetUnavailableMessage,
+          ),
           backgroundColor: AppConstants.orange,
           behavior: SnackBarBehavior.floating,
         ),

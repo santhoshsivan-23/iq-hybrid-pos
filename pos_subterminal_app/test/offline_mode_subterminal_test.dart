@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
@@ -11,11 +12,17 @@ import 'package:pos_subterminal_app/constants/app_constants.dart';
 import 'package:pos_subterminal_app/data/floor_table_cache.dart';
 import 'package:pos_subterminal_app/data/floor_table_repository.dart';
 import 'package:pos_subterminal_app/data/offline_order_sqlite.dart';
+import 'package:pos_subterminal_app/data/product_cache.dart';
+import 'package:pos_subterminal_app/data/product_repository.dart';
 import 'package:pos_subterminal_app/models/models.dart';
 import 'package:pos_subterminal_app/screens/dining_screen.dart';
 import 'package:pos_subterminal_app/services/app_mode_controller.dart';
+import 'package:pos_subterminal_app/services/floor_table_service.dart';
 import 'package:pos_subterminal_app/services/pos_service.dart';
+import 'package:pos_subterminal_app/services/settings_service.dart';
 import 'package:pos_subterminal_app/state/floor_plan_state.dart';
+import 'package:pos_subterminal_app/state/product_catalog.dart';
+import 'package:pos_subterminal_app/utils/api_error_helper.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -152,5 +159,141 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('Please switch to Online Mode to use Dine-In functionality.'), findsOneWidget);
+  });
+
+  group('Strict Mode-Based Execution Acceptance Matrix (Sub-Terminal)', () {
+    test('Offline Mode blocks all HTTP APIs across PosService, SettingsService, ProductCatalog & FloorPlanState', () async {
+      int httpCalls = 0;
+      final strictNoHttp = MockClient((req) async {
+        httpCalls++;
+        throw StateError('HTTP ${req.method} ${req.url} forbidden in Sub-Terminal Offline Mode');
+      });
+
+      PosService.instance.client = strictNoHttp;
+      SettingsService.instance.client = strictNoHttp;
+      FloorTableService.instance.client = strictNoHttp;
+      ProductRepository.instance.cache = InMemoryProductCache();
+      ProductCatalog.instance.resolveBusinessId = () async => '100';
+      ProductCatalog.instance.resolveLocationId = () async => 10;
+
+      await ProductCatalog.instance.ensureLoaded();
+      expect(await ProductCatalog.instance.refresh(forceFull: true), false);
+      expect(await ProductCatalog.instance.syncPendingUpdates(), false);
+      await FloorPlanState.instance.ensureLoaded();
+
+      final settingsRes = await SettingsService.instance.syncSettings();
+      expect(settingsRes['success'], false);
+      expect(settingsRes['offline_mode'], true);
+
+      final syncStatus = await PosService.instance.checkProductSyncStatus();
+      expect(syncStatus['sync_required'], false);
+      expect(syncStatus['offline_mode'], true);
+
+      expect(await FloorTableService.instance.getFloors(forceApi: true), containsPair('success', true));
+      expect(httpCalls, 0);
+      expect(AppModeController.instance.isOfflineMode, isTrue);
+    });
+
+    test('Online Mode + Internet Unavailable: NO SQLite fallback, stays Online, exact connectivity message, preserves 4xx vs 5xx', () async {
+      await AppModeController.instance.setOnlineMode();
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      final offlineClient = MockClient((_) async {
+        throw const SocketException('Network unreachable');
+      });
+      PosService.instance.client = offlineClient;
+      FloorTableService.instance.client = offlineClient;
+
+      final beforeCount = (await OfflineOrderSqlite.instance.getOfflineOrdersHistory(businessId: '100'))['total'];
+
+      final orderRes = await PosService.instance.placeOrder(
+        items: [
+          CartItem(
+            product: ProductModel(
+              id: 42,
+              name: 'Iced Coffee',
+              price: 6.5,
+              categoryId: 1,
+              categoryName: 'Drinks',
+            ),
+            quantity: 1,
+          ),
+        ],
+        orderType: PosService.typeQuickSale,
+        orderStatus: PosService.statusPending,
+      );
+      expect(orderRes['success'], false);
+      expect(orderRes['offline'], true);
+      expect(
+        orderRes['message'],
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+      expect(AppModeController.instance.isOnlineMode, isTrue);
+
+      // Must NOT save any offline order in Online Mode!
+      final afterCount = (await OfflineOrderSqlite.instance.getOfflineOrdersHistory(businessId: '100'))['total'];
+      expect(afterCount, beforeCount);
+
+      final tableRes = await PosService.instance.fetchActiveOrderForTable(1);
+      expect(tableRes.available, false);
+      expect(
+        tableRes.errorMessage,
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+
+      final floorsRes = await FloorTableService.instance.getFloors(forceApi: true);
+      expect(floorsRes['success'], false);
+      expect(
+        floorsRes['message'],
+        'Something Went Wrong. Check your Internet Connectivity and try again.',
+      );
+
+      // 4xx backend validation message must be preserved intact
+      PosService.instance.client = MockClient((_) async => http.Response(
+            jsonEncode({'success': false, 'message': 'Kitchen shift is closed on server.'}),
+            409,
+          ));
+      final res409 = await PosService.instance.placeOrder(
+        items: [
+          CartItem(
+            product: ProductModel(
+              id: 42,
+              name: 'Iced Coffee',
+              price: 6.5,
+              categoryId: 1,
+              categoryName: 'Drinks',
+            ),
+            quantity: 1,
+          ),
+        ],
+        orderType: PosService.typeQuickSale,
+        orderStatus: PosService.statusPending,
+      );
+      expect(res409['success'], false);
+      expect(res409['message'], 'Kitchen shift is closed on server.');
+
+      // 5xx server error must show non-connectivity message
+      PosService.instance.client = MockClient((_) async => http.Response('<html>502 Bad Gateway</html>', 502));
+      final res502 = await PosService.instance.placeOrder(
+        items: [
+          CartItem(
+            product: ProductModel(
+              id: 42,
+              name: 'Iced Coffee',
+              price: 6.5,
+              categoryId: 1,
+              categoryName: 'Drinks',
+            ),
+            quantity: 1,
+          ),
+        ],
+        orderType: PosService.typeQuickSale,
+        orderStatus: PosService.statusPending,
+      );
+      expect(res502['success'], false);
+      expect(res502['offline'], false);
+      expect(res502['message'], ApiErrorHelper.somethingWentWrongMessage);
+      expect(res502['message'], isNot(ApiErrorHelper.internetUnavailableMessage));
+    });
   });
 }

@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
 import '../models/models.dart';
 import '../models/tax_model.dart';
+import '../utils/api_error_helper.dart';
+import 'app_mode_controller.dart';
 import 'auth_service.dart';
 import 'location_service.dart';
 import 'pos_service.dart';
@@ -613,6 +615,13 @@ class SettingsService {
     String? businessId,
     int? locationId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Settings sync is unavailable in Offline Mode.',
+      };
+    }
     double? tax;
     bool? roundOffEnabled;
     String? roundOffType;
@@ -643,17 +652,11 @@ class SettingsService {
     final reqHeaders = await _headers(businessId: bId, locationId: locId);
 
     void recordFailure(http.Response response) {
-      try {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map && decoded['message'] != null) {
-          final msg = decoded['message'].toString().trim();
-          if (msg.isNotEmpty) {
-            errors.add(msg);
-            return;
-          }
-        }
-      } catch (_) {}
-      errors.add('Sync failed (HTTP ${response.statusCode}).');
+      final parsed = ApiErrorHelper.fromHttpResponse(response);
+      final msg = parsed['message']?.toString().trim() ?? '';
+      errors.add(
+        msg.isNotEmpty ? msg : ApiErrorHelper.somethingWentWrongMessage,
+      );
     }
 
     // ── 1. Unified Sync Endpoint ───────────────────────────────────
@@ -839,7 +842,10 @@ class SettingsService {
         recordFailure(response);
       }
     } catch (e) {
-      errors.add('Unable to reach server to sync settings.');
+      final err = ApiErrorHelper.fromException(e);
+      errors.add(
+        err['message']?.toString() ?? ApiErrorHelper.internetUnavailableMessage,
+      );
       debugPrint('SubTerminal SyncSettings error: $e');
     }
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
 import '../models/receipt_model.dart';
+import '../services/app_mode_controller.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
@@ -109,7 +110,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
     _orderSub   = SocketService.instance.onOrderChanged.listen(_onOrderChanged);
     _connSub    = SocketService.instance.onConnectionChange.listen(_onSocketConnectionChange);
     _batchSyncedSub = SocketService.instance.onTicketsBatchSynced.listen((_) {
-      if (mounted) {
+      if (mounted && !AppModeController.instance.isOfflineMode) {
         _fetchAllOrders(showSpinner: false);
       }
     });
@@ -155,6 +156,10 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
 
   void _onSocketConnectionChange(bool connected) {
     if (!mounted) return;
+    if (AppModeController.instance.isOfflineMode) {
+      if (!connected) _wasDisconnected = true;
+      return;
+    }
     if (!connected) {
       _wasDisconnected = true;
       return;
@@ -208,7 +213,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   }
 
   void _onTicketUpserted(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (!_matchesBusiness(event.businessId)) return;
 
     if (event.isVoided || event.kitchenTicketStatus == 'Closed') {
@@ -322,7 +327,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   }
 
   void _onTicketReady(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (!_matchesBusiness(event.businessId)) return;
 
     final dIdx = _dineInOrders.indexWhere(
@@ -348,7 +353,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   }
 
   void _onTicketClosed(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (!_matchesBusiness(event.businessId)) return;
 
     final hasDineIn = _dineInOrders.any(
@@ -372,7 +377,7 @@ class _KitchenModeScreenState extends State<KitchenModeScreen> {
   }
 
   void _onOrderChanged(OrderEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (event.orderStatus != 'Cancelled') return;
     final hasMatch =
         _dineInOrders.any((t) => _matchesTicketOrOrder(t as Map<String, dynamic>, 0, event.orderId)) ||

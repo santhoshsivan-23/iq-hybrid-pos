@@ -8,6 +8,7 @@ import '../data/product_repository.dart';
 import '../models/category_model.dart';
 import '../models/modifier_model.dart';
 import '../models/product_model.dart';
+import '../services/app_mode_controller.dart';
 import '../services/auth_service.dart';
 import '../services/image_sync_service.dart';
 import '../services/product_lookup_service.dart';
@@ -352,6 +353,11 @@ class ProductCatalog extends ChangeNotifier {
     List<int>? modifierSetIds,
     bool syncModifiersToo = false,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      _lastError = 'Product synchronization is unavailable in Offline Mode.';
+      notifyListeners();
+      return false;
+    }
     _businessId = await resolveBusinessId();
     final bizId = _businessId;
 
@@ -547,6 +553,12 @@ class ProductCatalog extends ChangeNotifier {
   }
 
   Future<bool> _sync({bool forceFull = false}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      _lastError = 'Product synchronization is unavailable in Offline Mode.';
+      _status = ProductCatalogStatus.ready;
+      notifyListeners();
+      return false;
+    }
     _isRefreshing = true;
     _lastError = null;
     notifyListeners();

@@ -201,10 +201,12 @@ class CashFloatService {
       );
     } catch (e) {
       debugPrint('[CashFloatService] checkStatus error: $e');
-      return const CashRegisterStatusModel(
+      final err = ApiErrorHelper.fromException(e);
+      return CashRegisterStatusModel(
         isOpen: false,
         requestSucceeded: false,
-        errorMessage: ApiErrorHelper.standardErrorMessage,
+        errorMessage:
+            err['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     } finally {
       isLoading.value = false;
@@ -274,13 +276,14 @@ class CashFloatService {
       );
     } catch (e) {
       debugPrint('[CashFloatService] fetchCurrentShift error: $e');
-      final isOffline = ApiErrorHelper.isOfflineException(e);
+      final err = ApiErrorHelper.fromException(e);
       return CurrentShiftResult(
         requestSucceeded: false,
-        isOffline: isOffline,
+        isOffline: err['offline'] == true,
         isOpen: isOpen.value,
         shift: currentShift.value,
-        errorMessage: ApiErrorHelper.standardErrorMessage,
+        errorMessage:
+            err['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     }
   }
@@ -608,6 +611,18 @@ class CashFloatService {
 
   /// Fetches full breakdown for a single shift: transactions, orders, refunds.
   Future<Map<String, dynamic>?> fetchShiftDetails(int shiftId, {int? terminalId}) async {
+    if (AppModeController.instance.isOfflineMode || shiftId < 0) {
+      final summary = await fetchShiftSummary(shiftId, terminalId: terminalId);
+      if (summary == null) return null;
+      return {
+        'success': true,
+        'offline': true,
+        'shift': summary,
+        'transactions': const <dynamic>[],
+        'orders': const <dynamic>[],
+      };
+    }
+
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
@@ -643,6 +658,21 @@ class CashFloatService {
     int limit = 20,
     bool includeActive = true,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      final summary = await fetchShiftSummary(-1, terminalId: terminalId);
+      final shifts = summary != null
+          ? [CashShiftModel.fromJson(summary)]
+          : <CashShiftModel>[];
+      return {
+        'success': true,
+        'offline': true,
+        'total': shifts.length,
+        'page': page,
+        'limit': limit,
+        'shifts': shifts,
+      };
+    }
+
     try {
       final headers = await _headers();
       final bizId = await _resolveBusinessId();
@@ -697,6 +727,13 @@ class CashFloatService {
     String? startDate,
     String? endDate,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Daily server consolidated reports are unavailable in Offline Mode.',
+      };
+    }
     try {
       final headers = await _headers();
       final now = DateTime.now();
@@ -734,6 +771,13 @@ class CashFloatService {
     String? endDate,
     int? terminalId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Terminal server shift reports are unavailable in Offline Mode.',
+      };
+    }
     try {
       final headers = await _headers();
       final now = DateTime.now();

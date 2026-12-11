@@ -525,7 +525,15 @@ class SettingsService {
       await prefs.setDouble(prefSyncedTaxKey, taxPct);
     } catch (_) {}
 
-    // 3. Sync with backend API
+    // 3. Sync with backend API (strictly skip HTTP when Offline Mode is active)
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline_mode': true,
+        'message': 'Saved locally (Offline Mode).',
+      };
+    }
+
     try {
       final bId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
@@ -619,6 +627,14 @@ class SettingsService {
     } catch (_) {}
 
     // 3. Sync to backend API (/api/settings)
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline_mode': true,
+        'message': 'Saved locally (Offline Mode).',
+      };
+    }
+
     try {
       final bId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
@@ -912,6 +928,7 @@ class SettingsService {
       await prefs.setInt(prefGridColumnsKey, columns);
 
       // Optionally sync to backend setting key
+      if (AppModeController.instance.isOfflineMode) return true;
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
         uri,
@@ -965,18 +982,20 @@ class SettingsService {
     } catch (_) {}
 
     // 3. Sync to backend setting key if available
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'ods_card_grid_columns',
-          'setting_value': columns.toString(),
-        }),
-      ).timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+            'setting_key': 'ods_card_grid_columns',
+            'setting_value': columns.toString(),
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
 
     return true;
   }
@@ -1018,18 +1037,20 @@ class SettingsService {
     } catch (_) {}
 
     // 3. Sync to backend setting key if available
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'kds_card_grid_columns',
-          'setting_value': columns.toString(),
-        }),
-      ).timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+            'setting_key': 'kds_card_grid_columns',
+            'setting_value': columns.toString(),
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
 
     return true;
   }
@@ -1277,6 +1298,7 @@ class SettingsService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(prefShowProductImagesKey, show);
+      if (AppModeController.instance.isOfflineMode) return true;
 
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
       await client.post(
@@ -1334,18 +1356,20 @@ class SettingsService {
     } catch (_) {}
 
     // 3. Post to backend if online
-    try {
-      final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
-      await client.post(
-        uri,
-        headers: await _headers(isJson: true),
-        body: jsonEncode({
-          if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
-          'setting_key': 'view_orders_mode',
-          'setting_value': mode,
-        }),
-      ).timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    if (!AppModeController.instance.isOfflineMode) {
+      try {
+        final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
+        await client.post(
+          uri,
+          headers: await _headers(isJson: true),
+          body: jsonEncode({
+            if ((await _resolveBusinessId()).isNotEmpty) 'business_id': await _resolveBusinessId(),
+            'setting_key': 'view_orders_mode',
+            'setting_value': mode,
+          }),
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
 
     syncRevision.value++;
     return true;
@@ -1374,6 +1398,13 @@ class SettingsService {
     String settingKey,
     String settingValue,
   ) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline_mode': true,
+        'message': 'Saved locally (Offline Mode).',
+      };
+    }
     try {
       final bId = await _resolveBusinessId();
       final uri = Uri.parse('${AppConstants.baseUrl}/api/settings');
@@ -2008,7 +2039,15 @@ class SettingsService {
     final normalizedChannel = channel?.trim().toLowerCase();
     final posOnly = enabledOnly && normalizedChannel == 'pos';
 
-    if (!forceRefresh && await hasSyncedPaymentMethods(posOnly: posOnly)) {
+    if ((!forceRefresh || AppModeController.instance.isOfflineMode) &&
+        await hasSyncedPaymentMethods(posOnly: posOnly)) {
+      return getLocalPaymentMethods(
+        enabledOnly: enabledOnly,
+        channel: channel,
+      );
+    }
+
+    if (AppModeController.instance.isOfflineMode) {
       return getLocalPaymentMethods(
         enabledOnly: enabledOnly,
         channel: channel,
@@ -2039,6 +2078,17 @@ class SettingsService {
     bool enabledOnly = false,
     String? channel,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      final localMethods = await getLocalPaymentMethods(
+        enabledOnly: enabledOnly,
+        channel: channel,
+      );
+      return {
+        'success': true,
+        'offline': true,
+        'payment_methods': localMethods,
+      };
+    }
     try {
       final bId = await _resolveBusinessId();
       final params = <String>[
@@ -2086,6 +2136,7 @@ class SettingsService {
 
   /// Toggle payment method enable/disable and update local SharedPreferences cache.
   Future<bool> togglePaymentMethod(int id, bool isEnabled) async {
+    if (AppModeController.instance.isOfflineMode) return false;
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/payment-methods/$id/toggle');
       final response = await client.put(
@@ -2155,6 +2206,13 @@ class SettingsService {
   }
 
   Future<Map<String, dynamic>> _performSyncSettings({int? shiftId}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Settings sync is disabled in Offline Mode.',
+      };
+    }
     double? tax;
     bool? roundOffEnabled;
     String? roundOffType;

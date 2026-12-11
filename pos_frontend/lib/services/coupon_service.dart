@@ -94,11 +94,12 @@ class CouponService {
         coupons: const [],
         message: decoded['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
-    } catch (_) {
-      return const CouponFetchResult(
+    } catch (e) {
+      final err = ApiErrorHelper.fromException(e);
+      return CouponFetchResult(
         success: false,
-        coupons: [],
-        message: ApiErrorHelper.standardErrorMessage,
+        coupons: const [],
+        message: err['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     }
   }
@@ -221,7 +222,8 @@ class CouponService {
           ok: false,
           errorCode: response.statusCode >= 500 ? 'SERVER_ERROR' : 'INVALID_RESPONSE',
           title: 'Unable to Verify Coupon',
-          message: ApiErrorHelper.standardErrorMessage,
+          message: decoded['message']?.toString() ??
+              ApiErrorHelper.standardErrorMessage,
         );
       }
 
@@ -246,12 +248,13 @@ class CouponService {
             ? AppConstants.parseDouble(decoded['coupon_discount_amount'])
             : null,
       );
-    } catch (_) {
-      return const CouponValidationResult(
+    } catch (e) {
+      final err = ApiErrorHelper.fromException(e);
+      return CouponValidationResult(
         ok: false,
-        errorCode: 'NETWORK_ERROR',
+        errorCode: err['offline'] == true ? 'NETWORK_ERROR' : 'API_ERROR',
         title: 'Unable to Verify Coupon',
-        message: ApiErrorHelper.standardErrorMessage,
+        message: err['message']?.toString() ?? ApiErrorHelper.standardErrorMessage,
       );
     }
   }

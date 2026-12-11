@@ -31,6 +31,7 @@ import '../utils/api_error_helper.dart';
 import '../utils/cart_signature.dart';
 import '../utils/kitchen_delta.dart';
 import '../utils/order_pricing.dart';
+import '../widgets/api_error_dialog.dart';
 import '../widgets/api_error_toaster.dart';
 import '../utils/order_void_helper.dart';
 
@@ -405,7 +406,7 @@ class _DineInScreenState extends State<DineInScreen>
     _orderSub = SocketService.instance.onOrderChanged.listen(_onLiveOrder);
     _tableSub = SocketService.instance.onTableUpdated.listen(_onLiveTableUpdated);
     _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
-      if (!mounted) return;
+      if (!mounted || AppModeController.instance.isOfflineMode) return;
       final open = _cartTable;
       if (open != null && !_cartState.hasLocalEdits) {
         _reloadOpenTableCart(open);
@@ -616,7 +617,7 @@ class _DineInScreenState extends State<DineInScreen>
   /// FloorPlanState already mutated the in-memory table status via SocketService.
   /// We only need to handle the open-cart reload here.
   void _onLiveOrder(OrderEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (!event.isDineIn) return;
 
     final open = _cartTable;
@@ -631,7 +632,7 @@ class _DineInScreenState extends State<DineInScreen>
   /// Also refreshes the currently open cart if another terminal released the
   /// table (e.g. completed or voided remotely) and there are no unsaved local edits.
   void _onLiveTableUpdated(Map<String, dynamic> data) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     final open = _cartTable;
     if (open == null) return;
     final tableId = data['table_id'] != null
@@ -990,6 +991,7 @@ class _DineInScreenState extends State<DineInScreen>
 
     final int seq = ++_openTableSeq;
 
+    final prevCartState = _cartState;
     if (reopenIfClosed) {
       // Immediately clear previous temporary cart state before fetching the next table.
       if (mounted) {
@@ -1020,11 +1022,24 @@ class _DineInScreenState extends State<DineInScreen>
                 : null);
 
       // Load existing KitchenIn order for this table directly from backend API
-      final existing = await OrderService.instance.getActiveOrderForTable(
+      // (or local SQLite strictly when Offline Mode is explicitly selected).
+      final existingRes = await OrderService.instance.getActiveOrderForTableResult(
         table.id,
         businessId: resolvedBizId,
       );
       if (!mounted || seq != _openTableSeq) return;
+      if (existingRes['success'] != true) {
+        if (reopenIfClosed && mounted) {
+          setState(() {
+            _cartState = prevCartState;
+          });
+          await showApiErrorPopupFromResult(context, existingRes);
+        }
+        return;
+      }
+      final existing = existingRes['order'] is Map
+          ? Map<String, dynamic>.from(existingRes['order'] as Map)
+          : null;
       if (!reopenIfClosed &&
           (_cartTable?.id != table.id || _cartState.hasLocalEdits)) {
         return;
@@ -2605,7 +2620,17 @@ class _DineInScreenState extends State<DineInScreen>
       forceShowPreview: true,
       loadReceipt: () async {
         if (cartState.activeOrderId == null || cartState.activeOrderId! <= 0) {
-          final active = await OrderService.instance.getActiveOrderForTable(table.id);
+          final activeRes = await OrderService.instance.getActiveOrderForTableResult(
+            table.id,
+          );
+          if (activeRes['success'] != true) {
+            throw Exception(
+              activeRes['message'] ?? ApiErrorHelper.internetUnavailableMessage,
+            );
+          }
+          final active = activeRes['order'] is Map
+              ? Map<String, dynamic>.from(activeRes['order'] as Map)
+              : null;
           if (active != null) {
             cartState.activeOrderId = AppConstants.parseInt(active['id']);
             cartState.activeOrderNumber = active['order_number'] as String?;

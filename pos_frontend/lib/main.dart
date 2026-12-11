@@ -85,6 +85,11 @@ Future<void> validateRestoredTerminalContext() async {
     return;
   }
 
+  // Strict Mode-Based Execution: in Offline Mode, rely strictly on saved local terminal/location bindings.
+  if (AppModeController.instance.isOfflineMode) {
+    return;
+  }
+
   final locRes = await LocationService.instance.fetchActiveLocations(
     businessId: bizId,
     timeout: const Duration(seconds: 6),

@@ -97,6 +97,21 @@ class _AccountScreenState extends State<AccountScreen> {
   }
 
   Future<void> _syncSettingsNow() async {
+    if (AppModeController.instance.isOfflineMode) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Offline Mode is active. Switch to Online Mode to sync settings.',
+            style: GoogleFonts.inter(color: Colors.white, fontSize: 13.5),
+          ),
+          backgroundColor: AppConstants.amber,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     if (_isSyncingSettings) return;
     setState(() {
       _isSyncingSettings = true;

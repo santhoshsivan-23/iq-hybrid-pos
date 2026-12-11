@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_constants.dart';
+import '../services/app_mode_controller.dart';
 import '../services/order_service.dart';
 import '../services/settings_service.dart';
 import '../services/socket_service.dart';
@@ -110,10 +111,14 @@ class _OdsScreenState extends State<OdsScreen> {
     _readySub   = SocketService.instance.onTicketReady.listen(_onTicketReady);
     _closedSub  = SocketService.instance.onTicketClosed.listen(_onTicketClosed);
     _reconnectedSub = SocketService.instance.onReconnected.listen((_) {
-      if (mounted) _fetchTickets(showSpinner: false);
+      if (mounted && !AppModeController.instance.isOfflineMode) {
+        _fetchTickets(showSpinner: false);
+      }
     });
     _batchSyncedSub = SocketService.instance.onTicketsBatchSynced.listen((_) {
-      if (mounted) _fetchTickets(showSpinner: false);
+      if (mounted && !AppModeController.instance.isOfflineMode) {
+        _fetchTickets(showSpinner: false);
+      }
     });
   }
 
@@ -121,7 +126,7 @@ class _OdsScreenState extends State<OdsScreen> {
   /// Deduplicates across both Preparing and Ready by ticketId and orderId so
   /// the same order is NEVER displayed in both sections.
   void _onTicketCreated(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     if (!_matchesTab(event.orderType)) return;
 
     setState(() {
@@ -134,7 +139,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   /// A ticket moved to Ready — shift it from Preparing to Ready.
   void _onTicketReady(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     setState(() {
       final pIdx = _preparing.indexWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
       Map<String, dynamic> ticket;
@@ -156,7 +161,7 @@ class _OdsScreenState extends State<OdsScreen> {
 
   /// A ticket was closed — remove it from both Ready and Preparing.
   void _onTicketClosed(KitchenTicketEvent event) {
-    if (!mounted) return;
+    if (!mounted || AppModeController.instance.isOfflineMode) return;
     setState(() {
       _preparing.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);
       _ready.removeWhere((t) => _ticketId(t) == event.ticketId || _orderId(t) == event.orderId);

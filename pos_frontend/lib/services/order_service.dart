@@ -411,10 +411,6 @@ class OrderService {
       }
       return body;
     } catch (e) {
-      final cached = await OrderSqlite.instance.getOrderById(orderId);
-      if (cached != null) {
-        return {'success': true, 'order': cached};
-      }
       return ApiErrorHelper.fromException(e);
     }
   }
@@ -426,6 +422,13 @@ class OrderService {
 
   /// Get order with refundable items, remaining quantities, and refund history.
   Future<Map<String, dynamic>> getRefundableOrder(int orderId) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Refund lookup is unavailable in Offline Mode. Switch to Online Mode to process refunds.',
+      };
+    }
     try {
       final bId = await _resolveBusinessId();
       final q = bId.isNotEmpty ? '?business_id=${Uri.encodeComponent(bId)}' : '';
@@ -447,6 +450,13 @@ class OrderService {
     String? notes,
     int? terminalId,
   }) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Refund processing is unavailable in Offline Mode. Switch to Online Mode to process refunds.',
+      };
+    }
     try {
       final uri = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refund');
       final resolvedTerminalId =
@@ -480,6 +490,9 @@ class OrderService {
 
   /// Get all past refund records for an order.
   Future<Map<String, dynamic>> getOrderRefunds(int orderId) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      return {'success': true, 'offline': true, 'refunds': const <dynamic>[]};
+    }
     try {
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/refunds');
       final response = await client.get(uri, headers: await _authedApiHeaders()).timeout(const Duration(seconds: 15));
@@ -491,6 +504,13 @@ class OrderService {
 
   /// Get summary order counts (All, Completed, Pending, Canceled).
   Future<Map<String, dynamic>> getOrderStats({String? businessId}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline': true,
+        'stats': const {'all': 0, 'completed': 0, 'pending': 0, 'cancelled': 0},
+      };
+    }
     try {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/stats?business_id=$resolvedBusinessId');
@@ -512,6 +532,13 @@ class OrderService {
 
   /// Permanently delete all canceled orders from database.
   Future<Map<String, dynamic>> deleteCancelledOrders({String? businessId}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Server order cleanup is unavailable in Offline Mode.',
+      };
+    }
     try {
       final resolvedBusinessId = businessId ?? await _resolveBusinessId();
       final uri      = Uri.parse('${AppConstants.baseUrl}/api/orders/cancelled?business_id=$resolvedBusinessId');
@@ -598,14 +625,11 @@ class OrderService {
     return getOrders(status: statusCompleted, orderType: typeDineIn);
   }
 
-  /// Check if a given table has an active KitchenIn order.
-  /// Returns the order map (with items) or null.
-  ///
-  /// Always fetches the latest active order from the backend API first and caches
-  /// it in [OrderSqlite]. If the API explicitly returns an empty order list,
-  /// clears any stale local active rows for that table and returns null.
-  /// Falls back to [OrderSqlite] only when offline or when the API request fails.
-  Future<Map<String, dynamic>?> getActiveOrderForTable(
+  /// Check if a given table has an active KitchenIn order, returning a structured
+  /// `{ 'success': bool, 'order': Map? , ... }` result so Online Mode callers can
+  /// distinguish "no open order on server" from "internet/API failure" without
+  /// ever falling back to local SQLite in Online Mode.
+  Future<Map<String, dynamic>> getActiveOrderForTableResult(
     int tableId, {
     String? businessId,
   }) async {
@@ -613,10 +637,15 @@ class OrderService {
         ? businessId.trim()
         : await _resolveBusinessId();
     if (AppModeController.instance.isOfflineMode) {
-      return await OrderSqlite.instance.getActiveOrderForTable(
+      final offlineOrder = await OrderSqlite.instance.getActiveOrderForTable(
         tableId,
         businessId: resolvedBizId,
       );
+      return {
+        'success': true,
+        'offline': true,
+        'order': offlineOrder,
+      };
     }
 
     try {
@@ -641,26 +670,38 @@ class OrderService {
               orderMap['business_id'] = resolvedBizId;
             }
             await OrderSqlite.instance.saveOrderFromMap(orderMap);
-            return orderMap;
+            return {'success': true, 'order': orderMap};
           }
-          return null;
+          return {'success': true, 'order': null};
         }
         await OrderSqlite.instance.clearActiveOrdersForTable(
           tableId,
           businessId: resolvedBizId,
         );
-        return null;
+        return {'success': true, 'order': null};
       }
-      return await OrderSqlite.instance.getActiveOrderForTable(
-        tableId,
-        businessId: resolvedBizId,
-      );
-    } catch (_) {
-      return await OrderSqlite.instance.getActiveOrderForTable(
-        tableId,
-        businessId: resolvedBizId,
-      );
+      return res;
+    } catch (e) {
+      return ApiErrorHelper.fromException(e);
     }
+  }
+
+  /// Compatibility wrapper returning the active KitchenIn order map or null.
+  ///
+  /// Strict Mode-Based Execution: in Online Mode, NEVER falls back to local
+  /// SQLite when the API fails or the device is offline.
+  Future<Map<String, dynamic>?> getActiveOrderForTable(
+    int tableId, {
+    String? businessId,
+  }) async {
+    final res = await getActiveOrderForTableResult(
+      tableId,
+      businessId: businessId,
+    );
+    if (res['success'] == true && res['order'] is Map) {
+      return Map<String, dynamic>.from(res['order'] as Map);
+    }
+    return null;
   }
 
   /// Claims the right to print this order's kitchen copy.
@@ -677,6 +718,9 @@ class OrderService {
   /// can see an order with no paper and reprint it, but nobody can un-cook the
   /// second copy of an order the kitchen made twice.
   Future<bool> claimKitchenPrint(int orderId) async {
+    if (AppModeController.instance.isOfflineMode || orderId < 0) {
+      return false;
+    }
     try {
       final bId = await _resolveBusinessId();
       final uri =
@@ -717,7 +761,7 @@ class OrderService {
   /// the caller has to make. On success the claim is held until
   /// [settleKitchenBatch] is called, so every claimed batch must be settled.
   Future<KitchenBatch?> claimKitchenBatch(int orderId) async {
-    if (orderId <= 0) return null;
+    if (AppModeController.instance.isOfflineMode || orderId <= 0) return null;
     try {
       final uri =
           Uri.parse('${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch');
@@ -761,7 +805,9 @@ class OrderService {
     int batchId, {
     required bool printed,
   }) async {
-    if (orderId <= 0 || batchId <= 0) return false;
+    if (AppModeController.instance.isOfflineMode || orderId <= 0 || batchId <= 0) {
+      return false;
+    }
     try {
       final uri = Uri.parse(
           '${AppConstants.baseUrl}/api/orders/$orderId/kitchen-batch/$batchId/settle');
@@ -979,6 +1025,15 @@ class OrderService {
     int page = 1,
     int limit = 50,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline': true,
+        'tickets': const <dynamic>[],
+        'has_more': false,
+        'counts': const {'dine_in': 0, 'quick_sale': 0, 'total': 0},
+      };
+    }
     try {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
@@ -1020,6 +1075,13 @@ class OrderService {
   ///
   /// Does NOT change the POS order_status.
   Future<Map<String, dynamic>> markTicketReady(int ticketId, {String? businessId}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Kitchen server ticket status updates are unavailable in Offline Mode.',
+      };
+    }
     try {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
@@ -1051,6 +1113,13 @@ class OrderService {
   ///
   /// Does NOT change the POS order_status, payment status, or table status.
   Future<Map<String, dynamic>> closeTicket(int ticketId, {String? businessId}) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': false,
+        'offline_mode': true,
+        'message': 'Kitchen server ticket closing is unavailable in Offline Mode.',
+      };
+    }
     try {
       final effectiveBizId = (businessId != null && businessId.trim().isNotEmpty)
           ? businessId.trim()
@@ -1082,6 +1151,13 @@ class OrderService {
   Future<Map<String, dynamic>> getOngoingSmartOrders({
     required String businessId,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline': true,
+        'orders': const <dynamic>[],
+      };
+    }
     try {
       final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{
@@ -1111,6 +1187,13 @@ class OrderService {
     required String startTime,
     required String endTime,
   }) async {
+    if (AppModeController.instance.isOfflineMode) {
+      return {
+        'success': true,
+        'offline': true,
+        'orders': const <dynamic>[],
+      };
+    }
     try {
       final locId = await AuthService.instance.getLocationId();
       final queryParams = <String, String>{

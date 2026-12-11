@@ -112,6 +112,17 @@ class FloorPlanState extends ChangeNotifier {
       return;
     }
 
+    if (AppModeController.instance.isOfflineMode) {
+      _floors = const [];
+      _tables = const [];
+      _rebuildIndexes();
+      _status = FloorPlanStatus.ready;
+      _lastError = null;
+      _lastErrorOffline = false;
+      notifyListeners();
+      return;
+    }
+
     final result = await repository.syncAll(
       businessId: businessId,
       locationId: locationId,
